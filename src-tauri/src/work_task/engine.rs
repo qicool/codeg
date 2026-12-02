@@ -100,6 +100,14 @@ const COMPACTION_LIVENESS_TICK: Duration = Duration::from_secs(5);
 /// depends on what the user was doing.
 const WORKTREE_HOLDS_UNCOMMITTED: &str = "it still holds uncommitted files";
 
+/// A retry of a task that changed since the row asking read it: not run.
+pub(crate) const CHANGED_SINCE_READ: &str =
+    "the task changed since it was shown (or is not this one's to retry) — nothing was done; look at it again";
+
+/// A dialog's action on a task that ran again since it opened: nothing done.
+const RAN_AGAIN: &str =
+    "the task ran again since this was opened — nothing was done; look at it again";
+
 /// The reason plus the way out of it.
 pub(crate) fn worktree_kept(remedy: &str) -> String {
     format!("the worktree was kept: {WORKTREE_HOLDS_UNCOMMITTED}. {remedy}")
@@ -956,6 +964,33 @@ impl TaskEngine {
         allow_duplicate_source: bool,
         op_id: Option<String>,
     ) -> Result<(), String> {
+        self.retry_inner(task_id, note, attachments, allow_duplicate_source, op_id, None)
+            .await
+    }
+
+    /// [`Self::retry_with_op`] of the task as a row of the personal agent's
+    /// activity read it (`seen`: its version, and whose work it is) — one
+    /// changed since, or another's, is not run again (6.5).
+    pub async fn retry_seen(
+        self: &Arc<Self>,
+        task_id: i32,
+        note: Option<String>,
+        op_id: Option<String>,
+        seen: work_task_service::ClaimSeen,
+    ) -> Result<(), String> {
+        self.retry_inner(task_id, note, Vec::new(), false, op_id, Some(seen))
+            .await
+    }
+
+    async fn retry_inner(
+        self: &Arc<Self>,
+        task_id: i32,
+        note: Option<String>,
+        attachments: Vec<serde_json::Value>,
+        allow_duplicate_source: bool,
+        op_id: Option<String>,
+        seen: Option<work_task_service::ClaimSeen>,
+    ) -> Result<(), String> {
         let task = work_task_service::get_model(&self.db.conn, task_id)
             .await
             .map_err(|e| e.to_string())?;
@@ -979,22 +1014,37 @@ impl TaskEngine {
         } else {
             op_id.map(|op| serde_json::json!({ "action": "agent_op", "op_id": op }))
         };
-        match work_task_service::claim_for_run_with_action(
-            &self.db.conn,
-            task_id,
-            WorkTaskStatus::Failed,
-            "user",
-            action,
-            allow_duplicate_source,
-        )
-        .await
-        .map_err(|e| e.to_string())?
-        {
+        let claimed = match seen {
+            Some(seen) => {
+                work_task_service::claim_for_run_seen(
+                    &self.db.conn,
+                    task_id,
+                    WorkTaskStatus::Failed,
+                    "user",
+                    action,
+                    seen,
+                )
+                .await
+            }
+            None => {
+                work_task_service::claim_for_run_with_action(
+                    &self.db.conn,
+                    task_id,
+                    WorkTaskStatus::Failed,
+                    "user",
+                    action,
+                    allow_duplicate_source,
+                )
+                .await
+            }
+        };
+        match claimed.map_err(|e| e.to_string())? {
             Some(_) => {
                 self.emit_upsert(task_id);
                 self.pump_folder(task.folder_id).await;
                 Ok(())
             }
+            None if seen.is_some() => Err(CHANGED_SINCE_READ.to_string()),
             None => Err("task is not in failed".to_string()),
         }
     }
@@ -1078,6 +1128,18 @@ impl TaskEngine {
         task_id: i32,
         reason: Option<String>,
     ) -> Result<(), String> {
+        self.cancel_seen(task_id, None, reason).await.map(|_| ())
+    }
+
+    /// [`Self::cancel`] of run `expect_run_seq` only — the one the dialog
+    /// asking for it showed: one run again since is left running. The run
+    /// it canceled.
+    pub async fn cancel_seen(
+        self: &Arc<Self>,
+        task_id: i32,
+        expect_run_seq: Option<i32>,
+        reason: Option<String>,
+    ) -> Result<i32, String> {
         let run_seq = {
             let txn = sea_orm::TransactionTrait::begin(&self.db.conn)
                 .await
@@ -1086,7 +1148,7 @@ impl TaskEngine {
                 &txn,
                 task_id,
                 work_task_service::CANCELABLE,
-                None,
+                expect_run_seq,
                 None,
                 "user",
                 reason.as_deref(),
@@ -1101,12 +1163,20 @@ impl TaskEngine {
                 }
                 None => {
                     let _ = txn.rollback().await;
+                    if let Some(r) = expect_run_seq {
+                        let now = work_task_service::get_model(&self.db.conn, task_id)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if now.run_seq != r {
+                            return Err(RAN_AGAIN.to_string());
+                        }
+                    }
                     return Err("task cannot be canceled in its current state".to_string());
                 }
             }
         };
         self.teardown_canceled(task_id, run_seq).await;
-        Ok(())
+        Ok(run_seq)
     }
 
     /// What is left running of task `task_id`'s run `run_seq` once its
@@ -1551,11 +1621,16 @@ impl TaskEngine {
             LaunchMode::Fresh => None,
             LaunchMode::Retry | LaunchMode::Return { .. } | LaunchMode::Merge { .. } => {
                 match task.conversation_id {
+                    // A conversation the user deleted is not one to continue:
+                    // whatever the run added would land in a row no surface
+                    // shows any more. The run takes a new conversation instead,
+                    // with the full prompt (the `resumed = false` fallback).
                     Some(conv_id) => conversation::Entity::find_by_id(conv_id)
                         .one(&self.db.conn)
                         .await
                         .ok()
-                        .flatten(),
+                        .flatten()
+                        .filter(|c| c.deleted_at.is_none()),
                     None => None,
                 }
             }
@@ -1666,6 +1741,39 @@ impl TaskEngine {
             }
             Err(e) => return Err(e.to_string()),
         };
+        // An agent that can neither resume nor load a session opens a NEW one
+        // inside the handshake and still hands back a working connection. A
+        // resuming spawn waits for that handshake, so the session it actually
+        // got is known here: a different one carries none of the earlier
+        // rounds, and the prompt must be composed for a session with no
+        // context — a bare "continue" would leave the agent without its task.
+        // The conversation ROW is still this one: the connection links the new
+        // session's transcript back to the old one, so the same row goes on
+        // showing (and accounting) the whole history. A second row would show
+        // it twice.
+        let mut session_has_context = resumed;
+        if resumed {
+            if let Some(state) = self.manager.get_state(&conn_id).await {
+                let actual = state.read().await.external_id.clone();
+                if actual.is_some() && actual != resume_session_id {
+                    tracing::info!(
+                        "[work_task] task {task_id}: agent started a new session instead of \
+                         resuming; sending the full task"
+                    );
+                    let _ = work_task_service::record_event(
+                        &self.db.conn,
+                        task_id,
+                        "resume_fallback",
+                        "engine",
+                        Some(serde_json::json!({
+                            "error": "the agent started a new session instead of resuming it",
+                        })),
+                    )
+                    .await;
+                    session_has_context = false;
+                }
+            }
+        }
 
         // Conversation row: reuse when resuming the same session; otherwise a
         // fresh row (fresh runs and resume fallbacks).
@@ -1778,7 +1886,7 @@ impl TaskEngine {
         // folder's threshold (when set) a chance to shrink it BEFORE this
         // round's prompt goes in — see `compact_before_prompt` for why this
         // sits ahead of the index insert.
-        if resumed {
+        if session_has_context {
             self.compact_before_prompt(CompactRequest {
                 task_id,
                 run_seq,
@@ -1792,17 +1900,25 @@ impl TaskEngine {
             .await;
         }
 
-        let mut blocks =
-            match compose_prompt(&cfg, &task, &mode, &settings, resumed, &self.db.conn).await {
-                Ok(blocks) => blocks,
-                // The one path that abandons the connection without a teardown
-                // (it always has). A compaction just fenced this connection's
-                // completion, and nothing downstream would ever lift that fence.
-                Err(e) => {
-                    self.compaction_turns.lock().await.remove(&conn_id);
-                    return Err(e);
-                }
-            };
+        let mut blocks = match compose_prompt(
+            &cfg,
+            &task,
+            &mode,
+            &settings,
+            session_has_context,
+            &self.db.conn,
+        )
+        .await
+        {
+            Ok(blocks) => blocks,
+            // The one path that abandons the connection without a teardown
+            // (it always has). A compaction just fenced this connection's
+            // completion, and nothing downstream would ever lift that fence.
+            Err(e) => {
+                self.compaction_turns.lock().await.remove(&conn_id);
+                return Err(e);
+            }
+        };
         // Re-encode attached images for the agent that actually answered the
         // handshake. A task's blocks are STORED — the composer picked their
         // encoding from a transient probe that may not have landed, possibly
@@ -1935,20 +2051,42 @@ impl TaskEngine {
                 .await;
                 Ok(())
             }
-            // A MERGE generation refused because another prompt holds the
-            // connection's turn: a resumed session's connection is shared with
-            // the conversation it belongs to, and someone sent it a turn after
-            // the dispatch's last check (a reply queued in the conversation
-            // view, say). That turn is theirs — tearing the connection down
-            // would kill it. Let go of the connection and fail this launch
-            // only: the merge launcher puts the task back in review, and the
-            // turn's end is an ordinary turn outside the task again. Only a
-            // merge: the other modes have already marked the row `running` on
-            // this connection, and their failure path is the teardown below.
-            Err(crate::acp::error::AcpError::TurnInProgress)
-                if resumed && matches!(mode, LaunchMode::Merge { .. }) =>
-            {
-                self.forget_connection(&conn_id).await;
+            // Refused because another prompt holds the connection's turn: a
+            // resumed session's connection is shared with the conversation it
+            // belongs to, and someone sent it a turn after the dispatch's last
+            // check (a reply typed in the conversation's tab, say). That turn
+            // is theirs — tearing the connection down would kill it. Let go of
+            // the connection and fail this launch only; the turn's end is an
+            // ordinary turn outside the task again. A merge launcher puts the
+            // task back in review itself. Every other mode has already marked
+            // the row `running` on this connection — a state the launcher's
+            // own failure write (queued/preparing only) cannot reach — so it
+            // is failed here, by this generation.
+            Err(crate::acp::error::AcpError::TurnInProgress) if resumed => {
+                // Retired, not just forgotten: while this generation was
+                // indexed, a permission request from the tab's turn may have
+                // been tracked as the task's — a key nothing could resolve
+                // once the connection is unmapped.
+                self.retire_connection(&conn_id, task_id).await;
+                if !matches!(mode, LaunchMode::Merge { .. }) {
+                    let failed = work_task_service::fail(
+                        &self.db.conn,
+                        task_id,
+                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                        Some(run_seq),
+                        "setup_error",
+                        Some(
+                            "the task's session is busy with a turn in its conversation — \
+                             let that turn finish (or stop it), then retry"
+                                .to_string(),
+                        ),
+                    )
+                    .await
+                    .unwrap_or(false);
+                    if failed {
+                        self.emit_upsert(task_id);
+                    }
+                }
                 Err(crate::acp::error::AcpError::TurnInProgress.to_string())
             }
             Err(e) => {
@@ -4581,10 +4719,35 @@ impl TaskEngine {
         instructions: Option<String>,
         auto: bool,
     ) -> Result<MergeDispatch, String> {
-        self.merge_task_inner(task_id, message, delete_worktree, instructions, auto, None)
+        self.merge_task_inner(task_id, message, delete_worktree, instructions, auto, None, None)
             .await
     }
 
+    /// [`Self::merge_task`] (by hand) of run `expect_run_seq` only — the one
+    /// the dialog asking for it showed. A task sent back and reviewed again
+    /// since is refused: the merge, queued or begun, binds to the run read
+    /// here.
+    pub async fn merge_task_seen(
+        self: &Arc<Self>,
+        task_id: i32,
+        expect_run_seq: Option<i32>,
+        message: Option<String>,
+        delete_worktree: bool,
+        instructions: Option<String>,
+    ) -> Result<MergeDispatch, String> {
+        self.merge_task_inner(
+            task_id,
+            message,
+            delete_worktree,
+            instructions,
+            false,
+            None,
+            expect_run_seq,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn merge_task_inner(
         self: &Arc<Self>,
         task_id: i32,
@@ -4593,12 +4756,16 @@ impl TaskEngine {
         instructions: Option<String>,
         auto: bool,
         claim: Option<&QueuedMergeClaim>,
+        expect_run_seq: Option<i32>,
     ) -> Result<MergeDispatch, String> {
         let task = work_task_service::get_model(&self.db.conn, task_id)
             .await
             .map_err(|e| e.to_string())?;
         if task.status != WorkTaskStatus::Review {
             return Err("task is not in review".to_string());
+        }
+        if expect_run_seq.is_some_and(|r| r != task.run_seq) {
+            return Err(RAN_AGAIN.to_string());
         }
         // A pull-request task's work belongs on the pull request's own branch,
         // where its author and reviewers are looking. Landing it straight onto
@@ -5169,11 +5336,42 @@ impl TaskEngine {
         closes: Option<Vec<i64>>,
         commit_message: Option<String>,
     ) -> Result<String, String> {
+        self.deliver_pr_seen(
+            task_id,
+            None,
+            pr_title,
+            draft,
+            delete_worktree,
+            mark_done,
+            closes,
+            commit_message,
+        )
+        .await
+    }
+
+    /// [`Self::deliver_pr_closing`] of run `expect_run_seq` only — the one
+    /// the dialog asking for it showed: the delivery's claim binds to the
+    /// run read here.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn deliver_pr_seen(
+        self: &Arc<Self>,
+        task_id: i32,
+        expect_run_seq: Option<i32>,
+        pr_title: Option<String>,
+        draft: bool,
+        delete_worktree: bool,
+        mark_done: bool,
+        closes: Option<Vec<i64>>,
+        commit_message: Option<String>,
+    ) -> Result<String, String> {
         let task = work_task_service::get_model(&self.db.conn, task_id)
             .await
             .map_err(|e| e.to_string())?;
         if task.status != WorkTaskStatus::Review {
             return Err("task is not in review".to_string());
+        }
+        if expect_run_seq.is_some_and(|r| r != task.run_seq) {
+            return Err(RAN_AGAIN.to_string());
         }
         // The gate lives HERE, not in the UI: this command is reachable by id
         // from an old frontend or a direct web API call.
@@ -6634,6 +6832,7 @@ impl TaskEngine {
                     intent.instructions.clone(),
                     false,
                     Some(&claim),
+                    None,
                 )
                 .await
             {
@@ -6949,6 +7148,16 @@ impl TaskEngine {
     /// those three is reachable while a folder lock is held (`launch` runs in
     /// its own spawned task, and `cancel`'s only nested wait is the pump lock).
     pub async fn cleanup_task(&self, task_id: i32) -> Result<(), CleanupBlocked> {
+        self.cleanup_task_of_run(task_id, None).await
+    }
+
+    /// [`Self::cleanup_task`] of run `run_seq` only — the one a cancel just
+    /// ended: a task run again since keeps its worktree, the new run's.
+    pub async fn cleanup_task_of_run(
+        &self,
+        task_id: i32,
+        run_seq: Option<i32>,
+    ) -> Result<(), CleanupBlocked> {
         /// Statuses whose worktree is either in use or about to be — the launch
         /// path owns it, not the user.
         fn in_use(status: &WorkTaskStatus) -> bool {
@@ -6981,8 +7190,26 @@ impl TaskEngine {
         if in_use(&task.status) {
             return Err(CleanupBlocked::failed(REFUSAL));
         }
+        if run_seq.is_some_and(|r| r != task.run_seq) {
+            return Err(CleanupBlocked::failed(
+                "the task ran again since it was canceled: its worktree is the new run's",
+            ));
+        }
         let lock = self.folder_lock(task.folder_id).await;
         let _guard = lock.lock().await;
+        // Run again while this waited for the project's lock (a claim takes
+        // neither lock): its worktree is the new run's — and a claim from here
+        // on waits for the task's lock this holds before it launches.
+        if run_seq.is_some() {
+            let now = work_task_service::get_model(&self.db.conn, task_id)
+                .await
+                .map_err(|e| CleanupBlocked::failed(e.to_string()))?;
+            if in_use(&now.status) || run_seq.is_some_and(|r| r != now.run_seq) {
+                return Err(CleanupBlocked::failed(
+                    "the task ran again since it was canceled: its worktree is the new run's",
+                ));
+            }
+        }
         // Uncommitted work is the one thing behind this call that git cannot
         // give back, and nothing on the way in ever named it: the cancel
         // dialog's checkbox promises "its worktree and work branch", the card's
@@ -7216,16 +7443,41 @@ impl TaskEngine {
                     .await
                     .unwrap_or(false)
                 }
-                _ => work_task_service::fail(
-                    &self.db.conn,
-                    task.id,
-                    &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
-                    Some(task.run_seq),
-                    "interrupted",
-                    Some("task lost its worker".to_string()),
-                )
-                .await
-                .unwrap_or(false),
+                _ => {
+                    let failed = work_task_service::fail(
+                        &self.db.conn,
+                        task.id,
+                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                        Some(task.run_seq),
+                        "interrupted",
+                        Some("task lost its worker".to_string()),
+                    )
+                    .await
+                    .unwrap_or(false);
+                    // `mark_running` put the conversation in progress; a worker
+                    // that died before its session linked leaves nothing else
+                    // to settle it. Only while no connection serves it — one
+                    // that does (a tab) owns its status.
+                    if let (true, Some(cid)) = (failed, task.conversation_id) {
+                        if self
+                            .manager
+                            .find_connection_by_conversation_id(cid)
+                            .await
+                            .is_none()
+                            && conversation_service::update_status_if(
+                                &self.db.conn,
+                                cid,
+                                ConversationStatus::InProgress,
+                                ConversationStatus::Cancelled,
+                            )
+                            .await
+                            .unwrap_or(false)
+                        {
+                            emit_conversation_upsert(&self.emitter, &self.db.conn, cid).await;
+                        }
+                    }
+                    failed
+                }
             };
             if changed {
                 self.emit_upsert(task.id);
@@ -8140,9 +8392,10 @@ fn pull_push_repo(meta: &ForgeSourceMeta) -> Result<String, String> {
 ///
 /// The bound session IS the whole criterion, which is what lets a transition
 /// decide how the next start behaves: `retry` (failed → queued) keeps the link
-/// and therefore continues, while `requeue_canceled` drops it so a task the
-/// user put back on the board runs from the top. `compose_prompt` must not
-/// read `Fresh` as "this task has no history" — see its doc.
+/// and therefore continues, while `requeue_canceled` keeps or drops it as the
+/// user chose — continue the canceled session, or run from the top.
+/// `compose_prompt` must not read `Fresh` as "this task has no history" — see
+/// its doc.
 fn launch_mode_for(task: &crate::db::entities::work_task::Model) -> LaunchMode {
     if task.conversation_id.is_some() {
         LaunchMode::Retry
@@ -8194,8 +8447,8 @@ fn effective_agent_config(
 /// full original description again. Every prompt ends with the worktree guard,
 /// then with whatever the folder's settings add for this stage.
 ///
-/// "Fresh" is a mode, NOT a promise that the task is pristine: `requeue_canceled`
-/// drops the session link so a re-queued task starts over, which sends a task
+/// "Fresh" is a mode, NOT a promise that the task is pristine: a requeue that
+/// starts over drops the session link, which sends a task
 /// that already ran — worktree, branch and all — back through the fresh arm. Both
 /// replaying arms therefore read the instruction log rather than the mode.
 async fn compose_prompt(
@@ -8231,7 +8484,7 @@ async fn compose_prompt(
                 return Err("prompt is empty".to_string());
             }
             // Read the log, not the mode. A fresh launch used to mean a task
-            // with no history at all; since a requeue drops the session link it
+            // with no history at all; since a requeue may drop the session link it
             // also means "run this again from the top", and that task may owe
             // the user an instruction its stopped generation never answered —
             // a returned "rework this" is silently lost otherwise, and a
@@ -8267,6 +8520,17 @@ async fn compose_prompt(
             if !resumed {
                 blocks.push(PromptInputBlock::Text {
                     text: "The original task follows for reference:".to_string(),
+                });
+                blocks.extend(original);
+            } else if brief_edited_since_last_round(conn, task.id).await {
+                // The session holds the brief as it was when it last ran; the
+                // user rewrote it while the task waited (failed / canceled /
+                // to do). Continuing on the old one would carry out an order
+                // the board no longer shows.
+                blocks.push(PromptInputBlock::Text {
+                    text: "The task was edited since that run. Its current version follows \
+                           and replaces the earlier one:"
+                        .to_string(),
                 });
                 blocks.extend(original);
             }
@@ -8691,6 +8955,50 @@ struct InstructionScan {
     /// to take it into, and for a question it pairs a read-only licence with a
     /// question the agent was never shown.
     interrupted_instruction: Option<Outstanding>,
+}
+
+/// Whether the task's work order was edited after its newest round was sent
+/// — what a resumed `Retry` session has never seen. An `edit` user action is
+/// recorded only for a task bound to a conversation, stamped with the row's
+/// `run_seq`; rounds carry theirs.
+///
+/// Judged by generation, not by log order: an edit is only possible while no
+/// run is in flight, so one stamped with generation N or later came after
+/// generation N's round — even when that round's marker was written later (a
+/// canceled launch still finishing its send while another window saves an
+/// edit). The worst a misjudgement can do this way is re-send an order the
+/// session already has.
+async fn brief_edited_since_last_round(conn: &sea_orm::DatabaseConnection, task_id: i32) -> bool {
+    let events =
+        work_task_service::recent_events_of_kinds(conn, task_id, &["round", "user_action"], 200)
+            .await
+            .unwrap_or_default();
+    let seq_of = |p: &serde_json::Value| p.get("run_seq").and_then(|v| v.as_i64());
+    let last_round_seq = events
+        .iter()
+        .find(|e| e.kind == "round")
+        .and_then(|e| e.payload.as_ref().and_then(seq_of));
+    let mut before_newest_round = true;
+    for event in &events {
+        if event.kind == "round" {
+            before_newest_round = false;
+            continue;
+        }
+        let Some(payload) = event.payload.as_ref() else {
+            continue;
+        };
+        if payload.get("action").and_then(|a| a.as_str()) != Some("edit") {
+            continue;
+        }
+        let after_it = match (seq_of(payload), last_round_seq) {
+            (Some(edit), Some(round)) => edit >= round,
+            _ => before_newest_round,
+        };
+        if after_it {
+            return true;
+        }
+    }
+    false
 }
 
 async fn instruction_scan(
@@ -9483,8 +9791,8 @@ mod tests {
     /// #649: the pump reads nothing but the conversation link to decide
     /// whether a launch continues or starts over, so a row that still points
     /// at an earlier run is dispatched as `Retry` no matter how it got back to
-    /// the queue. `requeue_canceled` clears the link precisely so a task the
-    /// user put back on the board comes through here as `Fresh`.
+    /// the queue. A requeue that starts over clears the link precisely so the
+    /// task comes through here as `Fresh`; one that continues keeps it.
     #[test]
     fn launch_mode_follows_the_conversation_link() {
         let mut task = task_row();
@@ -10043,6 +10351,88 @@ mod tests {
         assert!(texts(&working)
             .iter()
             .any(|t| t.contains("leave nothing uncommitted when you finish")));
+    }
+
+    /// A resumed retry holds the work order as it was when the session last
+    /// ran. Edited since then (the task waited in to-do / failed / canceled),
+    /// the current order is handed over again; untouched, the session's own
+    /// copy stands and nothing is repeated.
+    #[tokio::test]
+    async fn a_resumed_retry_resends_a_brief_edited_since_its_last_round() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let id = seeded_task(&db.conn).await;
+        let mut task = task_row();
+        task.id = id;
+        let round = |conn: &sea_orm::DatabaseConnection| {
+            let conn = conn.clone();
+            async move {
+                work_task_service::record_event(
+                    &conn,
+                    id,
+                    "round",
+                    "engine",
+                    Some(serde_json::json!({ "kind": "work", "run_seq": 1 })),
+                )
+                .await
+                .expect("record round");
+            }
+        };
+        let compose = |conn: sea_orm::DatabaseConnection,
+                       task: crate::db::entities::work_task::Model| async move {
+            texts(
+                &compose_prompt(
+                    &task_config(),
+                    &task,
+                    &LaunchMode::Retry,
+                    &WorkTaskFolderSettings::default(),
+                    true,
+                    &conn,
+                )
+                .await
+                .expect("compose"),
+            )
+        };
+        const EDITED: &str = "The task was edited since that run.";
+
+        round(&db.conn).await;
+        let untouched = compose(db.conn.clone(), task.clone()).await;
+        assert!(!untouched.iter().any(|t| t.starts_with(EDITED)));
+        assert!(!untouched
+            .iter()
+            .any(|t| t == "Fix the login flow and add tests."));
+
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({ "action": "edit", "run_seq": 1 }),
+        )
+        .await;
+        let edited = compose(db.conn.clone(), task.clone()).await;
+        let at = edited
+            .iter()
+            .position(|t| t.starts_with(EDITED))
+            .expect("the edit is announced");
+        assert_eq!(edited[at + 1], "Fix the login flow and add tests.");
+
+        // Generation 1's round marker landing AFTER the edit (its send was
+        // still finishing) does not hide it: the edit belongs to generation 1
+        // or later, so it postdates that round.
+        round(&db.conn).await;
+        let late = compose(db.conn.clone(), task.clone()).await;
+        assert!(late.iter().any(|t| t.starts_with(EDITED)));
+
+        // Once a LATER generation's round carried it, the session has it.
+        work_task_service::record_event(
+            &db.conn,
+            id,
+            "round",
+            "engine",
+            Some(serde_json::json!({ "kind": "retry", "run_seq": 2 })),
+        )
+        .await
+        .expect("record round");
+        let sent = compose(db.conn.clone(), task.clone()).await;
+        assert!(!sent.iter().any(|t| t.starts_with(EDITED)));
     }
 
     /// A report-deliverable task (forge plan-first / review-only)

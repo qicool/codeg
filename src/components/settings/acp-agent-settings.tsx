@@ -112,6 +112,7 @@ import {
   acpUpdateAgentConfig,
   acpUpdateClaudeModelPicker,
   acpUpdateAgentEnv,
+  type ProviderBindingArgs,
   acpUpdateHermesConfig,
   acpRevealHermesHome,
   acpOpenHermesSetupTerminal,
@@ -136,6 +137,7 @@ import type {
   HermesLocalConfig,
   ModelProviderInfo,
   OpenCodeCatalogProvider,
+  ProviderProtocol,
   OpenCodeCredentialChange,
   OpenCodeIntegration,
   PreflightResult,
@@ -143,12 +145,21 @@ import type {
 import {
   HERMES_PROVIDERS,
   parseClaudeProviderModel,
+  serializeClaudeProviderModel,
   normalizeModelIds,
   parseCodexModelConfig,
   serializeCodexModelConfig,
+  type ClaudeProviderModel,
   type CodexModelConfig,
 } from "@/lib/types"
 import { CodexModelListEditor } from "@/components/settings/codex-model-list-editor"
+import {
+  compatibleProviders,
+  effectiveProtocol,
+  endpointUrl,
+  modelsProtocolOf,
+  sharedProtocols,
+} from "@/lib/provider-binding"
 import {
   CodexSavePreview,
   type CodexCatalogEndpoint,
@@ -203,8 +214,10 @@ import {
 import { OpencodePluginsModal } from "./opencode-plugins-modal"
 import {
   ANTIGRAVITY_ENV_KEYS,
+  ANTIGRAVITY_GATEWAY_ENV_KEYS,
   AntigravityConfigPanel,
 } from "./antigravity-config-panel"
+import { withAntigravityDefaultModel } from "./antigravity-model-levels"
 import { KiroConfigPanel } from "./kiro-config-panel"
 import {
   TRAE_HOST_ENV,
@@ -259,6 +272,16 @@ interface AgentDraft {
   model: string
   claudeAuthMode: ClaudeAuthMode
   modelProviderId: number | null
+  /** The format the bound provider is talked to in; null picks the agent's
+   *  first one the provider serves. */
+  modelProviderProtocol: ProviderProtocol | null
+  /** Claude Code's /model picker ids for the bound provider — part of the
+   *  binding's model value, apart from the unbound panel's
+   *  `claudePickerModels`. */
+  providerPickerModels: string[]
+  /** Antigravity's binding model value as stored: the gateway's models and
+   *  their reasoning levels, kept by a save that does not edit them. */
+  antigravityBindingModel: string | null
   geminiAuthMode: GeminiAuthMode
   geminiApiKey: string
   googleApiKey: string
@@ -1049,6 +1072,16 @@ export function importantEnvKeysByAgent(
       apiBaseUrl: ["DEEPSEEK_BASE_URL"],
       apiKey: ["DEEPSEEK_API_KEY"],
       model: ["DEEPSEEK_ACP_MODEL"],
+    }
+  }
+  if (agentType === "antigravity") {
+    // A bound model provider's gateway and key, and the CLI's default model.
+    // The Google credentials are the Antigravity panel's, per auth method.
+    // Mirrors the backend `agent_env_keys(Antigravity)`.
+    return {
+      apiBaseUrl: ["AGY_LLM_GATEWAY_URL"],
+      apiKey: ["AGY_LLM_GATEWAY_API_KEY"],
+      model: ["AGY_ACP_DEFAULT_MODEL"],
     }
   }
   if (agentType === "qoder") {
@@ -3750,6 +3783,143 @@ export function patchImportantConfigText(
   }
 }
 
+/** A bound provider as one agent sees it: the provider's URL for the format
+ *  the binding talks, its key, and the agent's own model value for it. */
+export interface BoundProviderView {
+  api_url: string
+  api_key: string
+  model: string | null
+}
+
+export function boundProviderView(
+  agentType: AgentType,
+  provider: ModelProviderInfo | null | undefined,
+  protocol: ProviderProtocol | null | undefined,
+  model: string | null
+): BoundProviderView | undefined {
+  if (!provider) return undefined
+  return {
+    api_url:
+      endpointUrl(provider, effectiveProtocol(agentType, provider, protocol)) ??
+      "",
+    api_key: provider.api_key,
+    model,
+  }
+}
+
+/** The model value a draft holds for its bound provider, in the agent's own
+ *  format: Claude Code's slot JSON, Codex's model config, else a model id. */
+export function bindingModelOf(
+  agentType: AgentType,
+  draft: Pick<
+    AgentDraft,
+    | "model"
+    | "claudeMainModel"
+    | "claudeReasoningModel"
+    | "claudeDefaultHaikuModel"
+    | "claudeDefaultSonnetModel"
+    | "claudeDefaultOpusModel"
+    | "claudeDefaultFableModel"
+    | "claudeCustomModelOption"
+    | "claudeCustomModelOptionName"
+    | "claudeCustomModelOptionDescription"
+    | "providerPickerModels"
+    | "codexModelList"
+    | "envText"
+    | "antigravityBindingModel"
+  >
+): string | null {
+  if (agentType === "claude_code") {
+    return serializeClaudeProviderModel({
+      main: draft.claudeMainModel,
+      reasoning: draft.claudeReasoningModel,
+      haiku: draft.claudeDefaultHaikuModel,
+      sonnet: draft.claudeDefaultSonnetModel,
+      opus: draft.claudeDefaultOpusModel,
+      fable: draft.claudeDefaultFableModel,
+      customOption: draft.claudeCustomModelOption,
+      customOptionName: draft.claudeCustomModelOptionName,
+      customOptionDescription: draft.claudeCustomModelOptionDescription,
+      pickerModels: draft.providerPickerModels,
+    })
+  }
+  if (agentType === "codex") {
+    // A built-in model picked as the default is a deviation the binding has
+    // to carry too, or the save would clear codex's root `model`.
+    const serialized = serializeCodexModelConfig(draft.codexModelList)
+    const fallback = draft.codexModelList.default?.trim()
+    return (
+      serialized ??
+      (fallback ? JSON.stringify({ customs: [], default: fallback }) : null)
+    )
+  }
+  // Antigravity's levels as stored, with the raw editor's default model —
+  // a line deleted there is cleared, not restored from a stale field.
+  if (agentType === "antigravity") {
+    const defaultModel = parseEnvText(draft.envText).AGY_ACP_DEFAULT_MODEL
+    return withAntigravityDefaultModel(
+      draft.antigravityBindingModel,
+      defaultModel?.trim() || null
+    )
+  }
+  // A single model id, as the env the save sends names it: the raw editor
+  // can change it without the structured field knowing. DeepSeek's and
+  // Antigravity's launch model is the raw editor's alone: a line deleted
+  // there is cleared, not restored from the draft's stale field.
+  // Only the agent's own key (the first): the backend writes the binding to
+  // it, while a generic alias such as `MODEL` is not this binding's.
+  const env = parseEnvText(draft.envText)
+  const modelKey = importantEnvKeysByAgent(agentType).model[0]
+  if (modelKey && modelKey in env) return env[modelKey].trim() || null
+  if (agentType === "deepseek") return null
+  return draft.model.trim() || null
+}
+
+/** A Claude binding's model value as the draft's model fields. */
+function claudeSlotsOf(model: ClaudeProviderModel) {
+  return {
+    claudeMainModel: model.main ?? "",
+    claudeReasoningModel: model.reasoning ?? "",
+    claudeDefaultHaikuModel: model.haiku ?? "",
+    claudeDefaultSonnetModel: model.sonnet ?? "",
+    claudeDefaultOpusModel: model.opus ?? "",
+    claudeDefaultFableModel: model.fable ?? "",
+    claudeCustomModelOption: model.customOption ?? "",
+    claudeCustomModelOptionName: model.customOptionName ?? "",
+    claudeCustomModelOptionDescription: model.customOptionDescription ?? "",
+  }
+}
+
+/** The binding an agent has saved, to keep as it is on a save that does
+ *  not edit it. */
+export function savedBindingOf(
+  agent: Pick<
+    AcpAgentInfo,
+    "model_provider_id" | "model_provider_protocol" | "model_provider_model"
+  >
+): ProviderBindingArgs | null {
+  if (agent.model_provider_id == null) return null
+  return {
+    modelProviderId: agent.model_provider_id,
+    modelProviderProtocol: agent.model_provider_protocol ?? null,
+    modelProviderModel: agent.model_provider_model ?? null,
+  }
+}
+
+/** The binding a draft asks for, or null for none. */
+export function providerBindingOf(
+  agentType: AgentType,
+  draft: Parameters<typeof bindingModelOf>[1] &
+    Pick<AgentDraft, "modelProviderId" | "modelProviderProtocol">
+): ProviderBindingArgs | null {
+  if (draft.modelProviderId == null) return null
+  return {
+    modelProviderId: draft.modelProviderId,
+    modelProviderProtocol: draft.modelProviderProtocol,
+    modelProviderModel: bindingModelOf(agentType, draft),
+  }
+}
+
 /**
  * Make a Claude agent's native config provider-authoritative. When a provider
  * was bound in an earlier session, the on-disk config loaded into the draft can
@@ -3762,7 +3932,7 @@ export function patchImportantConfigText(
  */
 export function applyClaudeProviderToConfigText(
   configText: string,
-  provider: Pick<ModelProviderInfo, "api_url" | "api_key" | "model">
+  provider: BoundProviderView
 ): string {
   const model = parseClaudeProviderModel(provider.model ?? null)
   return patchImportantConfigText("claude_code", configText, {
@@ -3793,7 +3963,7 @@ export function configTextForClaudeSave(
   configText: string,
   agentType: AgentType,
   modelProviderId: number | null,
-  provider: Pick<ModelProviderInfo, "api_url" | "api_key" | "model"> | undefined
+  provider: BoundProviderView | undefined
 ): string {
   if (
     agentType === "claude_code" &&
@@ -4151,7 +4321,9 @@ function buildAgentDraft(agent: AcpAgentInfo): AgentDraft {
         : agent.agent_type === "codex"
           ? codexImportant.model
           : agent.agent_type === "gemini"
-            ? geminiImportant.model
+            ? agent.model_provider_id != null
+              ? (agent.model_provider_model ?? "")
+              : geminiImportant.model
             : agent.agent_type === "open_code"
               ? openCodeImportant.model
               : important.model,
@@ -4163,6 +4335,16 @@ function buildAgentDraft(agent: AcpAgentInfo): AgentDraft {
           ? "custom"
           : "official_subscription",
     modelProviderId: agent.model_provider_id ?? null,
+    modelProviderProtocol: agent.model_provider_protocol ?? null,
+    antigravityBindingModel:
+      agent.agent_type === "antigravity"
+        ? (agent.model_provider_model ?? null)
+        : null,
+    providerPickerModels:
+      agent.agent_type === "claude_code" && agent.model_provider_id != null
+        ? (parseClaudeProviderModel(agent.model_provider_model ?? null)
+            .pickerModels ?? [])
+        : [],
     geminiAuthMode:
       agent.agent_type === "gemini" && agent.model_provider_id != null
         ? "model_provider"
@@ -4186,16 +4368,25 @@ function buildAgentDraft(agent: AcpAgentInfo): AgentDraft {
       codexSandbox?.shadowed_by_default_permissions ?? false,
     codexSandboxHasPermissionsTable:
       codexSandbox?.has_permissions_table ?? false,
-    claudeMainModel: important.claudeMainModel,
-    claudeReasoningModel: important.claudeReasoningModel,
-    claudeDefaultHaikuModel: important.claudeDefaultHaikuModel,
-    claudeDefaultSonnetModel: important.claudeDefaultSonnetModel,
-    claudeDefaultOpusModel: important.claudeDefaultOpusModel,
-    claudeDefaultFableModel: important.claudeDefaultFableModel,
-    claudeCustomModelOption: important.claudeCustomModelOption,
-    claudeCustomModelOptionName: important.claudeCustomModelOptionName,
-    claudeCustomModelOptionDescription:
-      important.claudeCustomModelOptionDescription,
+    // A bound Claude's model fields are its binding's: the native config can
+    // lag behind (a hand edit, or a write that did not land), and a save
+    // sends these back as the binding.
+    ...(agent.agent_type === "claude_code" && agent.model_provider_id != null
+      ? claudeSlotsOf(
+          parseClaudeProviderModel(agent.model_provider_model ?? null)
+        )
+      : {
+          claudeMainModel: important.claudeMainModel,
+          claudeReasoningModel: important.claudeReasoningModel,
+          claudeDefaultHaikuModel: important.claudeDefaultHaikuModel,
+          claudeDefaultSonnetModel: important.claudeDefaultSonnetModel,
+          claudeDefaultOpusModel: important.claudeDefaultOpusModel,
+          claudeDefaultFableModel: important.claudeDefaultFableModel,
+          claudeCustomModelOption: important.claudeCustomModelOption,
+          claudeCustomModelOptionName: important.claudeCustomModelOptionName,
+          claudeCustomModelOptionDescription:
+            important.claudeCustomModelOptionDescription,
+        }),
     claudeSendAttributionHeader: important.claudeSendAttributionHeader,
     claudeDisableNonessentialTraffic:
       important.claudeDisableNonessentialTraffic,
@@ -4205,7 +4396,12 @@ function buildAgentDraft(agent: AcpAgentInfo): AgentDraft {
     codexAuthJsonText,
     codexConfigTomlText,
     codexConfigTomlBaseline: codexConfigTomlText,
-    codexModelList: parseCodexModelConfig(agent.codex_model_catalog ?? null),
+    // A bound Codex's list is the binding's own.
+    codexModelList: parseCodexModelConfig(
+      agent.agent_type === "codex" && agent.model_provider_id != null
+        ? (agent.model_provider_model ?? null)
+        : (agent.codex_model_catalog ?? null)
+    ),
     grokConfigTomlText,
     grokAuthMode,
     grokPermissionMode,
@@ -4734,10 +4930,11 @@ export function buildVersionCheck(
   // The backend decides, because the condition is a property of the download
   // URL rather than of the distribution kind: a binary agent's custom install
   // substitutes the requested version into the pinned URL, which only yields a
-  // different archive when the pinned version appears in it. Antigravity's URLs
-  // carry a Google build id, so inferring support from
-  // `binary && registry_version` — as this did — offered an install that
-  // downloaded the same bytes and cached them under the number the user typed.
+  // different archive when the pinned version appears in it. Inferring support
+  // from `binary && registry_version` — as this did — offered an install that
+  // downloaded the same bytes and cached them under the number the user typed
+  // for the agents whose archives carried an opaque build id instead of the
+  // release.
   const supportsCustomInstall = agent.supports_custom_version
   const customInstallFix: UiFixAction = {
     label: acpText("actions.customInstall", "Custom install"),
@@ -5590,11 +5787,16 @@ export function AcpAgentSettings() {
       agentType: AgentType,
       enabled: boolean,
       envText: string,
-      modelProviderId?: number | null,
+      /** The provider binding to save; absent or null unbinds. */
+      binding?: ProviderBindingArgs | null,
       /** The keys a STRUCTURED panel owns, when the env came from one rather
        * than from `draft.envText`. `undefined` for a key deletes it. See the
        * draft sync below. */
-      draftEnvPatch?: Record<string, string | undefined>
+      draftEnvPatch?: Record<string, string | undefined>,
+      /** Keys the save dropped that the raw editor owns: each leaves the
+       *  draft only while it still holds this value when the save lands —
+       *  an edit made since is the user's. */
+      draftEnvDropIfUnchanged?: Record<string, string>
     ) => {
       const parsedEnv = parseEnvText(envText)
       setSavingEnv((prev) => ({ ...prev, [agentType]: true }))
@@ -5602,8 +5804,9 @@ export function AcpAgentSettings() {
         const affected = await acpUpdateAgentEnv(agentType, {
           enabled,
           env: parsedEnv,
-          modelProviderId: modelProviderId ?? null,
+          binding: binding ?? null,
         })
+        const modelProviderId = binding?.modelProviderId ?? null
         setAgents((prev) =>
           prev.map((agent) =>
             agent.agent_type === agentType
@@ -5611,7 +5814,10 @@ export function AcpAgentSettings() {
                   ...agent,
                   enabled,
                   env: parsedEnv,
-                  model_provider_id: modelProviderId ?? null,
+                  model_provider_id: modelProviderId,
+                  model_provider_protocol:
+                    binding?.modelProviderProtocol ?? null,
+                  model_provider_model: binding?.modelProviderModel ?? null,
                 }
               : agent
           )
@@ -5633,7 +5839,16 @@ export function AcpAgentSettings() {
           setDrafts((prev) => {
             const current = prev[agentType]
             if (!current) return prev
-            const envText = patchEnvText(current.envText, draftEnvPatch)
+            const patch = { ...draftEnvPatch }
+            if (draftEnvDropIfUnchanged) {
+              const draftEnv = parseEnvText(current.envText)
+              for (const [key, value] of Object.entries(
+                draftEnvDropIfUnchanged
+              )) {
+                if (draftEnv[key] === value) patch[key] = undefined
+              }
+            }
+            const envText = patchEnvText(current.envText, patch)
             const mergedEnv = parseEnvText(envText)
             return {
               ...prev,
@@ -5641,7 +5856,17 @@ export function AcpAgentSettings() {
                 ...current,
                 enabled,
                 envText,
-                modelProviderId: modelProviderId ?? null,
+                modelProviderId,
+                // The format too: the enable switch and the raw Save send the
+                // draft's, and an agent that talks two would otherwise go
+                // back to the one the draft was built with.
+                modelProviderProtocol: binding?.modelProviderProtocol ?? null,
+                ...(agentType === "antigravity"
+                  ? {
+                      antigravityBindingModel:
+                        binding?.modelProviderModel ?? null,
+                    }
+                  : {}),
                 // The structured mirrors read the same keys, so they have to
                 // move with the text or the two views disagree.
                 apiBaseUrl: findEnvValue(mergedEnv, keys.apiBaseUrl),
@@ -6642,12 +6867,31 @@ export function AcpAgentSettings() {
     : false
   const selectedAgentKind = selectedAgent?.agent_type ?? null
 
+  // The providers serving a format this agent talks.
   const selectedModelProviders = useMemo(() => {
     if (!selectedAgent) return []
-    return modelProviders.filter(
-      (p) => p.agent_type === selectedAgent.agent_type
-    )
+    return compatibleProviders(selectedAgent.agent_type, modelProviders)
   }, [modelProviders, selectedAgent])
+  /** The bound provider in the draft, and the format it is talked in. */
+  const selectedBoundProvider = useMemo(() => {
+    if (!selectedAgent || selectedDraft?.modelProviderId == null) return null
+    const provider = modelProviders.find(
+      (p) => p.id === selectedDraft.modelProviderId
+    )
+    if (!provider) return null
+    const protocol = effectiveProtocol(
+      selectedAgent.agent_type,
+      provider,
+      selectedDraft.modelProviderProtocol
+    )
+    if (!protocol) return null
+    return {
+      provider,
+      protocol,
+      baseUrl: endpointUrl(provider, protocol) ?? "",
+      protocols: sharedProtocols(selectedAgent.agent_type, provider),
+    }
+  }, [modelProviders, selectedAgent, selectedDraft])
 
   // The models a custom Claude gateway lists, for its model fields and the
   // extra /model rows — asked the way Claude sends this key: as a Bearer
@@ -6661,7 +6905,16 @@ export function AcpAgentSettings() {
           apiKey: selectedDraft.apiKey,
           keyHeader: "bearer",
         }
-      : null
+      : selectedAgent?.agent_type === "claude_code" &&
+          selectedDraft?.claudeAuthMode === "model_provider" &&
+          selectedBoundProvider
+        ? {
+            protocol: modelsProtocolOf(selectedBoundProvider.protocol),
+            baseUrl: selectedBoundProvider.baseUrl,
+            providerId: selectedBoundProvider.provider.id,
+            keyHeader: "bearer",
+          }
+        : null
   )
   // An OpenAI-compatible Cline provider's models, for its model field and the
   // models.json table.
@@ -6710,27 +6963,26 @@ export function AcpAgentSettings() {
   // field. Gemini CLI itself only ever offers its built-in list.
   const geminiProviderModels = useProviderModels(
     selectedAgent?.agent_type === "gemini" &&
-      (selectedDraft?.geminiAuthMode === "custom" ||
-        selectedDraft?.geminiAuthMode === "gemini_api_key")
+      selectedDraft?.geminiAuthMode === "model_provider" &&
+      selectedBoundProvider
       ? {
-          protocol: "gemini",
-          baseUrl:
-            (selectedDraft.geminiAuthMode === "custom"
-              ? selectedDraft.apiBaseUrl.trim()
-              : "") || GEMINI_DEFAULT_API_BASE_URL,
-          apiKey: selectedDraft.geminiApiKey,
+          protocol: modelsProtocolOf(selectedBoundProvider.protocol),
+          baseUrl: selectedBoundProvider.baseUrl,
+          providerId: selectedBoundProvider.provider.id,
         }
-      : null
+      : selectedAgent?.agent_type === "gemini" &&
+          (selectedDraft?.geminiAuthMode === "custom" ||
+            selectedDraft?.geminiAuthMode === "gemini_api_key")
+        ? {
+            protocol: "gemini",
+            baseUrl:
+              (selectedDraft.geminiAuthMode === "custom"
+                ? selectedDraft.apiBaseUrl.trim()
+                : "") || GEMINI_DEFAULT_API_BASE_URL,
+            apiKey: selectedDraft.geminiApiKey,
+          }
+        : null
   )
-  /** The extra /model ids in effect: the bound provider's, else the panel's. */
-  const claudeBoundPickerModels = useMemo(() => {
-    if (selectedDraft?.claudeAuthMode !== "model_provider") return null
-    const provider = modelProviders.find(
-      (p) => p.id === selectedDraft.modelProviderId
-    )
-    return parseClaudeProviderModel(provider?.model ?? null).pickerModels ?? []
-  }, [modelProviders, selectedDraft])
-
   // The provider each agent was last bound to, remembered across auth-mode
   // changes. The auth-mode handlers drop `draft.modelProviderId` whenever the
   // mode leaves "model_provider", so that a save in another mode cannot
@@ -7030,16 +7282,24 @@ export function AcpAgentSettings() {
         googleApplicationCredentials: geminiImportant
           ? geminiImportant.googleApplicationCredentials
           : current.googleApplicationCredentials,
-        claudeMainModel: important.claudeMainModel,
-        claudeReasoningModel: important.claudeReasoningModel,
-        claudeDefaultHaikuModel: important.claudeDefaultHaikuModel,
-        claudeDefaultSonnetModel: important.claudeDefaultSonnetModel,
-        claudeDefaultOpusModel: important.claudeDefaultOpusModel,
-        claudeDefaultFableModel: important.claudeDefaultFableModel,
-        claudeCustomModelOption: important.claudeCustomModelOption,
-        claudeCustomModelOptionName: important.claudeCustomModelOptionName,
-        claudeCustomModelOptionDescription:
-          important.claudeCustomModelOptionDescription,
+        // Bound, the model fields are the binding's: the native config is
+        // rewritten from them on save, so its model keys are not read back.
+        ...(current.claudeAuthMode === "model_provider" &&
+        current.modelProviderId != null
+          ? {}
+          : {
+              claudeMainModel: important.claudeMainModel,
+              claudeReasoningModel: important.claudeReasoningModel,
+              claudeDefaultHaikuModel: important.claudeDefaultHaikuModel,
+              claudeDefaultSonnetModel: important.claudeDefaultSonnetModel,
+              claudeDefaultOpusModel: important.claudeDefaultOpusModel,
+              claudeDefaultFableModel: important.claudeDefaultFableModel,
+              claudeCustomModelOption: important.claudeCustomModelOption,
+              claudeCustomModelOptionName:
+                important.claudeCustomModelOptionName,
+              claudeCustomModelOptionDescription:
+                important.claudeCustomModelOptionDescription,
+            }),
         claudeSendAttributionHeader: important.claudeSendAttributionHeader,
         claudeDisableNonessentialTraffic:
           important.claudeDisableNonessentialTraffic,
@@ -7265,6 +7525,9 @@ export function AcpAgentSettings() {
     [selectedAgent, selectedDraft, updateSelectedDraft]
   )
 
+  // Binding a provider brings its URL (for the format the agent talks it in)
+  // and its key into the draft. The agent's model settings stay as they are:
+  // they belong to the binding, not to the provider, and are saved with it.
   const handleModelProviderSelect = useCallback(
     (providerIdStr: string) => {
       if (!selectedAgent || !selectedDraft) return
@@ -7275,24 +7538,16 @@ export function AcpAgentSettings() {
       const provider = providerId
         ? modelProviders.find((p) => p.id === providerId)
         : null
-      const apiUrl = provider?.api_url ?? ""
-      const apiKey = provider?.api_key ?? ""
       const agentType = selectedAgent.agent_type
+      const protocol = effectiveProtocol(
+        agentType,
+        provider,
+        selectedDraft.modelProviderProtocol
+      )
+      const apiUrl = (provider && endpointUrl(provider, protocol)) ?? ""
+      const apiKey = provider?.api_key ?? ""
 
       if (agentType === "claude_code") {
-        // Provider's model fields are authoritative: missing/empty keys clear
-        // the corresponding draft + env value.
-        const claudeModel = parseClaudeProviderModel(provider?.model ?? null)
-        const claudeMain = claudeModel.main ?? ""
-        const claudeReasoning = claudeModel.reasoning ?? ""
-        const claudeHaiku = claudeModel.haiku ?? ""
-        const claudeSonnet = claudeModel.sonnet ?? ""
-        const claudeOpus = claudeModel.opus ?? ""
-        const claudeFable = claudeModel.fable ?? ""
-        const claudeCustomOption = claudeModel.customOption ?? ""
-        const claudeCustomOptionName = claudeModel.customOptionName ?? ""
-        const claudeCustomOptionDescription =
-          claudeModel.customOptionDescription ?? ""
         const nextConfigJson = patchImportantConfigText(
           agentType,
           selectedDraft.configText,
@@ -7300,18 +7555,17 @@ export function AcpAgentSettings() {
             apiBaseUrl: apiUrl,
             apiKey,
             model: selectedDraft.model,
-            claudeMainModel: claudeMain,
-            claudeReasoningModel: claudeReasoning,
-            claudeDefaultHaikuModel: claudeHaiku,
-            claudeDefaultSonnetModel: claudeSonnet,
-            claudeDefaultOpusModel: claudeOpus,
-            claudeDefaultFableModel: claudeFable,
-            // The custom model option travels with the provider's model JSON,
-            // authoritative like the six model fields: a defined value sets it,
-            // an empty/omitted value clears the key from config.env.
-            claudeCustomModelOption: claudeCustomOption,
-            claudeCustomModelOptionName: claudeCustomOptionName,
-            claudeCustomModelOptionDescription: claudeCustomOptionDescription,
+            claudeMainModel: selectedDraft.claudeMainModel,
+            claudeReasoningModel: selectedDraft.claudeReasoningModel,
+            claudeDefaultHaikuModel: selectedDraft.claudeDefaultHaikuModel,
+            claudeDefaultSonnetModel: selectedDraft.claudeDefaultSonnetModel,
+            claudeDefaultOpusModel: selectedDraft.claudeDefaultOpusModel,
+            claudeDefaultFableModel: selectedDraft.claudeDefaultFableModel,
+            claudeCustomModelOption: selectedDraft.claudeCustomModelOption,
+            claudeCustomModelOptionName:
+              selectedDraft.claudeCustomModelOptionName,
+            claudeCustomModelOptionDescription:
+              selectedDraft.claudeCustomModelOptionDescription,
           }
         )
         setConfigErrors((prev) => ({
@@ -7331,84 +7585,20 @@ export function AcpAgentSettings() {
             "apiKey",
             apiKey
           )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeMainModel",
-            claudeMain
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeReasoningModel",
-            claudeReasoning
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeDefaultHaikuModel",
-            claudeHaiku
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeDefaultSonnetModel",
-            claudeSonnet
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeDefaultOpusModel",
-            claudeOpus
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeDefaultFableModel",
-            claudeFable
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeCustomModelOption",
-            claudeCustomOption
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeCustomModelOptionName",
-            claudeCustomOptionName
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeCustomModelOptionDescription",
-            claudeCustomOptionDescription
-          )
           return {
             ...current,
             modelProviderId: providerId,
+            modelProviderProtocol: protocol,
             apiBaseUrl: apiUrl,
             apiKey,
-            claudeMainModel: claudeMain,
-            claudeReasoningModel: claudeReasoning,
-            claudeDefaultHaikuModel: claudeHaiku,
-            claudeDefaultSonnetModel: claudeSonnet,
-            claudeDefaultOpusModel: claudeOpus,
-            claudeDefaultFableModel: claudeFable,
-            claudeCustomModelOption: claudeCustomOption,
-            claudeCustomModelOptionName: claudeCustomOptionName,
-            claudeCustomModelOptionDescription: claudeCustomOptionDescription,
             envText: nextEnvText,
             configText: nextConfigJson.configText,
           }
         })
       } else if (agentType === "codex") {
-        // The provider stores a structured model config. The save publishes
-        // what it makes — the catalog, `model_catalog_json`, root `model` —
-        // from the provider's row; the draft only mirrors the endpoint.
-        const codexList = parseCodexModelConfig(provider?.model ?? null)
-        const codexModel = codexList.default ?? codexList.customs[0]?.slug ?? ""
+        // The save publishes what the binding makes — the catalog,
+        // `model_catalog_json`, root `model` — from the provider's endpoint
+        // and the binding's list; the draft only mirrors the endpoint.
         const nextAuthPatch = patchCodexAuthJsonText(
           selectedDraft.codexAuthJsonText,
           { apiKey, authMode: null }
@@ -7428,10 +7618,22 @@ export function AcpAgentSettings() {
         updateSelectedDraft((current) => ({
           ...current,
           modelProviderId: providerId,
+          modelProviderProtocol: protocol,
           apiBaseUrl: apiUrl,
           apiKey,
-          model: codexModel,
-          codexModelList: codexList,
+          // A list URL set for another endpoint would be fetched with this
+          // provider's key; the list comes from this one's own URL instead.
+          codexModelList:
+            current.modelProviderId !== providerId &&
+            current.codexModelList.catalog?.url
+              ? {
+                  ...current.codexModelList,
+                  catalog: {
+                    ...current.codexModelList.catalog,
+                    url: undefined,
+                  },
+                }
+              : current.codexModelList,
           codexAuthJsonText: nextAuthJsonText,
           codexConfigTomlText: nextConfigTomlText,
           codexModelProvider: CODEX_DEFAULT_MODEL_PROVIDER,
@@ -7439,11 +7641,9 @@ export function AcpAgentSettings() {
           envText: patchEnvText(current.envText, {
             OPENAI_API_KEY: apiKey,
             OPENAI_BASE_URL: apiUrl,
-            OPENAI_MODEL: codexModel,
           }),
         }))
       } else if (agentType === "gemini") {
-        const geminiModel = provider?.model?.trim() ?? ""
         const nextConfigJson = patchGeminiConfigText(selectedDraft.configText, {
           apiBaseUrl: apiUrl,
           geminiApiKey: apiKey,
@@ -7452,31 +7652,24 @@ export function AcpAgentSettings() {
           ...prev,
           [agentType]: null,
         }))
-        updateSelectedDraft((current) => {
-          let nextEnvText = patchGeminiEnvText(current.envText, {
+        updateSelectedDraft((current) => ({
+          ...current,
+          modelProviderId: providerId,
+          modelProviderProtocol: protocol,
+          apiBaseUrl: apiUrl,
+          apiKey,
+          geminiApiKey: apiKey,
+          envText: patchGeminiEnvText(current.envText, {
             apiBaseUrl: apiUrl,
             geminiApiKey: apiKey,
-          })
-          // Always overwrite GEMINI_MODEL with the provider's value (empty
-          // string clears it).
-          nextEnvText = patchEnvText(nextEnvText, {
-            GEMINI_MODEL: geminiModel,
-          })
-          return {
-            ...current,
-            modelProviderId: providerId,
-            apiBaseUrl: apiUrl,
-            apiKey,
-            geminiApiKey: apiKey,
-            model: geminiModel,
-            envText: nextEnvText,
-            configText: nextConfigJson.configText,
-          }
-        })
+          }),
+          configText: nextConfigJson.configText,
+        }))
       } else {
         updateSelectedDraft((current) => ({
           ...current,
           modelProviderId: providerId,
+          modelProviderProtocol: protocol,
         }))
       }
     },
@@ -8499,10 +8692,9 @@ export function AcpAgentSettings() {
       )
       if (!provider) return null
       return {
-        baseUrl: provider.api_url,
+        baseUrl: endpointUrl(provider, "openai_responses") ?? "",
         keySource: { kind: "provider", providerId: provider.id },
         showStatus: true,
-        managedBy: provider.name,
       }
     }
     if (selectedDraft.codexAuthMode === "api_key") {
@@ -8765,7 +8957,7 @@ export function AcpAgentSettings() {
                 "codex",
                 draft.enabled,
                 codexEnvText,
-                draft.modelProviderId
+                providerBindingOf("codex", draft)
               )
               await persistConfig("codex", draft.configText, {
                 codexAuthJsonText: authJson,
@@ -9094,7 +9286,7 @@ export function AcpAgentSettings() {
                           selectedAgent.agent_type,
                           nextEnabled,
                           nextDraft.envText,
-                          nextDraft.modelProviderId
+                          providerBindingOf(selectedAgent.agent_type, nextDraft)
                         ).catch((err) => {
                           console.error(
                             "[Settings] persist enabled failed:",
@@ -9269,7 +9461,10 @@ export function AcpAgentSettings() {
                           selectedAgent.agent_type,
                           selectedDraft.enabled,
                           selectedDraft.envText,
-                          selectedDraft.modelProviderId
+                          providerBindingOf(
+                            selectedAgent.agent_type,
+                            selectedDraft
+                          )
                         )
                           .then(() => {
                             toast.success(t("toasts.configSaved"), {
@@ -9699,9 +9894,6 @@ export function AcpAgentSettings() {
                         <CodexModelListEditor
                           value={selectedDraft.codexModelList}
                           onChange={handleCodexModelListChange}
-                          readOnly={
-                            selectedDraft.codexAuthMode === "model_provider"
-                          }
                           endpoint={codexCatalogEndpoint}
                         />
                         {selectedDraft.codexAuthMode === "api_key" && (
@@ -10107,7 +10299,10 @@ base_url = "https://api.openai.com/v1"`}
                             selectedAgent.agent_type,
                             selectedDraft.enabled,
                             codexEnvText,
-                            selectedDraft.modelProviderId
+                            providerBindingOf(
+                              selectedAgent.agent_type,
+                              selectedDraft
+                            )
                           )
                             .then(() =>
                               persistConfig(
@@ -10250,9 +10445,6 @@ base_url = "https://api.openai.com/v1"`}
                       </label>
                       <ModelIdInputWithFetch
                         value={selectedDraft.model}
-                        readOnly={
-                          selectedDraft.geminiAuthMode === "model_provider"
-                        }
                         onChange={(value) => {
                           handleGeminiFieldChange("model", value)
                         }}
@@ -10443,7 +10635,10 @@ base_url = "https://api.openai.com/v1"`}
                               selectedAgent.agent_type,
                               selectedDraft.enabled,
                               selectedDraft.envText,
-                              selectedDraft.modelProviderId
+                              providerBindingOf(
+                                selectedAgent.agent_type,
+                                selectedDraft
+                              )
                             ),
                             persistConfig(
                               selectedAgent.agent_type,
@@ -11738,7 +11933,10 @@ base_url = "https://api.openai.com/v1"`}
                               selectedAgent.agent_type,
                               selectedDraft.enabled,
                               selectedDraft.envText,
-                              selectedDraft.modelProviderId
+                              providerBindingOf(
+                                selectedAgent.agent_type,
+                                selectedDraft
+                              )
                             ),
                             persistConfig(
                               selectedAgent.agent_type,
@@ -12090,7 +12288,7 @@ base_url = "https://api.openai.com/v1"`}
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        selectedAgent.model_provider_id
+                        savedBindingOf(selectedAgent)
                       )
                     }
                   />
@@ -12103,7 +12301,7 @@ base_url = "https://api.openai.com/v1"`}
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        selectedAgent.model_provider_id,
+                        savedBindingOf(selectedAgent),
                         // Both keys this panel owns, folded into the raw
                         // editor's draft. The enable switch and the generic env
                         // Save persist that draft WHOLESALE, so without this a
@@ -12126,7 +12324,7 @@ base_url = "https://api.openai.com/v1"`}
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        selectedAgent.model_provider_id,
+                        savedBindingOf(selectedAgent),
                         // The two keys this panel owns, folded into the raw
                         // editor's draft (see the Kiro panel above): the
                         // enable switch and the generic env Save persist that
@@ -12148,7 +12346,7 @@ base_url = "https://api.openai.com/v1"`}
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        selectedAgent.model_provider_id,
+                        savedBindingOf(selectedAgent),
                         // The key this panel owns, folded into the raw
                         // editor's draft like the TRAE CLI panel's above, so
                         // the enable switch cannot bring back a cleared key.
@@ -12175,7 +12373,7 @@ base_url = "https://api.openai.com/v1"`}
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        selectedAgent.model_provider_id
+                        savedBindingOf(selectedAgent)
                       )
                     }
                     onSaved={refreshAgents}
@@ -12189,7 +12387,7 @@ base_url = "https://api.openai.com/v1"`}
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        selectedAgent.model_provider_id
+                        savedBindingOf(selectedAgent)
                       )
                     }
                     onSaved={refreshAgents}
@@ -12200,12 +12398,13 @@ base_url = "https://api.openai.com/v1"`}
                     <DeepSeekConfigPanel
                       agent={selectedAgent}
                       saving={Boolean(savingEnv[selectedAgent.agent_type])}
-                      onSaveEnv={(env, enabled) =>
+                      providers={selectedModelProviders}
+                      onSaveEnv={(env, enabled, binding) =>
                         persistEnv(
                           selectedAgent.agent_type,
                           enabled,
                           envMapToText(env),
-                          selectedAgent.model_provider_id,
+                          binding,
                           // The keys this panel owns, folded into the raw
                           // editor's draft (which the enable switch persists
                           // wholesale) so the two can never disagree.
@@ -12270,7 +12469,7 @@ base_url = "https://api.openai.com/v1"`}
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        selectedAgent.model_provider_id,
+                        savedBindingOf(selectedAgent),
                         // The one key this panel owns, folded into the raw
                         // editor's draft. That draft is persisted WHOLESALE by
                         // the enable switch and the generic env Save button, so
@@ -12291,12 +12490,13 @@ base_url = "https://api.openai.com/v1"`}
                   <AntigravityConfigPanel
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
-                    onSaveEnv={(env, enabled) =>
+                    providers={selectedModelProviders}
+                    onSaveEnv={(env, enabled, binding) =>
                       persistEnv(
                         selectedAgent.agent_type,
                         enabled,
                         envMapToText(env),
-                        selectedAgent.model_provider_id,
+                        binding,
                         // The keys this panel owns, folded into the raw
                         // editor's draft. That draft is persisted WHOLESALE by
                         // the enable switch and the generic env Save button, so
@@ -12305,9 +12505,30 @@ base_url = "https://api.openai.com/v1"`}
                         // method does not use that credential) deletes the
                         // line, which is exactly what switching methods asks
                         // for.
+                        // The gateway keys only when this save binds or
+                        // unbinds: otherwise they are the raw editor's, and
+                        // folding the stored ones in would erase a gateway
+                        // being typed there.
                         Object.fromEntries(
-                          ANTIGRAVITY_ENV_KEYS.map((key) => [key, env[key]])
-                        )
+                          [
+                            ...ANTIGRAVITY_ENV_KEYS,
+                            ...(binding != null ||
+                            selectedAgent.model_provider_id != null
+                              ? ANTIGRAVITY_GATEWAY_ENV_KEYS
+                              : []),
+                          ].map((key) => [key, env[key]])
+                        ),
+                        // A save moving to another provider may drop the
+                        // default model (the old provider's): the draft loses
+                        // that line only while it still holds the stored
+                        // value, checked when the save lands.
+                        env.AGY_ACP_DEFAULT_MODEL === undefined &&
+                          selectedAgent.env.AGY_ACP_DEFAULT_MODEL !== undefined
+                          ? {
+                              AGY_ACP_DEFAULT_MODEL:
+                                selectedAgent.env.AGY_ACP_DEFAULT_MODEL,
+                            }
+                          : undefined
                       )
                     }
                     onSaved={refreshAgents}
@@ -12917,7 +13138,10 @@ base_url = "https://api.openai.com/v1"`}
                                 selectedAgent.agent_type,
                                 selectedDraft.enabled,
                                 selectedDraft.envText,
-                                selectedDraft.modelProviderId
+                                providerBindingOf(
+                                  selectedAgent.agent_type,
+                                  selectedDraft
+                                )
                               )
                             } catch (envErr) {
                               console.error(
@@ -13236,10 +13460,6 @@ base_url = "https://api.openai.com/v1"`}
                               </label>
                               <ModelIdInputWithFetch
                                 value={selectedDraft.claudeMainModel}
-                                readOnly={
-                                  selectedDraft.claudeAuthMode ===
-                                  "model_provider"
-                                }
                                 onChange={(value) => {
                                   handleImportantConfigChange(
                                     "claudeMainModel",
@@ -13256,10 +13476,6 @@ base_url = "https://api.openai.com/v1"`}
                               </label>
                               <ModelIdInputWithFetch
                                 value={selectedDraft.claudeReasoningModel}
-                                readOnly={
-                                  selectedDraft.claudeAuthMode ===
-                                  "model_provider"
-                                }
                                 onChange={(value) => {
                                   handleImportantConfigChange(
                                     "claudeReasoningModel",
@@ -13276,10 +13492,6 @@ base_url = "https://api.openai.com/v1"`}
                               </label>
                               <ModelIdInputWithFetch
                                 value={selectedDraft.claudeDefaultHaikuModel}
-                                readOnly={
-                                  selectedDraft.claudeAuthMode ===
-                                  "model_provider"
-                                }
                                 onChange={(value) => {
                                   handleImportantConfigChange(
                                     "claudeDefaultHaikuModel",
@@ -13296,10 +13508,6 @@ base_url = "https://api.openai.com/v1"`}
                               </label>
                               <ModelIdInputWithFetch
                                 value={selectedDraft.claudeDefaultSonnetModel}
-                                readOnly={
-                                  selectedDraft.claudeAuthMode ===
-                                  "model_provider"
-                                }
                                 onChange={(value) => {
                                   handleImportantConfigChange(
                                     "claudeDefaultSonnetModel",
@@ -13316,10 +13524,6 @@ base_url = "https://api.openai.com/v1"`}
                               </label>
                               <ModelIdInputWithFetch
                                 value={selectedDraft.claudeDefaultOpusModel}
-                                readOnly={
-                                  selectedDraft.claudeAuthMode ===
-                                  "model_provider"
-                                }
                                 onChange={(value) => {
                                   handleImportantConfigChange(
                                     "claudeDefaultOpusModel",
@@ -13336,10 +13540,6 @@ base_url = "https://api.openai.com/v1"`}
                               </label>
                               <ModelIdInputWithFetch
                                 value={selectedDraft.claudeDefaultFableModel}
-                                readOnly={
-                                  selectedDraft.claudeAuthMode ===
-                                  "model_provider"
-                                }
                                 onChange={(value) => {
                                   handleImportantConfigChange(
                                     "claudeDefaultFableModel",
@@ -13362,10 +13562,6 @@ base_url = "https://api.openai.com/v1"`}
                                 </label>
                                 <ModelIdInputWithFetch
                                   value={selectedDraft.claudeCustomModelOption}
-                                  readOnly={
-                                    selectedDraft.claudeAuthMode ===
-                                    "model_provider"
-                                  }
                                   onChange={(value) => {
                                     handleImportantConfigChange(
                                       "claudeCustomModelOption",
@@ -13384,10 +13580,6 @@ base_url = "https://api.openai.com/v1"`}
                                   value={
                                     selectedDraft.claudeCustomModelOptionName
                                   }
-                                  readOnly={
-                                    selectedDraft.claudeAuthMode ===
-                                    "model_provider"
-                                  }
                                   onChange={(event) => {
                                     handleImportantConfigChange(
                                       "claudeCustomModelOptionName",
@@ -13404,10 +13596,6 @@ base_url = "https://api.openai.com/v1"`}
                                 <Input
                                   value={
                                     selectedDraft.claudeCustomModelOptionDescription
-                                  }
-                                  readOnly={
-                                    selectedDraft.claudeAuthMode ===
-                                    "model_provider"
                                   }
                                   onChange={(event) => {
                                     handleImportantConfigChange(
@@ -13428,21 +13616,22 @@ base_url = "https://api.openai.com/v1"`}
                             <div className="space-y-2 border-t border-border/60 pt-3">
                               <ClaudePickerModelsField
                                 ids={
-                                  claudeBoundPickerModels ??
-                                  selectedDraft.claudePickerModels
+                                  selectedDraft.claudeAuthMode ===
+                                  "model_provider"
+                                    ? selectedDraft.providerPickerModels
+                                    : selectedDraft.claudePickerModels
                                 }
                                 onChange={(ids) =>
-                                  updateSelectedDraft((current) => ({
-                                    ...current,
-                                    claudePickerModels: ids,
-                                  }))
+                                  updateSelectedDraft((current) =>
+                                    current.claudeAuthMode === "model_provider"
+                                      ? {
+                                          ...current,
+                                          providerPickerModels: ids,
+                                        }
+                                      : { ...current, claudePickerModels: ids }
+                                  )
                                 }
-                                state={
-                                  selectedDraft.claudeAuthMode === "custom"
-                                    ? claudeProviderModels
-                                    : null
-                                }
-                                readOnly={claudeBoundPickerModels != null}
+                                state={claudeProviderModels}
                               />
                             </div>
                           )}
@@ -13585,8 +13774,16 @@ base_url = "https://api.openai.com/v1"`}
                             selectedDraft.configText,
                             selectedAgent.agent_type,
                             selectedDraft.modelProviderId,
-                            modelProviders.find(
-                              (p) => p.id === selectedDraft.modelProviderId
+                            boundProviderView(
+                              selectedAgent.agent_type,
+                              modelProviders.find(
+                                (p) => p.id === selectedDraft.modelProviderId
+                              ),
+                              selectedDraft.modelProviderProtocol,
+                              bindingModelOf(
+                                selectedAgent.agent_type,
+                                selectedDraft
+                              )
                             )
                           )
                           // Materialize the Claude hardening toggles so the shown
@@ -13627,7 +13824,10 @@ base_url = "https://api.openai.com/v1"`}
                             selectedAgent.agent_type,
                             selectedDraft.enabled,
                             envToSave,
-                            selectedDraft.modelProviderId
+                            providerBindingOf(
+                              selectedAgent.agent_type,
+                              selectedDraft
+                            )
                           )
                             .then(() =>
                               persistConfig(

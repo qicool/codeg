@@ -832,6 +832,34 @@ impl ConnectionManager {
         self.delegation_injection.get().cloned()
     }
 
+    /// [`Self::cancel`] for an explicit stop of the work a connection does:
+    /// stops its turn AND every delegated child it runs, the connection itself
+    /// staying up. A plain turn cancel leaves the children running (they are
+    /// background work — see `DelegationBroker::detach_parent_turn`); a
+    /// disconnect cascades by itself.
+    ///
+    /// Queues [`ConnectionCommand::StopWork`], whose handler in the connection
+    /// loop cascades when it runs — reaching a child the stopped turn started
+    /// while the stop waited in the queue — and cancels the children running
+    /// now right away as well (a loop held up on the agent may not read the
+    /// stop for a while).
+    ///
+    /// The right-away sweep goes BEFORE the stop is queued: once queued, the
+    /// loop can handle it, finish the turn and take the next prompt while
+    /// `send_cancel` still awaits the row update — a sweep after it, keyed by
+    /// the connection alone, would then stop that next turn's children.
+    pub async fn cancel_with_delegated_children(
+        &self,
+        db: &DatabaseConnection,
+        conn_id: &str,
+    ) -> Result<(), AcpError> {
+        if let Some(injection) = self.delegation_injection.get() {
+            injection.broker.cancel_children_of_parent(conn_id).await;
+        }
+        self.send_cancel(db, conn_id, ConnectionCommand::StopWork, None)
+            .await
+    }
+
     /// Returns the shared terminal-shell setting consumed by ACP terminal
     /// runtimes. Keeping the handle shared makes saves apply immediately to
     /// connections that are already running.
@@ -2803,6 +2831,25 @@ impl ConnectionManager {
         conn_id: &str,
         borrowed: Option<&Arc<BorrowedTurn>>,
     ) -> Result<(), AcpError> {
+        // A broker cancellation stops the delegated work, including its own
+        // children. A plain UI turn interrupt leaves background work running.
+        let command = if borrowed.is_some() {
+            ConnectionCommand::StopWork
+        } else {
+            ConnectionCommand::Cancel
+        };
+        self.send_cancel(db, conn_id, command, borrowed).await
+    }
+
+    /// Queue a turn cancel or an explicit work stop. Borrowed turns are
+    /// checked under the prompt lock so a late cancel cannot stop a newer turn.
+    async fn send_cancel(
+        &self,
+        db: &DatabaseConnection,
+        conn_id: &str,
+        command: ConnectionCommand,
+        borrowed: Option<&Arc<BorrowedTurn>>,
+    ) -> Result<(), AcpError> {
         let _prompt_guard = if borrowed.is_some() {
             Some(self.clone_prompt_lock(conn_id).await?.lock_owned().await)
         } else {
@@ -2829,10 +2876,10 @@ impl ConnectionManager {
             {
                 return Ok(());
             }
-            permit.send(ConnectionCommand::Cancel);
+            permit.send(command);
         } else {
             cmd_tx
-                .send(ConnectionCommand::Cancel)
+                .send(command)
                 .await
                 .map_err(|_| AcpError::ProcessExited)?;
         }
@@ -7591,6 +7638,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn continuation_cancel_keeps_turn_and_work_stop_commands_distinct() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let mgr = ConnectionManager::new();
+        let mut commands =
+            insert_live_connection(&mgr, "child", AgentType::ClaudeCode, None).await;
+        let child = state_of(&mgr, "child").await;
+        let active = Arc::new(BorrowedTurn::default());
+        let stale = Arc::new(BorrowedTurn::default());
+        child.write().await.borrowed_turn = Some(Arc::clone(&active));
+
+        mgr.cancel_prompt(&db.conn, "child", Some(&stale))
+            .await
+            .unwrap();
+        assert!(commands.try_recv().is_err());
+
+        mgr.cancel_prompt(&db.conn, "child", Some(&active))
+            .await
+            .unwrap();
+        assert!(matches!(commands.try_recv(), Ok(ConnectionCommand::StopWork)));
+
+        mgr.cancel(&db.conn, "child").await.unwrap();
+        assert!(matches!(commands.try_recv(), Ok(ConnectionCommand::Cancel)));
+
+        mgr.cancel_with_delegated_children(&db.conn, "child")
+            .await
+            .unwrap();
+        assert!(matches!(commands.try_recv(), Ok(ConnectionCommand::StopWork)));
+        assert!(mgr.get_state("child").await.is_some());
+    }
+
+    #[tokio::test]
     async fn continuation_reuses_idle_connection_and_cancels_only_its_turn() {
         use crate::acp::delegation::spawner::{ConnectionSpawner, DelegationLink, SpawnerError};
         use std::sync::atomic::Ordering;
@@ -7703,7 +7781,7 @@ mod tests {
 
         child.write().await.borrowed_prompt_started = true;
         spawner.cancel_borrowed("user-child", &turn).await.unwrap();
-        assert!(matches!(commands.try_recv(), Ok(ConnectionCommand::Cancel)));
+        assert!(matches!(commands.try_recv(), Ok(ConnectionCommand::StopWork)));
         emit_with_state(&child, &EventEmitter::Noop, done).await;
         assert_eq!(turn.completion.get().unwrap().seq, child.read().await.event_seq);
         mgr.send_prompt("user-child", one_text_block()).await.unwrap();

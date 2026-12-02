@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -14,6 +15,9 @@ import type { DispatchInfo, TimelineRow } from "@/lib/types"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 const api = vi.hoisted(() => ({
+  // What a card's local Markdown images are read with.
+  readWorkspaceFileBase64: vi.fn(),
+  readFileBase64: vi.fn(),
   personalAgentCancel: vi.fn(),
   personalAgentResend: vi.fn(),
   personalAgentTimelineRows: vi.fn(async (): Promise<unknown[]> => []),
@@ -60,6 +64,7 @@ import { QuoteBar } from "./quote-bar"
 import { ReplyBubble, SaidBubble } from "./reply-bubble"
 import {
   AGENT_SURFACE,
+  CardMessage,
   PageScopeContext,
   SHEET_ROW_HOVER,
   type PageScope,
@@ -310,6 +315,36 @@ describe("MessageRow", () => {
     expect(second.className).toContain("[[data-pa-divider]+&]:mt-0")
   })
 
+  it("gives a card that is the message a bubble's corners, holding a run together", () => {
+    const { container } = draw(
+      <>
+        <MessageRow rowId={1} side="start" gap="side" tail={false}>
+          <CardMessage head="One">
+            <CardMessage>inside</CardMessage>
+          </CardMessage>
+        </MessageRow>
+        <MessageRow rowId={2} side="start" gap="near" tail>
+          <CardMessage>two</CardMessage>
+        </MessageRow>
+      </>
+    )
+    const [held, inside, closing] = Array.from(
+      container.querySelectorAll<HTMLElement>("[data-pa-card-message]")
+    )
+    expect(held.className.split(/\s+/)).toEqual(
+      expect.arrayContaining([
+        "rounded-[1.375rem]",
+        "rounded-tl-[0.375rem]",
+        "rounded-bl-[0.375rem]",
+      ])
+    )
+    expect(held.className.split(/\s+/)).not.toContain("rounded-xl")
+    expect(closing.className).toContain("rounded-tl-[0.375rem]")
+    expect(closing.className).not.toContain("rounded-bl-[0.375rem]")
+    // A card on a card keeps its own.
+    expect(inside.className).not.toContain("rounded-[1.375rem]")
+  })
+
   it("puts a mark beside the bubble's foot, toward the middle of the list", () => {
     const { container } = draw(
       <>
@@ -433,6 +468,72 @@ describe("the message menu", () => {
       expect(writeText).toHaveBeenCalledWith("The whole reply")
     )
     await waitFor(() => expect(toasts.success).toHaveBeenCalledWith("Copied"))
+  })
+
+  it("quotes and copies the part of its own a right-click was on", async () => {
+    const quote = vi.fn()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    })
+    const { container } = draw(
+      <MessageRow
+        rowId={7}
+        side="start"
+        gap="side"
+        tail={false}
+        actions={{
+          rowId: 7,
+          text: "All of them",
+          at: AT,
+          parts: { 7: "The first", 8: "The second" },
+        }}
+      >
+        <div data-bubble>
+          <p data-pa-part-row={7}>one</p>
+          <p data-pa-part-row={8} data-testid="second">
+            two
+          </p>
+          <p data-testid="foot">foot</p>
+        </div>
+      </MessageRow>,
+      { onQuote: quote }
+    )
+    fireEvent.contextMenu(screen.getByTestId("second"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote" }))
+    expect(quote).toHaveBeenLastCalledWith(8)
+    fireEvent.contextMenu(screen.getByTestId("second"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy" }))
+    await waitFor(() =>
+      expect(writeText).toHaveBeenLastCalledWith("The second")
+    )
+    // Off any part: the whole.
+    fireEvent.contextMenu(screen.getByTestId("foot"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote" }))
+    expect(quote).toHaveBeenLastCalledWith(7)
+    fireEvent.contextMenu(screen.getByTestId("foot"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy" }))
+    await waitFor(() =>
+      expect(writeText).toHaveBeenLastCalledWith("All of them")
+    )
+    expect(container.querySelector("[data-row-id='7']")).not.toBeNull()
+    // A long press (touch) on one: that one too.
+    vi.useFakeTimers()
+    try {
+      const touch = new MouseEvent("pointerdown", { bubbles: true, button: 0 })
+      Object.defineProperty(touch, "pointerType", { value: "touch" })
+      act(() => {
+        screen.getByTestId("second").dispatchEvent(touch)
+      })
+      act(() => {
+        vi.advanceTimersByTime(800)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote" }))
+    expect(quote).toHaveBeenLastCalledWith(8)
   })
 
   it("offers to copy what of the bubble is selected, first", async () => {
@@ -725,7 +826,8 @@ describe("the bubbles", () => {
     expect(bubble.querySelector("[data-pa-reply-brief='brief']")).not.toBeNull()
     expect(card.hasAttribute("data-pa-bare")).toBe(true)
     expect(card.classList.contains("pa-agent-bubble")).toBe(false)
-    expect(card.className).toContain("mt-3")
+    // As far under the words as a message on its side under another.
+    expect(card.className).toContain("mt-1")
     expect(card.querySelector("[data-pa-run]")).not.toBeNull()
     // The frame the column's share, as a card's is.
     expect(

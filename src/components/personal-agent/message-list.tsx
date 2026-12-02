@@ -78,12 +78,13 @@ import {
 } from "@/components/ui/dialog"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
 import { useChatMotion, useReducedMotion } from "@/hooks/use-chat-motion"
+import { readGroups, waitingKeys } from "@/lib/activity-groups"
 import { toErrorMessage } from "@/lib/app-error"
 import type { TimelineRow } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useActivity } from "@/stores/personal-agent-activity-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
-import { EventCard } from "./event-card"
+import { ElsewhereImages, EventCard } from "./event-card"
 import { ExchangeRow } from "./exchange-row"
 import { MirrorCard } from "./mirror-card"
 import { NoticeCard } from "./notice-card"
@@ -98,7 +99,11 @@ import {
   type ListRow as ItemRow,
   type MessageItem,
 } from "./message-items"
-import { MessageEnterContext, useEnterClass } from "./message-row"
+import {
+  JumpRowContext,
+  MessageEnterContext,
+  useEnterClass,
+} from "./message-row"
 import { OwnerBubble } from "./owner-bubble"
 import { PaReplyScope } from "./pa-card-scope"
 import { useQuoteAuthor, useQuotedRow } from "./quote-bar"
@@ -291,6 +296,10 @@ function TimeLine({ at }: { at: string }) {
 function rowIdOf(item: MessageItem): number | null {
   if (item.kind === "time") return null
   if (item.kind === "reply") return item.anchor.id
+  // A run of rule cards stands at its newest: one more that joins it came
+  // in.
+  if (item.kind === "notice" && item.rules)
+    return item.rules[item.rules.length - 1].id
   return item.row.id
 }
 
@@ -605,18 +614,26 @@ function PreviewBody({ rowId }: { rowId: number }) {
             <PreviewTurn row={row} />
           ) : (
             <JsonRenderScope>
-              <MessageResponse
-                className={cn(MARKDOWN_LIST_ROOM, BUBBLE_MARKDOWN)}
-              >
-                {row.kind === "result"
-                  ? [
+              {row.kind === "result" ? (
+                <ElsewhereImages>
+                  <MessageResponse
+                    className={cn(MARKDOWN_LIST_ROOM, BUBBLE_MARKDOWN)}
+                  >
+                    {[
                       str(row.data, "title"),
                       str(row.data, "excerpt") ?? row.body,
                     ]
                       .filter(Boolean)
-                      .join("\n\n")
-                  : row.body || t("noText")}
-              </MessageResponse>
+                      .join("\n\n")}
+                  </MessageResponse>
+                </ElsewhereImages>
+              ) : (
+                <MessageResponse
+                  className={cn(MARKDOWN_LIST_ROOM, BUBBLE_MARKDOWN)}
+                >
+                  {row.body || t("noText")}
+                </MessageResponse>
+              )}
             </JsonRenderScope>
           )}
         </ScrollArea>
@@ -668,6 +685,10 @@ const ENTER_SETTLE_MS = 1500
 /** How long after older messages came in the row the reader was looking
  *  at is kept where it was. */
 const KEEP_PLACE_MS = 1000
+/** How near the top (px) the reader scrolls before older messages load on
+ *  their own: a little before it, so they are mostly in by the time the
+ *  reader gets there. */
+const OLDER_NEAR_PX = 480
 /** How many frames a jump waits for its row to be drawn, and for the
  *  message's own element in it before it takes the row's. */
 const JUMP_OWN_FRAMES = 10
@@ -799,6 +820,13 @@ export function MessageList({
   // bottom they asked for is under way (see `afterScroll`).
   const userAt = useRef(-Infinity)
   const gliding = useRef(false)
+  // Older messages, loaded once the reader is near the top (set below):
+  // asked on each scroll, as the list changes, and as a jump lets go of
+  // the view — one that left it at the very top gets no scroll after.
+  const nearTopRef = useRef<() => void>(() => {})
+  const nearTopSoon = useCallback(() => {
+    requestAnimationFrame(() => nearTopRef.current())
+  }, [])
   // Older messages loading in above: the messages the reader was looking at
   // and where they were in the view, put back there as the rows over them
   // are drawn and measured — virtua keeps the view only near where it was
@@ -852,6 +880,7 @@ export function MessageList({
     if (!held || !root) return
     if (performance.now() > held.until) {
       jumpHold.current = null
+      nearTopSoon()
       return
     }
     const target = jumpTarget(root, held, true)
@@ -867,7 +896,7 @@ export function MessageList({
     if (Math.abs(box.top - want) < 1) return
     root.scrollTop += box.top - want
     lastTop.current = root.scrollTop
-  }, [])
+  }, [nearTopSoon])
   const frameRef = useRef<HTMLDivElement | null>(null)
   const toEnd = useCallback((el: HTMLElement) => {
     el.scrollTop = el.scrollHeight
@@ -878,6 +907,11 @@ export function MessageList({
   // Away from the bottom (`farFromBottom`): the way back down shows.
   const [far, setFar] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  // The last load of older messages failed: they load no more on their
+  // own, and the way to try again shows in their place.
+  const [olderFailed, setOlderFailed] = useState(false)
+  // A load of older messages under way, for the scroll that asks for one.
+  const loadingOlderRef = useRef(false)
   const [preview, setPreview] = useState<number | null>(null)
   // Shown once the list has been put at its bottom: it draws the rows near
   // where it is, so it is put there over a few frames as they are measured,
@@ -904,6 +938,7 @@ export function MessageList({
     setFar(false)
     setPreview(null)
     setLoadingOlder(false)
+    setOlderFailed(false)
     setSettled(false)
     setTailOnly(true)
     setTailKey(null)
@@ -916,6 +951,7 @@ export function MessageList({
     jumpSeq.current += 1
     jumpHold.current = null
     keepAt.current = null
+    loadingOlderRef.current = false
     atBottom.current = true
     const el = scrollRef.current
     if (el) toEnd(el)
@@ -988,6 +1024,7 @@ export function MessageList({
       lastTop.current = el.scrollTop
       setBottomed(atBottom.current)
       measure()
+      nearTopRef.current()
     }
     const ro = new ResizeObserver(follow)
     ro.observe(content)
@@ -1145,8 +1182,14 @@ export function MessageList({
   const newBelow = leftAt != null && lastId > leftAt
   // The page's activity, read once for the list, the badge and this.
   const activity = useActivity(botId)
+  // Cards nothing waits on: acceptance nothing can be done on any more, and
+  // the cards the owner ignored as they stand.
   const stale = useMemo(
-    () => new Set(activity?.stale_acceptance ?? []),
+    () =>
+      new Set([
+        ...(activity?.stale_acceptance ?? []),
+        ...(activity?.ignored_cards ?? []),
+      ]),
     [activity]
   )
   const waits = useMemo(() => ownerWaitTargets(items, stale), [items, stale])
@@ -1154,8 +1197,10 @@ export function MessageList({
   // "today"'s, from the same read as the list — and opens the activity at
   // the first of it (10.7, C6); elsewhere, or with none, the cards here,
   // scrolled to.
+  // What waits on the owner, no suggestion counted (R5).
+  const groupsRead = activity ? readGroups(activity) : null
   const pill = attentionPill(
-    botId == null ? (activity?.pill.count ?? 0) : 0,
+    botId == null ? (groupsRead?.pill.count ?? 0) : 0,
     waits.length
   )
   const showWaiting = usePersonalAgentUi((s) => s.showWaiting)
@@ -1163,7 +1208,7 @@ export function MessageList({
   const conversation = botId == null ? "primary" : String(botId)
   const pillKeys = attentionKeys(
     pill,
-    (activity?.needs ?? []).map((r) => r.key),
+    activity ? waitingKeys(activity) : [],
     waits
   )
   const dismissed = usePersonalAgentUi(
@@ -1348,9 +1393,87 @@ export function MessageList({
     return () => cancelAnimationFrame(frame)
   }, [drawn, updateKept])
 
+  // ── older messages ──────────────────────────────────────────────────────
+  // Loaded in above, the messages the reader was looking at kept where
+  // they were as they come in: the messages in the view (not the lines,
+  // which older ones can take in or take away).
+  const loadOlderNow = useCallback(() => {
+    if (loadingOlderRef.current) return
+    loadingOlderRef.current = true
+    const seq = shownSeq.current
+    setLoadingOlder(true)
+    const root = scrollRef.current
+    const view = root?.getBoundingClientRect()
+    const messages = new Set(
+      listRowsRef.current.filter((r) => !isLine(r.item)).map((r) => r.key)
+    )
+    const rows =
+      root && view
+        ? [...root.querySelectorAll<HTMLElement>("[data-pa-row]")]
+            .filter((el) => {
+              const box = el.getBoundingClientRect()
+              return (
+                messages.has(el.dataset.paRow ?? "") &&
+                box.bottom > view.top &&
+                box.top < view.bottom
+              )
+            })
+            .map((el) => ({
+              key: el.dataset.paRow ?? "",
+              top: el.getBoundingClientRect().top - view.top,
+            }))
+        : []
+    keepAt.current =
+      rows.length > 0
+        ? { rows, since: performance.now(), until: Infinity }
+        : null
+    loadOlder()
+      .catch((e) => {
+        if (seq !== shownSeq.current) return
+        setOlderFailed(true)
+        toast.error(toErrorMessage(e))
+      })
+      .finally(() => {
+        if (seq !== shownSeq.current) return
+        loadingOlderRef.current = false
+        setLoadingOlder(false)
+        const held = keepAt.current
+        if (!held) return
+        held.until = performance.now() + KEEP_PLACE_MS
+        // Each frame till then, besides each resize and scroll.
+        const tick = () => {
+          if (keepAt.current !== held) return
+          keepPlace()
+          if (keepAt.current === held) requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+      })
+  }, [loadOlder, keepPlace])
+  // Near the top, with more above and the list shown: load them — not
+  // while a jump holds its message in the view, nor again once a load
+  // failed (the way to try again shows instead).
+  useLayoutEffect(() => {
+    nearTopRef.current = () => {
+      const el = scrollRef.current
+      if (!el || !hasOlder || olderFailed || !settled) return
+      if (jumpHold.current || loadingOlderRef.current) return
+      if (el.scrollTop > OLDER_NEAR_PX) return
+      loadOlderNow()
+    }
+  }, [hasOlder, olderFailed, settled, loadOlderNow])
+  // ... and as the list changes under a reader there: shown at first with
+  // too little to scroll, older ones just in and the top still near.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => nearTopRef.current())
+    return () => cancelAnimationFrame(frame)
+  }, [rows, hasOlder, olderFailed, settled])
+
   // ── jumps ───────────────────────────────────────────────────────────────
   // A jump asked for before the list is drawn: made once it is.
   const queuedJump = useRef<number | null>(null)
+  // The row the latest jump went to, for a card that draws it folded away
+  // to unfold (`JumpRowContext`).
+  const [jumpRow, setJumpRow] = useState<{ id: number } | null>(null)
   const scrollToRow = useCallback(
     (id: number): boolean => {
       // Held, but not drawn while only the newest rows are: once the rest
@@ -1389,6 +1512,7 @@ export function MessageList({
         until: Infinity,
       }
       jumpHold.current = held
+      setJumpRow({ id })
       let frames = 0
       const look = () => {
         if (jumpHold.current !== held) return
@@ -1401,12 +1525,15 @@ export function MessageList({
         frames += 1
         if (held.until !== Infinity || frames < JUMP_FRAMES) {
           requestAnimationFrame(look)
-        } else if (jumpHold.current === held) jumpHold.current = null
+        } else if (jumpHold.current === held) {
+          jumpHold.current = null
+          nearTopSoon()
+        }
       }
       requestAnimationFrame(look)
       return true
     },
-    [flash, holdJump]
+    [flash, holdJump, nearTopSoon]
   )
   useEffect(() => {
     if (!settled || queuedJump.current == null) return
@@ -1478,7 +1605,7 @@ export function MessageList({
           className="top-2"
           onClick={() => {
             if (pill?.today) {
-              showWaiting(activity?.pill.first ?? null)
+              showWaiting(groupsRead?.pill.first ?? null)
               return
             }
             const first = waits[0]
@@ -1533,92 +1660,61 @@ export function MessageList({
             )}
           >
             {hasOlder ? (
-              <div ref={olderRef} className="flex justify-center pt-4 pb-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-xs text-muted-foreground"
-                  disabled={loadingOlder}
-                  data-pa-load-older
-                  onClick={() => {
-                    const seq = shownSeq.current
-                    setLoadingOlder(true)
-                    // Where the reader was is kept as they come in above:
-                    // the messages in the view (not the lines, which older
-                    // ones can take in or take away).
-                    const root = scrollRef.current
-                    const view = root?.getBoundingClientRect()
-                    const messages = new Set(
-                      listRowsRef.current
-                        .filter((r) => !isLine(r.item))
-                        .map((r) => r.key)
-                    )
-                    const rows =
-                      root && view
-                        ? [
-                            ...root.querySelectorAll<HTMLElement>(
-                              "[data-pa-row]"
-                            ),
-                          ]
-                            .filter((el) => {
-                              const box = el.getBoundingClientRect()
-                              return (
-                                messages.has(el.dataset.paRow ?? "") &&
-                                box.bottom > view.top &&
-                                box.top < view.bottom
-                              )
-                            })
-                            .map((el) => ({
-                              key: el.dataset.paRow ?? "",
-                              top: el.getBoundingClientRect().top - view.top,
-                            }))
-                        : []
-                    keepAt.current =
-                      rows.length > 0
-                        ? { rows, since: performance.now(), until: Infinity }
-                        : null
-                    loadOlder()
-                      .catch((e) => toast.error(toErrorMessage(e)))
-                      .finally(() => {
-                        if (seq === shownSeq.current) setLoadingOlder(false)
-                        const held = keepAt.current
-                        if (!held) return
-                        held.until = performance.now() + KEEP_PLACE_MS
-                        // Each frame till then, besides each resize and
-                        // scroll.
-                        const tick = () => {
-                          if (keepAt.current !== held) return
-                          keepPlace()
-                          if (keepAt.current === held)
-                            requestAnimationFrame(tick)
-                        }
-                        requestAnimationFrame(tick)
-                      })
-                  }}
-                >
-                  {loadingOlder ? (
-                    <SyncedSpinner small className="size-3" />
+              // Where older messages come in: a spinner while they load —
+              // they do on their own as the reader nears the top — and the
+              // way to try again once a load failed. Its height the same
+              // either way, so nothing under it moves.
+              <div
+                ref={olderRef}
+                className="flex justify-center pt-4 pb-2"
+                data-pa-older={
+                  olderFailed ? "failed" : loadingOlder ? "loading" : "idle"
+                }
+              >
+                <div className="flex h-8 items-center justify-center">
+                  {olderFailed ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-xs text-muted-foreground"
+                      data-pa-load-older
+                      onClick={() => {
+                        setOlderFailed(false)
+                        loadOlderNow()
+                      }}
+                    >
+                      {t("loadOlder")}
+                    </Button>
+                  ) : loadingOlder ? (
+                    <span
+                      role="status"
+                      className="flex items-center text-muted-foreground"
+                    >
+                      <SyncedSpinner small className="size-4" />
+                      <span className="sr-only">{t("loadingOlder")}</span>
+                    </span>
                   ) : null}
-                  {t("loadOlder")}
-                </Button>
+                </div>
               </div>
             ) : null}
             {scrollReady && drawn.length > 0 ? (
-              <Virtualizer
-                // Each assistant's list measured afresh.
-                key={String(botId)}
-                ref={listRef}
-                as={ListContainer}
-                scrollRef={scrollRef}
-                bufferSize={BUFFER_PX}
-                startMargin={olderHeight}
-                shift={shift}
-                keepMounted={keepMounted}
-                onScroll={updateKept}
-                data={drawn}
-              >
-                {renderRow}
-              </Virtualizer>
+              <JumpRowContext.Provider value={jumpRow}>
+                <Virtualizer
+                  // Each assistant's list measured afresh.
+                  key={String(botId)}
+                  ref={listRef}
+                  as={ListContainer}
+                  scrollRef={scrollRef}
+                  bufferSize={BUFFER_PX}
+                  startMargin={olderHeight}
+                  shift={shift}
+                  keepMounted={keepMounted}
+                  onScroll={updateKept}
+                  data={drawn}
+                >
+                  {renderRow}
+                </Virtualizer>
+              </JumpRowContext.Provider>
             ) : null}
             {items.length === 0 ? (
               <p className="py-16 text-center text-sm text-muted-foreground">

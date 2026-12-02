@@ -64,8 +64,10 @@ import { Callout, type CalloutTone } from "./aux-parts/kit/callout"
 
 /** The folding parts that start folded; every other one starts open. */
 const FOLDED_AT_FIRST: ReadonlySet<string> = new Set([
-  // What was done today, a line until opened (C2).
+  // What was done today, a line until opened (C2); what codeg watches go
+  // on outside, its head and count until opened (5.1).
   "activity.done",
+  "activity.watch",
   "stats.agents",
   "stats.tokens",
   "stats.usage",
@@ -148,6 +150,17 @@ export function PanelSection({
   )
 }
 
+/** The rounding of a group's card inside its hairline: its bar's top
+ *  corners, and its bottom ones while it is folded to that bar — so the
+ *  bar's focus ring, drawn inside it, follows the card's corners instead
+ *  of being cut off at them. */
+const BAR_ROUND =
+  "rounded-t-[max(0px,calc(var(--radius-2xl)-1px))] data-[state=closed]:rounded-b-[max(0px,calc(var(--radius-2xl)-1px))]"
+/** ... a bar with a button of its own, whose ring its folding button's
+ *  `::after` draws over the whole bar. */
+const BAR_AFTER_ROUND =
+  "after:rounded-t-[max(0px,calc(var(--radius-2xl)-1px))] group-data-[state=closed]/fold:after:rounded-b-[max(0px,calc(var(--radius-2xl)-1px))]"
+
 /** The bar across a card's top: what the card is, on a tint, a hairline
  *  under it. */
 export const PANEL_BAR =
@@ -211,14 +224,15 @@ export function PanelGroup({
   /** Its marker, in place of the dot. */
   icon?: LucideIcon
   label: string
-  count: number
+  /** Its rows, counted on its head; `null`: no count shown. */
+  count: number | null
   /** It is a part of the tab of its own (the routines): its name the
    *  part's title — in a part's title's weight and colour, as a part's
    *  title leads its groups' bars — and its heading to a screen reader. */
   titled?: boolean
   /** At the bar's end, before the chevron: the way to add one. */
   action?: ReactNode
-  /** Under the list: the way to show the rest of it (`PanelMoreRow`). */
+  /** Under the list: the way to show the rest of it (`PanelFootRow`). */
   more?: ReactNode
   /** Its rows: `PanelItem`s. */
   children: ReactNode
@@ -227,8 +241,10 @@ export function PanelGroup({
   const section = useContext(SectionTitleContext)
   const name = (
     <>
+      {/* Its marker on the card's inset — where the rows under it, their
+          leads and everything else on the card start. */}
       {Icon ? (
-        <Icon aria-hidden className="size-3.5 shrink-0" />
+        <Icon aria-hidden className="size-4 shrink-0" />
       ) : (
         <span
           aria-hidden
@@ -258,7 +274,9 @@ export function PanelGroup({
       >
         {label}
       </span>
-      <span className="shrink-0 tabular-nums">{count}</span>
+      {count != null ? (
+        <span className="shrink-0 tabular-nums">{count}</span>
+      ) : null}
     </>
   )
   const chevron = (className?: string) => (
@@ -298,7 +316,10 @@ export function PanelGroup({
             {heading(
               <CollapsibleTrigger
                 data-pa-fold
-                className="flex min-w-0 items-center gap-2 text-start outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+                className={cn(
+                  "flex min-w-0 items-center gap-2 text-start outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset",
+                  BAR_AFTER_ROUND
+                )}
               >
                 {name}
               </CollapsibleTrigger>
@@ -317,6 +338,7 @@ export function PanelGroup({
               className={cn(
                 PANEL_BAR,
                 "group/fold w-full text-start transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+                BAR_ROUND,
                 TONE[tone].text
               )}
             >
@@ -328,9 +350,7 @@ export function PanelGroup({
         <CollapsibleContent className="flex min-w-0 flex-col border-t border-border/60">
           <PanelStack flush>{children}</PanelStack>
           {more ? (
-            <div className="flex min-w-0 border-t border-border/50 px-4 py-1">
-              {more}
-            </div>
+            <div className="flex min-w-0 border-t border-border/50">{more}</div>
           ) : null}
         </CollapsibleContent>
       </section>
@@ -394,17 +414,49 @@ export function PanelList({
   )
 }
 
-/** Under a list, the way to show the rest of it: its words and a chevron,
- *  quiet until hovered. */
+/** Under a list, the way to show the rest of it: its words and a chevron
+ *  that turns as it opens (`aria-expanded`), quiet until hovered. */
 export function PanelMoreRow({ children, ...props }: ComponentProps<"button">) {
   return (
     <button
       type="button"
-      className="-mx-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="group/more -mx-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
       {...props}
     >
       {children}
-      <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+      <ChevronDown
+        className="size-3.5 shrink-0 transition-transform group-aria-expanded/more:rotate-180"
+        aria-hidden
+      />
+    </button>
+  )
+}
+
+/** A band across a group's card that shows more of it — the rest of its
+ *  rows at its foot, its suggestions after its rows: the card's width, its
+ *  words where its rows' leads start, a chevron after them that turns as
+ *  it opens (`aria-expanded`), quiet until hovered. */
+export function PanelFootRow({
+  className,
+  children,
+  ...props
+}: ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "group/foot flex h-9 w-full min-w-0 shrink-0 items-center gap-1 px-3 text-start text-xs font-medium text-muted-foreground transition-colors outline-none hover:bg-muted/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+        // At the card's foot, its ring follows the card's corners.
+        "last:rounded-b-[max(0px,calc(var(--radius-2xl)-1px))]",
+        className
+      )}
+      {...props}
+    >
+      <span className="min-w-0 truncate">{children}</span>
+      <ChevronDown
+        aria-hidden
+        className="size-3.5 shrink-0 transition-transform group-aria-expanded/foot:rotate-180"
+      />
     </button>
   )
 }
@@ -509,6 +561,9 @@ export interface PanelItemProps extends Omit<ComponentProps<"div">, "title"> {
   actions?: ReactNode
   /** One button at its end: a row keeps it there. */
   action?: ReactNode
+  /** Its [Ignore], at its foot's end — a card's last band, a row's end —
+   *  apart from what settles it. */
+  dismiss?: ReactNode
   /** At its head's end, after everything there: the › that unfolds
    *  `details`. */
   unfold?: ReactNode
@@ -580,6 +635,7 @@ function StackItem({
   extra,
   actions,
   action,
+  dismiss,
   unfold,
   details,
   flush,
@@ -620,9 +676,13 @@ function StackItem({
           ? // Flat on its card, a hairline under each but the last.
             "rounded-none border-x-0 border-t-0 border-b-border/50 bg-transparent last:border-b-0"
           : "ws-msg-card rounded-2xl border-border/70 bg-card",
+        // Flat on its card, on its bar's inset and a little closer
+        // round its parts than a card of its own.
         card
-          ? "flex-col items-stretch gap-3 p-4"
-          : cn("items-center px-4 py-3", !flush && JOINED_ROW),
+          ? cn("flex-col items-stretch", flush ? "gap-2.5 p-3" : "gap-3 p-4")
+          : flush
+            ? "items-center px-3 py-2.5"
+            : cn("items-center px-4 py-3", JOINED_ROW),
         onOpen && "has-[[data-pa-item-open]:hover]:bg-muted/40",
         className
       )}
@@ -631,7 +691,8 @@ function StackItem({
       <div
         className={cn(
           "flex w-full min-w-0",
-          card ? "items-start gap-2.5" : "items-center gap-3"
+          card || flush ? "gap-2.5" : "gap-3",
+          card ? "items-start" : "items-center"
         )}
       >
         {media ? (
@@ -656,7 +717,7 @@ function StackItem({
               </span>
             ) : null}
             {unfold ? (
-              <span className="relative z-10 -my-0.5 -me-1.5 flex shrink-0 items-center">
+              <span className="relative z-10 -my-0.5 -me-1 flex shrink-0 items-center">
                 {unfold}
               </span>
             ) : null}
@@ -685,6 +746,11 @@ function StackItem({
             {action}
           </span>
         ) : null}
+        {!card && dismiss ? (
+          <span className="relative z-10 -me-1 flex shrink-0 items-center">
+            {dismiss}
+          </span>
+        ) : null}
       </div>
       {card && callout ? (
         <Callout tone={callout.tone} mono={callout.mono}>
@@ -695,14 +761,24 @@ function StackItem({
       {card && extra ? (
         <div className="relative z-10 min-w-0">{extra}</div>
       ) : null}
-      {card && (actions || action) ? (
-        <div className="relative z-10 flex flex-wrap items-center gap-2">
+      {card && (actions || action || dismiss) ? (
+        <div className="relative z-10 flex flex-wrap items-center gap-1.5">
           {actions}
           {action}
+          {dismiss ? (
+            <span className="-me-1 ms-auto flex shrink-0 items-center">
+              {dismiss}
+            </span>
+          ) : null}
         </div>
       ) : null}
       {details ? (
-        <div className="relative z-10 min-w-0 border-t border-border/50 pt-3">
+        <div
+          className={cn(
+            "relative z-10 min-w-0 border-t border-border/50",
+            flush ? "pt-2.5" : "pt-3"
+          )}
+        >
           {details}
         </div>
       ) : null}
@@ -726,12 +802,15 @@ function ListItem({
   extra,
   actions,
   action,
+  dismiss,
   unfold,
   details,
   inList,
   className,
   ...props
 }: PanelItemProps & { inList: boolean }) {
+  // Nothing on a brief's rows is settled: no [Ignore] there.
+  void dismiss
   // No boxes here: what one says is a note.
   const allNotes = callout ? [callout.text, ...notes] : notes
   return (

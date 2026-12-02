@@ -1204,12 +1204,6 @@ export const ALL_AGENT_TYPES: BuiltinAgentType[] = [
   "command_code",
 ]
 
-export const MODEL_PROVIDER_AGENT_TYPES: BuiltinAgentType[] = [
-  "claude_code",
-  "codex",
-  "gemini",
-]
-
 /**
  * How a Hermes provider's credentials are supplied:
  * - `apiKey`: codeg writes the key to `~/.hermes/.env`.
@@ -3078,6 +3072,11 @@ export interface PersonalAgentPrefs {
   outsider_comments: "auto" | "ask"
   /** Rounds codeg starts by itself to fix one pull request; 0 is never. */
   ci_rounds: number
+  /** Hours a watched pull request's checks may run with no result before
+   *  it is the owner's (1–48, 6.6). */
+  pr_checks_wait_hours: number
+  /** Days it may wait for its review before it is (1–14). */
+  pr_review_wait_days: number
   /** The owner's time zone: `system` (follow the system's) or an IANA
    *  name (1.12). */
   time_zone: string
@@ -3326,6 +3325,9 @@ export type TodayRowKind =
   | "pr_ready"
   | "pr"
   | "pr_merged"
+  // One codeg gave up reading today (not found, read after read): the
+  // activity's done today alone (6.6).
+  | "pr_gone"
   // A routine (6.9): one that runs later today, a run under way, a report.
   | "routine"
   | "routine_run"
@@ -3427,10 +3429,157 @@ export interface ActivityRow {
   card_row_id: number | null
   /** Its reminder card while it is open: what [Hand to ...] answers. */
   card_notice_id?: number | null
+  /** ... handed to its assistant: what [Hand it again] answers. */
+  hand_notice_id?: number
+  /** Rows of the same chain it stands for: a message its sender waits on
+   *  an answer to while the receiver does this work for it. */
+  folded?: ActivityRow[]
+  /** Why it is in its group: what it waits on (5.2). */
+  why?: RowWhy
+  /** Under way: what [Stop] stops (every row under way has one). */
+  stop?: RowStop
+  /** The card it is, as its buttons answer it. */
+  notice?: RowNotice
+  /** The watched pull request it is of. */
+  pr?: RowPr
+  /** The routine run that handed out its work. */
+  run?: RunRef
+  /** A board task's row: the task as it read it — what an act on it from
+   *  the row holds to. */
+  task?: RowTask
+  /** What it asks the owner, answered on the row (7.5). */
+  ask?: RowAsk
+  /** A row waiting on the owner: what [Ignore] sends back — the row as it
+   *  stands. Ignored, it is out of every list until it moves on. */
+  dismiss?: string
+}
+
+/** Whose commands answer a row's ask: the assistant's own request
+ *  (`personalAgent*`), a session's (`acp*` on its connection), an
+ *  executor's forwarded to the owner (`personalAgentAskAnswer`). */
+export type AskVia = "assistant" | "session" | "ask"
+
+/** What a row waiting on the owner asks, as it is answered there (7.5). */
+export type RowAsk =
+  | {
+      kind: "permission"
+      via: AskVia
+      connection_id?: string
+      request_id: string
+      tool_call: unknown
+      options: PermissionOptionInfo[]
+      queued?: number
+    }
+  | {
+      kind: "question"
+      via: AskVia
+      connection_id?: string
+      ask_id?: number
+      question_id: string
+      questions: QuestionSpec[] | null
+    }
+  | {
+      kind: "plan"
+      via: AskVia
+      connection_id?: string
+      ask_id?: number
+      approval_id: string
+      plan: string
+    }
+  | {
+      kind: "choice"
+      notice_id: number
+      options: { key: string; label: string }[]
+    }
+
+/** A board task as a row read it. */
+export interface RowTask {
+  id: number
+  run_seq: number
+  updated_at: string
+  /** The assistant's work it is of; null, the owner's own. */
+  dispatch_id: number | null
+}
+
+/** Why a row is in its group, for its chip (5.2). */
+export type RowWhy =
+  | { kind: "no_reply"; peer: number }
+  | { kind: "unfinished" }
+  | { kind: "nobody_fixing"; cause: "checks" | "conflict" }
+  | { kind: "fix_pending" }
+  | { kind: "fixing" }
+  | { kind: "platform_blocked" }
+  | { kind: "merge_queued" }
+  | { kind: "merging" }
+  | { kind: "check_preparing" }
+  | { kind: "check_settling" }
+  | { kind: "queued"; bot: number }
+  | { kind: "redelivering"; bot: number }
+  | { kind: "in_turn"; bot: number }
+  | { kind: "looking"; bot: number }
+  | { kind: "no_trigger" }
+  | { kind: "failed" }
+  /** A watched pull request codeg cannot read (6.6): `auth`, `no_account`,
+   *  `config`, `network`, `api`, `timeout`. */
+  | { kind: "read_failed"; error: string }
+  | { kind: "checks_slow"; hours: number }
+  | { kind: "review_pending" }
+  | { kind: "review_slow"; days: number }
+
+/** What [Stop] on a row under way stops. */
+export type RowStop =
+  | { kind: "dispatch"; id: number }
+  | { kind: "task"; id: number; run_seq?: number | null }
+  | { kind: "turn"; bot: number; batch: number }
+
+export interface RowNotice {
+  id: number
+  kind: string
+  phase?: string
+  /** An acceptance's: it says what sending the work back would. */
+  has_message?: boolean
+  /** Its notice as it stands: what an Ignore on the row answers to. */
+  updated_at?: string
+}
+
+export interface RowPr {
+  watch_id: number
+  number: number
+  provider: string
+  url?: string
+  head_sha?: string
+  is_mr: boolean
+}
+
+export interface RunRef {
+  run_id: number
+  routine_id: number
+  title: string
+}
+
+/** The activity's five groups (5.1), by whose turn it is. */
+export interface ActivityGroups {
+  /** The owner's: nobody else moves it on. */
+  needs: ActivityRow[]
+  /** The assistants' suggestions: one line, not counted. */
+  suggestions: ActivityRow[]
+  /** An agent's, at it now: each with what stops it. */
+  running: ActivityRow[]
+  /** Something outside's: codeg goes on with it on its own. */
+  watch: ActivityRow[]
+  next: ActivityRow[]
+  done: ActivityRow[]
+  /** `needs` counted: no suggestion among it. */
+  waiting: number
+  pill: { count: number; first: string | null }
 }
 
 /** The activity tab's one list (C1). */
 export interface PersonalAgentActivity {
+  /** The five groups; an older codeg sends the four below alone. */
+  groups?: ActivityGroups
+  /** What this codeg's list can do (`groups_v2`, ...). */
+  capabilities?: string[]
   needs: ActivityRow[]
   watching: ActivityRow[]
   next: ActivityRow[]
@@ -3442,6 +3591,9 @@ export interface PersonalAgentActivity {
   brief: TodayBrief | null
   /** Acceptance cards on the timeline nothing can be done on any more. */
   stale_acceptance: number[]
+  /** Open cards on the timeline the owner ignored as they stand: waiting
+   *  on nobody. Left out by an older codeg. */
+  ignored_cards?: number[]
   dispatches: DispatchInfo[]
   day_start: string
   day_end: string
@@ -4050,6 +4202,11 @@ export interface BotMade {
 export interface BotImpact {
   bot_id: number
   name: string
+  /** It is the primary: its running work is stopped (nobody to hand it
+   *  to), and it can be deleted only once `workers` is empty. */
+  primary?: boolean
+  /** The primary's only: the work assistants still there, to delete first. */
+  workers?: { bot_id: number; name: string }[]
   running: {
     dispatch_id: number
     title: string
@@ -6670,6 +6827,12 @@ export interface AcpAgentInfo {
    *  Claude Code only. */
   claude_model_picker?: string[] | null
   model_provider_id: number | null
+  /** The format the bound provider is talked to in. */
+  model_provider_protocol?: ProviderProtocol | null
+  /** The agent's own model value for the bound provider, in its format:
+   *  Claude Code's `ClaudeProviderModel` JSON, Codex's `CodexModelConfig`
+   *  JSON, else a model id. */
+  model_provider_model?: string | null
   /** Display icon for a custom ACP agent — normally an inlined
    *  `data:image/…;base64,…` URL. Always null for built-ins, which ship
    *  hand-drawn marks in `agent-icon.tsx`. */
@@ -7963,30 +8126,6 @@ export interface PreflightResult {
 
 // ─── OpenCode Plugins ───
 
-// ─── Leaked temp reclamation ───
-
-/** One reclaimable artifact left by an agent launch from before temp isolation. */
-export interface LeakedTempEntry {
-  path: string
-  bytes: number
-  age_hours: number
-  is_dir: boolean
-}
-
-export interface LeakedTempScan {
-  root: string
-  entries: LeakedTempEntry[]
-  total_bytes: number
-  /** Matched the leak shape but is still in use, or too recent to touch. */
-  skipped: number
-}
-
-export interface LeakedTempReclaim {
-  removed: number
-  freed_bytes: number
-  failed: string[]
-}
-
 /**
  * What an OpenCode plugin entry names: an npm or git package (OpenCode
  * installs it itself when a session starts), a local plugin directory, or a
@@ -8113,24 +8252,49 @@ export interface ChatChannelMessageLog {
   created_at: string
 }
 
+/** The wire format a provider endpoint speaks (Rust `ProviderProtocol`). */
+export type ProviderProtocol =
+  | "anthropic_messages"
+  | "openai_chat"
+  | "openai_responses"
+  | "gemini"
+
+export const PROVIDER_PROTOCOLS: readonly ProviderProtocol[] = [
+  "anthropic_messages",
+  "openai_chat",
+  "openai_responses",
+  "gemini",
+]
+
+/** One format a provider serves, at its base URL. */
+export interface ProviderEndpoint {
+  protocol: ProviderProtocol
+  baseUrl: string
+}
+
+/** A model a provider serves: a suggestion for the agents bound to it. */
+export interface ProviderModelEntry {
+  id: string
+  name?: string
+  contextWindow?: number
+}
+
+export interface ProviderBoundAgent {
+  agentType: AgentType
+  protocol: ProviderProtocol | null
+}
+
 export interface ModelProviderInfo {
   id: number
   name: string
-  api_url: string
   api_key: string
   api_key_masked: string
-  agent_type: AgentType
-  /**
-   * Model value, interpretation depends on agent_type:
-   * - claude_code: JSON `ClaudeProviderModel` — {main, reasoning, haiku,
-   *   sonnet, opus, fable}, the custom model option trio and `pickerModels`
-   *   (`parseClaudeProviderModel`)
-   * - codex: JSON `CodexModelConfig` — {customs, excludedOfficials?,
-   *   default?, catalog?} (`parseCodexModelConfig`, which also reads a legacy
-   *   bare slug)
-   * - gemini / others: plain model name string
-   */
-  model: string | null
+  /** One base URL per format the provider serves. */
+  endpoints: ProviderEndpoint[]
+  models: ProviderModelEntry[]
+  preset_id: string | null
+  /** The agents bound to it, and the format each talks it in. */
+  bound_agents: ProviderBoundAgent[]
   created_at: string
   updated_at: string
 }

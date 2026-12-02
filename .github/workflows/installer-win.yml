@@ -90,7 +90,7 @@ jobs:
         working-directory: src-tauri
         run: |
           cargo test --locked --no-default-features --features server-bin --lib acp::delegation
-          cargo test --locked --no-default-features --features server-bin --lib continuation_reuses_idle_connection_and_cancels_only_its_turn
+          cargo test --locked --no-default-features --features server-bin --lib acp::manager::tests::continuation_
           cargo test --locked --no-default-features --features server-bin --lib acp::lifecycle
 
   build-installer:
