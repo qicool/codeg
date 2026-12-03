@@ -10918,7 +10918,7 @@
         },
         "rule_repeat": {
           "title": "Um pedido repetido",
-          "hint": "Com esse número de pedidos parecidos em 30 dias, sugere virar rotina.",
+          "hint": "Com pedidos parecidos nesse número de dias diferentes em 30 dias, sugere virar rotina.",
           "on": "Ligado",
           "off": "Desligado"
         },
@@ -10965,8 +10965,8 @@
           "hint": "Dias até o cartão de assunto parado"
         },
         "rule_repeat_count": {
-          "title": "Pedidos até sugerir uma rotina",
-          "hint": "Pedidos até sugerir uma rotina"
+          "title": "Dias com o pedido até sugerir uma rotina",
+          "hint": "Dias com o pedido até sugerir uma rotina"
         },
         "brief": {
           "title": "Resumo da manhã",
@@ -11408,7 +11408,11 @@
       "more": "Mais {count}",
       "doneWhen": "Pronto quando",
       "check": "Verificação de aceitação",
-      "checkRound": "Verificação de aceitação · rodada {round}"
+      "checkRound": "Verificação de aceitação · rodada {round}",
+      "ownerWords": "Palavras do proprietário",
+      "notes": "Notas",
+      "handoffPending": "Requisito atualizado · a caminho",
+      "staleResult": "Concluído com uma versão anterior do requisito"
     },
     "event": {
       "acceptanceEvidence": "Evidências da aceitação",
@@ -11417,8 +11421,9 @@
       "more": "Ver tudo",
       "less": "Ver menos",
       "source": "Origem",
-      "showText": "Ver original",
-      "hideText": "Ocultar original",
+      "report": "Relatório do trabalho",
+      "ignored": "Ignorado",
+      "showActions": "Mostrar ações",
       "fold": "Recolher",
       "makeRoutine": "Tornar uma rotina…",
       "note": {
@@ -11746,7 +11751,7 @@
         "suggested": "Sugestão: criar um novo assistente",
         "dismissed": "Não criado",
         "undone": "Desfeito",
-        "open": "Abrir",
+        "open": "Abrir a conversa",
         "undoOne": "Desfazer",
         "undoneOne": "Desfeito",
         "quote": "Você disse: “{quote}”",
@@ -11824,16 +11829,16 @@
       "compact": "Organizando o contexto",
       "dispatch": "Encarregando {target}",
       "dispatchSome": "Encarregando um trabalho",
-      "followup": "Acompanhando #{id}",
+      "followup": "Acompanhando {work}",
       "followupSome": "Acompanhando",
-      "stop": "Parando #{id}",
+      "stop": "Parando {work}",
       "stopSome": "Parando um trabalho",
       "message": "Perguntando a {target}",
       "messageSome": "Perguntando a outro assistente",
       "awaitingReply": "Aguardando a resposta de {name}",
       "needsAnswer": "Precisa da sua resposta",
       "needsApproval": "Precisa da sua aprovação",
-      "workPrefix": "#{id} {title}: {activity}",
+      "workPrefix": "{work}: {activity}",
       "notes": "Anotando os pontos do dia antes de organizar"
     },
     "did": {
@@ -11857,12 +11862,12 @@
       "searchSome": "Pesquisou",
       "commit": "Fez commit: {target}",
       "commitPlain": "Fez commit",
-      "dispatch": "Encarregou {target}: #{id}",
-      "dispatchPlain": "Encarregou #{id}",
+      "dispatch": "Encarregou {target}: {work}",
+      "dispatchPlain": "Encarregou {work}",
       "dispatchSome": "Encarregou um trabalho",
-      "followup": "Acompanhou #{id}",
+      "followup": "Acompanhou {work}",
       "followupSome": "Acompanhou",
-      "stop": "Parou #{id}",
+      "stop": "Parou {work}",
       "stopSome": "Parou um trabalho",
       "message": "Enviou uma mensagem para {target}",
       "messageSome": "Enviou uma mensagem",
@@ -11977,7 +11982,7 @@
       "diff": "<add>+{added}</add> <del>−{removed}</del>, {files, plural, one {# arquivo} other {# arquivos}}",
       "diffOnly": "<add>+{added}</add> <del>−{removed}</del>",
       "viewPr": "Ver PR",
-      "openSession": "Abrir conversa",
+      "openSession": "Ver a sessão de trabalho",
       "stop": "Parar",
       "prOpened": "PR aberto",
       "prNotTracked": "O codeg não está acompanhando",
@@ -12021,7 +12026,7 @@
       },
       "suggestion": "{name} tende a: {suggestion}",
       "reason": "Por quê: {reason}",
-      "openSession": "Abrir sessão",
+      "openSession": "Ver a sessão de trabalho",
       "answer": {
         "skipped": "pulada",
         "empty": "sem resposta",
@@ -12462,7 +12467,7 @@
       "revise": "Devolver como está",
       "accept": "Aceitar",
       "recheck": "Verificar de novo",
-      "openTask": "Abrir tarefa",
+      "openTask": "Ver a sessão de trabalho",
       "accepted": "Aceito",
       "revised": "Devolvido para alteração",
       "void": "A árvore de trabalho mudou durante a verificação — esta rodada não vale",
@@ -12477,7 +12482,10 @@
       "historyAccepted": "Rodada {round}: aceito",
       "historyAsked": "Rodada {round}: perguntado a você",
       "historyChanged": "Rodada {round}: aceito, depois a árvore de trabalho mudou",
-      "historyOpen": "Rodada {round}: em aberto"
+      "historyOpen": "Rodada {round}: em aberto",
+      "acceptedUnverified": "Aceito sem verificação",
+      "staleHandoff": "Não se aplica mais — o requisito foi atualizado",
+      "recheckPending": "A atualização do proprietário está a caminho do trabalho; será verificada de novo automaticamente quando chegar."
     },
     "forge": {
       "heading": {
@@ -12523,6 +12531,7 @@
         "draft": "É um rascunho",
         "after_acceptance": "O PR tem commits depois da aceitação",
         "not_accepted": "A aceitação ainda não passou",
+        "requirement_updated": "O requisito foi atualizado depois da aceitação",
         "not_delivered": "O codeg não entregou neste PR a versão aceita",
         "checks_unreadable": "O codeg não consegue ler as verificações",
         "checks_partial": "Algumas verificações não puderam ser lidas",
@@ -12538,7 +12547,10 @@
       "look": "Ver",
       "again": "Fazer de novo",
       "letBe": "Deixar assim",
-      "open": "Abrir"
+      "open": "Ver no {site}",
+      "ignored": "Ignorado",
+      "showActions": "Mostrar os botões",
+      "hideActions": "Ocultar os botões"
     },
     "pr": {
       "event": {
@@ -12763,7 +12775,7 @@
           "run_now": "rodar agora",
           "edit": "alterar"
         },
-        "repeatBody": "Você pediu algo assim {count} vezes em 30 dias.",
+        "repeatBody": "Você pediu algo assim em {count} dias diferentes em 30 dias.",
         "pausedWorkAgent": "O agente com que trabalha não pode ser usado: não está instalado ou foi desativado.",
         "pausedFailures": "Falhou três vezes seguidas.",
         "trial": "O teste começou.",
@@ -12778,7 +12790,8 @@
         "open": "Abrir rotinas",
         "confirm": "Rotina a confirmar",
         "confirmChange": "Alteração de rotina a confirmar",
-        "setWorkAgent": "Escolher o agente para o trabalho"
+        "setWorkAgent": "Escolher o agente para o trabalho",
+        "pausedUpgrade": "Pausada na atualização: os dados do assistente foram apagados. Retome se ainda for necessária."
       },
       "more": "Mais ações"
     },
@@ -12878,7 +12891,7 @@
           "hours": "horas",
           "minutes": "min",
           "days": "dias",
-          "times": "pedidos"
+          "requestDays": "dias"
         },
         "failed": {
           "title": "Falha sem ninguém cuidando",
@@ -12910,7 +12923,7 @@
         },
         "repeat": {
           "title": "Um pedido repetido",
-          "hint": "Com esse número de pedidos parecidos em 30 dias, sugere virar rotina."
+          "hint": "Com pedidos parecidos nesse número de dias diferentes em 30 dias, sugere virar rotina."
         },
         "suggest": {
           "title": "Sugestões dos assistentes",

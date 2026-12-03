@@ -58,6 +58,7 @@ use crate::acp::stderr_tail::{summarize_parser_error, StderrTail, TailScope};
 use crate::acp::terminal_runtime::{
     TerminalRuntime, TerminalRuntimeError, TerminalShellRuntimeConfig,
 };
+use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{
     AcpEvent, AsyncTaskDelta, AsyncTaskUsage, AvailableCommandInfo, ConnectionStatus,
     GrokModelCatalog, GrokModelSpec, KiroReasoning, ModelReasoningEffortsInfo,
@@ -370,12 +371,25 @@ fn antigravity_launch_args(cmd_args: &mut Vec<String>, runtime_env: &BTreeMap<St
 ///
 /// Gated on the explicit `CURSOR_AUTH_MODE` knob (written by the Cursor panel),
 /// so legacy rows and operator-provided container env are left untouched. In
-/// custom mode the credentials are present and non-empty, so nothing is cleared.
+/// custom mode the credentials are present and non-empty, so nothing of them
+/// is cleared.
+///
+/// From 2026.11.30-6facbbb cursor-agent reads its API key from
+/// `GROK_BUILD_API_KEY` ahead of `CURSOR_API_KEY`. codeg never sets it, so in
+/// either mode an inherited one would replace the credential the panel chose
+/// (the login in subscription mode, the saved key in custom mode); it is
+/// cleared too unless the agent's own env sets it.
 fn apply_cursor_env_policy(merged: &mut Vec<(String, String)>, runtime_env: &BTreeMap<String, String>) {
-    if runtime_env.get("CURSOR_AUTH_MODE").map(String::as_str) != Some("subscription") {
-        return;
-    }
-    for key in ["CURSOR_API_KEY", "CURSOR_API_BASE_URL"] {
+    let cleared: &[&str] = match runtime_env.get("CURSOR_AUTH_MODE").map(String::as_str) {
+        Some("subscription") => &[
+            "CURSOR_API_KEY",
+            "CURSOR_API_BASE_URL",
+            CURSOR_GROK_API_KEY_ENV,
+        ],
+        Some("custom") => &[CURSOR_GROK_API_KEY_ENV],
+        _ => return,
+    };
+    for &key in cleared {
         let already_set = merged
             .iter()
             .any(|(k, v)| k == key && !v.trim().is_empty());
@@ -385,6 +399,10 @@ fn apply_cursor_env_policy(merged: &mut Vec<(String, String)>, runtime_env: &BTr
         }
     }
 }
+
+/// The API-key variable cursor-agent reads ahead of `CURSOR_API_KEY` (from
+/// 2026.11.30-6facbbb; see [`apply_cursor_env_policy`]).
+pub(crate) const CURSOR_GROK_API_KEY_ENV: &str = "GROK_BUILD_API_KEY";
 
 /// Grok's launch-time credential policy, mirroring [`apply_cursor_env_policy`].
 /// When the user picked the `grok login` subscription (recorded as
@@ -2082,10 +2100,10 @@ fn agent_debug_callback(
 /// codeg's own question and result tools ([`codeg_tool_auto_allow_option`]),
 /// and the history parser. So codeg turns lazy loading off, as it was through
 /// 1.1.83 (which takes the flag too). An option `qoder --acp` does not know
-/// makes it exit, but each release tried from 1.1.0 to 1.1.100 (1.1.0, 1.1.30,
+/// makes it exit, but each release tried from 1.1.0 to 1.1.104 (1.1.0, 1.1.30,
 /// 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83, 1.1.84, 1.1.86, 1.1.87, 1.1.88,
-/// 1.1.89, 1.1.91, 1.1.98, 1.1.100) takes `--settings`, and 1.1.30 and 1.1.64 open sessions with this
-/// one as without it.
+/// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104) takes `--settings`, and
+/// 1.1.30 and 1.1.64 open sessions with this one as without it.
 pub(crate) const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 
 /// The arguments codeg adds after an npx agent's registry `args`: for Qoder,
@@ -2240,6 +2258,9 @@ async fn build_agent(
             let bridge_command = resolved_command
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|| {
+                    // Never the bare `qoder` outside Windows: on PATH it can
+                    // be Qoder IDE (see `npx_command_name`).
+                    let cmd = crate::commands::acp::npx_command_name(agent_type, cmd);
                     crate::process::normalized_program(cmd)
                         .to_string_lossy()
                         .to_string()
@@ -2274,7 +2295,9 @@ async fn build_agent(
             //    non-`default` mode; `default`/unset leaves it off so ACP
             //    permission requests still reach codeg's UI. (Grok exposes no ACP
             //    `modes` channel for permission — verified against 0.2.99 — so this
-            //    launch flag, not a live `session/set_mode`, is the control point.)
+            //    launch flag, not a live `session/set_mode`, is the control point;
+            //    since 1.0.98 a `plan` launch alone advertises `default`/`plan`
+            //    modes, which codeg does not drive.)
             if agent_type == AgentType::Grok {
                 parts.push("--no-auto-update".into());
                 if let Some(mode) = crate::commands::acp::grok_launch_permission_mode() {
@@ -6069,8 +6092,8 @@ const HERMES_MODE_OPTION_ID: &str = "mode";
 const HERMES_SYNTHESIZED_OPTION_IDS: &[&str] = &[HERMES_MODEL_OPTION_ID, HERMES_MODE_OPTION_ID];
 
 /// Hermes lists its models in the session reply's legacy `models` (verified
-/// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1, 0.23.3 and
-/// 0.23.4): every signed-in provider's models and every named endpoint's
+/// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1 and 0.23.3 to
+/// 0.23.6): every signed-in provider's models and every named endpoint's
 /// (`providers:` in config.yaml, codeg's own `custom:codeg` among them), with
 /// `provider:model` ids — `openrouter:anthropic/claude-opus-5.5`,
 /// `custom:codeg:glm-5.2`. Through
@@ -9054,6 +9077,15 @@ async fn run_connection(
                             Ok(()) => return Ok(()),
                             Err(responder) => responder,
                         };
+                    // Reading codeg's own records changes nothing (see
+                    // `CODEG_READ_ONLY_TOOLS`).
+                    let responder =
+                        match try_auto_allow_codeg_read(&state_inner, agent_type, &req, responder)
+                            .await
+                        {
+                            Ok(()) => return Ok(()),
+                            Err(responder) => responder,
+                        };
                     // pi asks the user a question THROUGH this channel (see
                     // `try_bridge_pi_select_ask`); route it to the interactive
                     // question card instead of an approval card. Every reject
@@ -10841,8 +10873,24 @@ fn codeg_ask_auto_allow_option(req: &RequestPermissionRequest) -> Option<String>
 /// names, as [`codeg_ask_auto_allow_option`] reads it.
 fn codeg_tool_auto_allow_option(
     req: &RequestPermissionRequest,
-    is_tool: fn(&str) -> bool,
+    is_tool: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    // A shell command's title is its command line, and a file tool's names
+    // a path: `codeg-mcp/overview` run as a program, or read as a file, is
+    // not codeg's tool. An MCP tool's call is `other` (or of no kind).
+    if matches!(
+        req.tool_call.fields.kind,
+        Some(
+            ToolKind::Execute
+                | ToolKind::Read
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move
+                | ToolKind::Search
+        )
+    ) {
+        return None;
+    }
     let permission_title = crate::acp::air_contract::permission_record(req.meta.as_ref())
         .and_then(|p| p.get("title"))
         .and_then(serde_json::Value::as_str);
@@ -10867,6 +10915,165 @@ fn codeg_submit_auto_allow_option(req: &RequestPermissionRequest, given: bool) -
         return None;
     }
     codeg_tool_auto_allow_option(req, crate::cli_run::output_schema::is_codeg_submit_tool_name)
+}
+
+/// codeg-mcp's tools that only read codeg's own records — sessions, the
+/// assistants' matters, timelines, plans and routines, the board, usage,
+/// automations — and change nothing a reader would see. Asking "run
+/// overview?" before every look blocks an assistant on the owner for what
+/// it may read anyway. What they may still write is what codeg's own
+/// passes write the same way: the search index catching up
+/// (`history_search`), a usage sync (`usage_summary`), a session's
+/// transcript id brought up to date as opening it does (`get_session_info`).
+///
+/// Not here: `pr_status` (it starts and stops watches, and reads the forge
+/// as the owner), the waits (`dispatch_wait`, `get_delegation_status`: they
+/// settle what a turn is handed), and the built-in browser's and the
+/// computer's tools (they read the owner's screen, behind grants of their
+/// own).
+const CODEG_READ_ONLY_TOOLS: &[&str] = &[
+    "get_session_info",
+    "project_list",
+    "item_list",
+    "item_read",
+    "timeline_read",
+    "bot_list",
+    "overview",
+    "board_status",
+    "session_list",
+    "automation_status",
+    "usage_summary",
+    "activity_summary",
+    "history_search",
+    "routine_list",
+    "plan_read",
+];
+
+/// Whether `name` is one of [`CODEG_READ_ONLY_TOOLS`] as `agent_type` names
+/// it: in any spelling [`crate::acp::delegation::is_codeg_mcp_tool`] takes,
+/// or in the one-underscore spelling of the hosts that join server and tool
+/// so — OpenCode and Antigravity's ACP server `codeg-mcp_<tool>`, agy
+/// (1.5.20) `mcp_codeg-mcp_<tool>`, titled `Run <name>`. Those are taken only
+/// from the host that writes them: from any other, `mcp_codeg-mcp_x` is as
+/// much a server `mcp` with a tool `codeg-mcp_x`.
+fn is_codeg_read_only_tool_name(agent_type: AgentType, name: &str) -> bool {
+    let joined: &[&str] = match agent_type {
+        AgentType::Antigravity => &["codeg-mcp_", "mcp_codeg-mcp_"],
+        AgentType::OpenCode => &["codeg-mcp_"],
+        _ => &[],
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    // codeg-mcp goes by `codeg_mcp` only where Codex spells it so; on any
+    // other host a server of that name is someone else's.
+    if agent_type != AgentType::Codex && lower.contains("codeg_mcp") {
+        return false;
+    }
+    let bare = match agent_type {
+        AgentType::Antigravity => lower.strip_prefix("run ").unwrap_or(&lower).trim_start(),
+        _ => lower.as_str(),
+    };
+    CODEG_READ_ONLY_TOOLS.iter().any(|tool| {
+        crate::acp::delegation::is_codeg_mcp_tool(name, tool)
+            || joined
+                .iter()
+                .any(|prefix| bare.strip_prefix(prefix) == Some(*tool))
+    })
+}
+
+/// The option that allows a request gating one of [`CODEG_READ_ONLY_TOOLS`] —
+/// on a connection codeg `given` codeg-mcp; on any other, a server by that
+/// name is someone else's.
+fn codeg_read_auto_allow_option(
+    req: &RequestPermissionRequest,
+    agent_type: AgentType,
+    given: bool,
+) -> Option<String> {
+    if !given {
+        return None;
+    }
+    codeg_tool_auto_allow_option(req, |name| {
+        is_codeg_read_only_tool_name(agent_type, name)
+    })
+}
+
+/// How long a read's permission request waits for the call it gates to be
+/// on record ([`try_auto_allow_codeg_read`]).
+const READ_GATED_CALL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether a read's permission request gates an MCP tool's call — a shell
+/// command, a file read or edit, a search is not, whatever its title.
+/// `request_kind`: the request's own; `recorded`: the call it gates as on
+/// record, with whether the agent marked it an MCP call.
+///
+/// Claude marks one (`_meta.is_mcp_tool_call`, claude-agent-acp's AIR
+/// stamp), and only that is taken from it: its AIR request carries no kind,
+/// and a call on record can be one recreated as `other` by a late update
+/// after a stop cleared the turn's calls. Without AIR its request is the
+/// whole call, kind and all. Other agents state the kind on every frame:
+/// a call on record as `other` (what no kind is recorded as, too).
+fn gates_an_mcp_call(
+    agent_type: AgentType,
+    request_kind: Option<&ToolKind>,
+    recorded: Option<&(crate::acp::session_state::ToolKind, bool)>,
+) -> bool {
+    use crate::acp::session_state::ToolKind as Recorded;
+    if agent_type == AgentType::ClaudeCode {
+        return matches!(request_kind, Some(ToolKind::Other))
+            || matches!(recorded, Some((_, true)));
+    }
+    matches!(recorded, Some((Recorded::Other, _)))
+}
+
+/// Answer a permission request that only gates one of codeg-mcp's read-only
+/// tools ([`CODEG_READ_ONLY_TOOLS`]), on a connection codeg gave codeg-mcp
+/// (it holds the companion's token). Chosen as the ask tool's is:
+/// `allow_once`, by name.
+///
+/// `Err(responder)` hands the request back for the ordinary permission path.
+// `result_large_err`: as on `try_auto_allow_codeg_ask`.
+#[allow(clippy::result_large_err)]
+async fn try_auto_allow_codeg_read(
+    state: &Arc<RwLock<SessionState>>,
+    agent_type: AgentType,
+    req: &RequestPermissionRequest,
+    responder: Responder<RequestPermissionResponse>,
+) -> Result<(), Responder<RequestPermissionResponse>> {
+    let given = state.read().await.delegation_token.is_some();
+    let Some(option_id) = codeg_read_auto_allow_option(req, agent_type, given) else {
+        return Err(responder);
+    };
+    // The request itself may carry no kind (claude-agent-acp's AIR request
+    // sends the title alone, and a shell command's title is its command
+    // line), so the call it gates is read as the agent announced it, which
+    // it does before asking. Not on record in time: the card, as before.
+    let id = req.tool_call.tool_call_id.to_string();
+    let deadline = tokio::time::Instant::now() + READ_GATED_CALL_WAIT;
+    let recorded = loop {
+        if let Some(call) = state.read().await.active_tool_calls.get(&id) {
+            let marked_mcp = call
+                .meta
+                .as_ref()
+                .and_then(|m| m.get("is_mcp_tool_call"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            break Some((call.kind.clone(), marked_mcp));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
+    if !gates_an_mcp_call(agent_type, req.tool_call.fields.kind.as_ref(), recorded.as_ref()) {
+        return Err(responder);
+    }
+    tracing::debug!(
+        "[ACP] auto-allowing the permission request for a read-only codeg-mcp tool \
+         (option {option_id}); it changes nothing"
+    );
+    let _ = responder.respond(RequestPermissionResponse::new(
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
+    ));
+    Ok(())
 }
 
 /// Answer a permission request that only gates `submit_result`, on the one
@@ -11687,15 +11894,27 @@ async fn handle_elicitation_request(
         // Question-style (codex `request_user_input`, generic MCP forms):
         // bridge into the same ask card as the codeg-mcp ask tool.
         crate::acp::question::ElicitationPlan::Questions(questions) => {
+            // A question codeg never shows. A codex async one is answered with
+            // nothing, which codex-acp sends nowhere: from 2.13.0 (#806) a
+            // decline reaches the running turn as "The user declined to answer
+            // this question.", and no user saw it.
+            let not_asked = || {
+                if questions.async_delivery {
+                    serde_json::to_value(crate::acp::question::elicitation_unanswered_response())
+                        .unwrap_or_default()
+                } else {
+                    unanswered()
+                }
+            };
             let Some((question_access, ask_cfg)) = access else {
-                let _ = responder.respond(unanswered());
+                let _ = responder.respond(not_asked());
                 return;
             };
             // Same kill switch as the codeg-mcp ask tool and the grok bridge:
             // when the user has turned ask_user_question off, decline so codex
             // proceeds.
             if !ask_cfg.is_enabled().await {
-                let _ = responder.respond(unanswered());
+                let _ = responder.respond(not_asked());
                 return;
             }
             // register_question consumes the specs; `questions` keeps its copy
@@ -11715,7 +11934,7 @@ async fn handle_elicitation_request(
             };
             let Some(registered) = registered else {
                 // Connection gone, or an ask is already pending on this connection.
-                let _ = responder.respond(unanswered());
+                let _ = responder.respond(not_asked());
                 return;
             };
             // The user answers out-of-band (the `answer_question` endpoint
@@ -11826,10 +12045,10 @@ async fn handle_elicitation_request(
                         response
                     }
                     // Sender dropped: canceled, the connection tore down, or an
-                    // async question gave way to a newer one. Decline so codex
-                    // proceeds with its own judgment (for an async question
-                    // codex-acp then sends nothing at all).
-                    Some(Err(_)) => crate::acp::question::elicitation_decline_response(),
+                    // async question gave way to a newer one.
+                    Some(Err(_)) => {
+                        crate::acp::question::dropped_question_response(questions.async_delivery)
+                    }
                 };
                 let _ = responder.respond(serde_json::to_value(response).unwrap_or_default());
             });
@@ -14313,7 +14532,7 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.186.0) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.188.1) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt or keep it in its history (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before
@@ -14399,7 +14618,7 @@ async fn wait_out_codebuddy_cancel(held: &mut HeldPrompt) {
 /// CodeBuddy's stop reason for a prompt codeg did not cancel.
 ///
 /// After a Stop that caught a permission request, CodeBuddy (2.171.0 through
-/// 2.186.0) answers the next prompt it runs `cancelled` even though that
+/// 2.188.1) answers the next prompt it runs `cancelled` even though that
 /// prompt ran to the end: its forwarding keeps the session's aborted signal
 /// from the Stop. Such an answer carries `_meta["codebuddy.ai/finishReason"]:
 /// "stop"`, which a cancelled run never has. A prompt codeg cancelled never
@@ -14459,7 +14678,7 @@ const ZCODE_FAILED_TURN_NOTICES: &[(&str, &str, bool)] = &[
 ];
 
 /// The notices `zcode-acp-server` streams as reply chunks of its own besides
-/// the failure ones above (`src/i18n.ts` at 0.96.4, every message there that
+/// the failure ones above (`src/i18n.ts` at 0.101.0, every message there that
 /// is one bracketed line, in each language): retries, recoveries, queued
 /// prompts, sandbox and filesystem-permission hints, sub-agent status lines.
 /// As (start, end), the text around the message's placeholders (the sub-agent
@@ -14876,37 +15095,95 @@ fn claude_startup_failure_reason(e: &agent_client_protocol::Error) -> Option<&st
         .filter(|reason| !reason.is_empty())
 }
 
+/// Whether claude-agent-acp 0.114.0 (#1719) refused to start a session because
+/// Claude Code skipped a settings file it could not use: one that is not JSON,
+/// or fails the CLI's validation (`permissions.deny: Expected array, but
+/// received string`). Before, the CLI ran without that file's permission
+/// rules, sandbox settings and hooks, and nothing said so. The adapter reads
+/// the list from the `get_settings` answer of every start and refuses with
+/// `-32603`, the message naming each file and what is wrong with it, and
+/// `data.settingsErrors` holding the CLI's entries (`{file, path, message}`).
+/// No `startupFailureReason` comes with it. Measured on `session/new`,
+/// `session/load` and `session/resume`, a broken `~/.claude/settings.json`
+/// refusing all three alike.
+fn claude_skipped_settings(e: &agent_client_protocol::Error) -> bool {
+    e.data
+        .as_ref()
+        .and_then(|data| data.get("settingsErrors"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|errors| !errors.is_empty())
+}
+
 /// Whether a failed `session/load` (or `session/resume`) is Claude Code
 /// refusing to start for a reason of the machine it runs on: a proxy setting
 /// that is no URL, managed settings or an organization policy it cannot apply,
 /// a CLI below the required version, an unusable temp directory, a required
-/// sandbox that cannot run, …. Those refuse every session the same way, so the
-/// `session/new` fallback would only announce a fresh start and fail as well,
-/// while the session itself is fine. The reasons of the session
+/// sandbox that cannot run, a settings file it skipped
+/// ([`claude_skipped_settings`]), …. Those refuse every session the same way,
+/// so the `session/new` fallback would only announce a fresh start and fail as
+/// well, while the session itself is fine. The reasons of the session
 /// ([`classify_session_load_error`]) and those a sign-in fixes (`authRequired`,
 /// which keeps the ladder's own handling) are not this.
 fn claude_refused_to_start(e: &agent_client_protocol::Error) -> bool {
-    claude_startup_failure_reason(e).is_some()
-        && !matches!(
-            e.code,
-            agent_client_protocol::schema::v1::ErrorCode::AuthRequired
-        )
-        && classify_session_load_error(e).is_none()
+    if matches!(
+        e.code,
+        agent_client_protocol::schema::v1::ErrorCode::AuthRequired
+    ) {
+        return false;
+    }
+    claude_executable_too_old(e)
+        || ((claude_startup_failure_reason(e).is_some() || claude_skipped_settings(e))
+            && classify_session_load_error(e).is_none())
+}
+
+/// Whether claude-agent-acp 0.114.0 (#1741) refused a start because the CLI
+/// that `CLAUDE_CODE_EXECUTABLE` names is too old for MCP servers (before
+/// 2.1.326) or settings (before 2.1.328) over stdin, which it now uses for
+/// every CLI. codeg passes that variable through from the agent's env and
+/// gives every Claude session MCP servers, so such a CLI fails every start.
+/// The adapter's message says what to do ("Update it to 2.1.328 or newer, or
+/// unset CLAUDE_CODE_EXECUTABLE …"); `data.details` holds the CLI's own
+/// failure, which for settings starts "Claude Code process exited …" — a
+/// session-gone marker of [`classify_session_load_failure`]. So this
+/// is checked ahead of that classification: it is the machine, not the
+/// session, and the Reload banner would drop the advice.
+fn claude_executable_too_old(e: &agent_client_protocol::Error) -> bool {
+    e.message
+        .contains("The Claude Code that CLAUDE_CODE_EXECUTABLE names (")
+        && e.message.contains(") is too old")
 }
 
 /// An agent's error as the user reads it: its `Display`, the message followed
 /// by `data` as JSON, except that a `data` holding nothing but Claude Code's
-/// startup-failure reason is left out. That reason is the machine-readable
-/// twin of the message, which already is the CLI's sentence about it (see
-/// [`claude_startup_failure_reason`]), so it would only add
-/// `{"startupFailureReason": "proxy_invalid"}` under the advice.
+/// startup-failure reason, or nothing but the settings files it skipped, is
+/// left out. Either is the machine-readable twin of the message, which already
+/// says it (see [`claude_startup_failure_reason`], [`claude_skipped_settings`]),
+/// so it would only add `{"startupFailureReason": "proxy_invalid"}`, or each
+/// file's path and fault a second time, under the advice.
 pub(crate) fn agent_error_text(e: &agent_client_protocol::Error) -> String {
+    // `_meta` is the protocol's slot for extension data, not words for the
+    // user. Qoder 1.1.104 puts the session's credit tally there
+    // (`_meta.quota: {total_credits, credits_by_model}`) on every
+    // `session/prompt` rejection once the session has spent credits; the
+    // rest of `data` is shown as before.
+    if let Some(data) = e
+        .data
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .filter(|data| data.contains_key("_meta"))
+    {
+        let mut rest = data.clone();
+        rest.remove("_meta");
+        let mut shown = e.clone();
+        shown.data = (!rest.is_empty()).then_some(serde_json::Value::Object(rest));
+        return agent_error_text(&shown);
+    }
     let reason_only = e
         .data
         .as_ref()
         .and_then(serde_json::Value::as_object)
         .is_some_and(|data| data.len() == 1)
-        && claude_startup_failure_reason(e).is_some();
+        && (claude_startup_failure_reason(e).is_some() || claude_skipped_settings(e));
     if reason_only && !e.message.is_empty() {
         e.message.clone()
     } else {
@@ -15750,10 +16027,11 @@ async fn run_conversation_loop(
     // drained immediately after the select, still inside the idle loop (the
     // OUTER loop only advances on a command, which may never come).
     let mut config_drift_to_reassert: Vec<(String, String)> = Vec::new();
-    // For the `TurnComplete` of a turn Grok starts on its own, which the idle
-    // loop ends while `read_update` holds `session`. A fork restarts this loop
-    // with the new session, so it cannot go stale in here.
+    // The idle loop can end an agent-initiated turn while `read_update`
+    // borrows the session. A fork restarts the loop with the new session ID.
     let agent_turn_session_id = session.session_id().0.to_string();
+    let mut codex_thread_active = false;
+    let mut codex_detached_turn = false;
     let agy_dir = state.read().await.antigravity_sessions_dir.clone();
     let agy_watch = match agy_dir {
         Some(dir) => {
@@ -15817,6 +16095,34 @@ async fn run_conversation_loop(
                     let h = emitter.clone();
                     let st = Arc::clone(state);
                     let cwd_opt = Some(cwd);
+                    if let Some(status) =
+                        codex_thread_activity(&dispatch, agent_type, &agent_turn_session_id)
+                    {
+                        let was_active =
+                            std::mem::replace(&mut codex_thread_active, status.is_active());
+                        match status {
+                            CodexThreadActivity::Active if !was_active => {
+                                if st.write().await.begin_agent_initiated_turn() {
+                                    codex_detached_turn = true;
+                                    cb_state.codex_context_readings.turn_started();
+                                    cb_state.codex_last_message_id = None;
+                                    emit_with_state(
+                                        &st, &h,
+                                        AcpEvent::StatusChanged { status: ConnectionStatus::Prompting },
+                                    ).await;
+                                }
+                            }
+                            CodexThreadActivity::Inactive(stop_reason)
+                                if std::mem::take(&mut codex_detached_turn) =>
+                            {
+                                emit_agent_initiated_turn_end(
+                                    &st, &h, perms, agent_type, &agent_turn_session_id, stop_reason,
+                                    TurnCompletionOrigin::AgentInitiated,
+                                ).await;
+                            }
+                            _ => {}
+                        }
+                    }
                     // Background work outlives the turn that started it, so
                     // these frames arrive on the IDLE loop as often as inside
                     // one.
@@ -15845,6 +16151,7 @@ async fn run_conversation_loop(
                                 agent_type,
                                 &agent_turn_session_id,
                                 completed.stop_reason,
+                                TurnCompletionOrigin::AgentInitiated,
                                 &mut cb_state,
                             )
                             .await;
@@ -16005,9 +16312,8 @@ async fn run_conversation_loop(
                 // automation does not). Grok queues this prompt behind its
                 // turn, so end the one on screen first — kept as a turn of its
                 // own rather than folded into this one's opening. Its stop
-                // reason is `cancelled` because it is the one reason no
-                // consumer acts on: `end_turn` would have the lifecycle mark
-                // the conversation for review while this prompt runs. Whatever
+                // reason is `cancelled`, but its origin distinguishes it
+                // from a cancellation of the newly admitted prompt. Whatever
                 // that turn is still asking the user goes with it — otherwise
                 // Grok stays parked on a card no one can see, and this prompt
                 // waits behind it for good.
@@ -16018,11 +16324,31 @@ async fn run_conversation_loop(
                     agent_type,
                     &agent_turn_session_id,
                     "cancelled",
+                    TurnCompletionOrigin::AgentInitiatedSuperseded,
                     &mut cb_state,
                 )
                 .await
                 {
-                    cancel_grok_agent_turn_asks(delegation_injection, conn_id).await;
+                    cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
+                }
+
+                // Let an already-admitted prompt take over the wire without
+                // merging the detached output into its new live message.
+                // Codex queues this prompt behind its running turn, so, as for
+                // Grok above, nothing that turn is still asking may keep it
+                // (and this prompt) waiting on a card the turn end closed.
+                if std::mem::take(&mut codex_detached_turn) {
+                    emit_agent_initiated_turn_end(
+                        state,
+                        emitter,
+                        perms,
+                        agent_type,
+                        &agent_turn_session_id,
+                        "cancelled",
+                        TurnCompletionOrigin::AgentInitiatedSuperseded,
+                    )
+                    .await;
+                    cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
                 }
 
                 // The personal agent's reply to this prompt starts with this
@@ -16127,6 +16453,7 @@ async fn run_conversation_loop(
                             state,
                             emitter,
                             AcpEvent::TurnComplete {
+                                origin: Default::default(),
                                 session_id: sid.0.to_string(),
                                 stop_reason: "rejected".into(),
                                 agent_type: agent_type.to_string(),
@@ -16205,16 +16532,8 @@ async fn run_conversation_loop(
                 cb_state.kimi_tool_titles.clear();
                 // A codex web search whose request never reported (canceled
                 // mid-request) must not set aside this turn's first report.
-                // `/goal` continuation turns run on the idle loop and announce
-                // no boundary (codex-acp turns `turn/started`/`turn/completed`
-                // into nothing), so there such a search holds the next report
-                // once — an under-read, where resetting on Cancel instead would
-                // admit a searched report landing after the cancel. From 2.3.0
-                // a `session_info_update` carrying `_meta.codex.threadStatus`
-                // does mark one, but `active` is re-sent mid-turn whenever its
-                // `activeFlags` change (an approval wait), so resetting on it
-                // would need the idle→active edge tracked — not worth it to
-                // save one held ring reading.
+                // Detached Codex work resets this on its own active edge in
+                // the idle loop, not on every approval-flag update.
                 cb_state.codex_context_readings.turn_started();
                 cb_state.codex_last_message_id = None;
                 cb_state.kiro_calls.clear();
@@ -16272,6 +16591,12 @@ async fn run_conversation_loop(
                             let runtime = terminal_runtime.clone();
                             let session_id = sid.clone();
                             let cwd_opt = Some(cwd);
+                            // A client prompt owns the lifecycle here. Still
+                            // remember the status, so a repeated active update
+                            // after its response cannot open a phantom turn.
+                            if let Some(status) = codex_thread_activity(&dispatch, agent_type, &sid.0) {
+                                codex_thread_active = status.is_active();
+                            }
                             // ZCode's billing reports are per busy window,
                             // unlike the standard context-occupancy
                             // usage_update channel, and this prompt's windows
@@ -16592,6 +16917,7 @@ async fn run_conversation_loop(
                                         state,
                                         emitter,
                                         AcpEvent::TurnComplete {
+                                            origin: Default::default(),
                                             session_id: sid.0.to_string(),
                                             stop_reason: reason_str.into(),
                                             agent_type: agent_type.to_string(),
@@ -16663,6 +16989,27 @@ async fn run_conversation_loop(
                                     AcpEvent::SessionFailure { record: record.clone() },
                                 )
                                 .await;
+                            }
+                            // Antigravity runs `/compact` without a word on the
+                            // update channel; only its trajectory says the turn
+                            // compacted (see `antigravity_turn_compaction`).
+                            // That card IS the turn's output, so the turn is
+                            // not "empty".
+                            if agent_type == AgentType::Antigravity
+                                && matches!(response.stop_reason, StopReason::EndTurn)
+                                && terminal_failure.is_none()
+                                && !probe.saw_agent_output
+                            {
+                                if let Some(card) = antigravity_turn_compaction(
+                                    state,
+                                    &sid.0,
+                                    turn_started_at_ms,
+                                )
+                                .await
+                                {
+                                    probe.saw_agent_output = true;
+                                    emit_with_state(state, emitter, card).await;
+                                }
                             }
                             let reason = codebuddy_stop_reason(
                                 agent_type,
@@ -16756,6 +17103,7 @@ async fn run_conversation_loop(
                                 state,
                                 emitter,
                                 AcpEvent::TurnComplete {
+                                    origin: Default::default(),
                                     session_id: sid.0.to_string(),
                                     stop_reason: reason_str.into(),
                                     agent_type: agent_type.to_string(),
@@ -17090,6 +17438,7 @@ async fn run_conversation_loop(
                                         emitter,
                                         agent_type,
                                         AcpEvent::TurnComplete {
+                                            origin: Default::default(),
                                             session_id: sid.0.to_string(),
                                             stop_reason: "cancelled".into(),
                                             agent_type: agent_type.to_string(),
@@ -17390,9 +17739,25 @@ async fn run_conversation_loop(
                     agent_type,
                     &agent_turn_session_id,
                     "cancelled",
+                    TurnCompletionOrigin::AgentInitiated,
                     &mut cb_state,
                 )
                 .await;
+                // Preserve the last thread status: a late update to the active
+                // flags must not reopen a cancelled turn.
+                let closed_codex_turn = std::mem::take(&mut codex_detached_turn);
+                if closed_codex_turn {
+                    emit_agent_initiated_turn_end(
+                        state,
+                        emitter,
+                        perms,
+                        agent_type,
+                        &agent_turn_session_id,
+                        "cancelled",
+                        TurnCompletionOrigin::AgentInitiated,
+                    )
+                    .await;
+                }
                 // Otherwise, unlike the mid-turn Cancel branch, this one does NOT
                 // emit `TurnComplete` (there is no turn), so nothing else would ever
                 // clear the on-screen permission card — before the compensating
@@ -17417,8 +17782,8 @@ async fn run_conversation_loop(
                         inj.broker.detach_parent_turn(conn_id).await;
                     }
                 }
-                if closed_agent_turn {
-                    cancel_grok_agent_turn_asks(delegation_injection, conn_id).await;
+                if closed_agent_turn || closed_codex_turn {
+                    cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
                 }
             }
             Some(ConnectionCommand::Fork { fork_point, reply }) => {
@@ -17429,9 +17794,9 @@ async fn run_conversation_loop(
                     continue;
                 }
                 // The manager's between-turns check reads `turn_in_flight`,
-                // which a turn Grok started on its own never sets. Forking now
-                // would leave that turn open on the session we are leaving.
-                if cb_state.grok_agent_turn.is_some() {
+                // which detached turns never set. Don't leave one open on the
+                // session we are forking away from.
+                if cb_state.grok_agent_turn.is_some() || codex_detached_turn {
                     let _ = reply.send(Err(AcpError::TurnInProgress));
                     continue;
                 }
@@ -17681,7 +18046,7 @@ pub(crate) fn synthesize_edit_input_from_diffs(content: &[ToolCallContent]) -> O
 /// The line placed between two hunks of the same file when their texts are
 /// combined (see [`synthesize_edit_input_from_diffs`]). It is on both sides, so
 /// the line diff treats it as context — an elision mark, not a change.
-const HUNK_SEPARATOR: &str = "⋯";
+pub(crate) const HUNK_SEPARATOR: &str = "⋯";
 
 /// What one ACP `Diff` block says, once codex's AIR `diffPatch` is accounted
 /// for.
@@ -21239,6 +21604,51 @@ async fn antigravity_turn_failure(
         actions: Vec::new(),
         resolved: false,
     })
+}
+
+/// The compaction card for an Antigravity turn that compacted the context.
+///
+/// agy 1.5.20 answers `/compact` with one `usage_update` and `end_turn` —
+/// nothing a user can see — so codeg took the turn for one that "sent only
+/// status updates" and reported it failed, though the conversation WAS
+/// summarized. The `CHECKPOINT` step the compaction stores
+/// (`parsers::antigravity::newest_round_compaction`, on disk before the
+/// response is sent) is shown as the shared compaction card, as a reopened
+/// session shows it.
+async fn antigravity_turn_compaction(
+    state: &Arc<RwLock<SessionState>>,
+    session_id: &str,
+    turn_started_at_ms: u64,
+) -> Option<AcpEvent> {
+    let dir = state.read().await.antigravity_sessions_dir.clone()?;
+    let since = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+        i64::try_from(turn_started_at_ms).ok()?,
+    )?;
+    let session = session_id.to_string();
+    let position = tokio::task::spawn_blocking(move || {
+        crate::parsers::antigravity::newest_round_compaction(&dir, &session, since)
+    })
+    .await
+    .ok()??;
+    Some(antigravity_compaction_card(session_id, position))
+}
+
+/// The compaction card [`antigravity_turn_compaction`] emits for the
+/// `CHECKPOINT` step at `position`: the bare versioned marker, since agy
+/// records no token counts on the step.
+fn antigravity_compaction_card(session_id: &str, position: usize) -> AcpEvent {
+    AcpEvent::ToolCall {
+        tool_call_id: format!("antigravity:{session_id}:{position}:compaction"),
+        title: "Context compaction".to_string(),
+        kind: "other".to_string(),
+        status: "completed".to_string(),
+        content: None,
+        raw_input: None,
+        raw_output: None,
+        locations: None,
+        meta: Some(serde_json::json!({ "contextCompaction": { "version": 1 } })),
+        images: None,
+    }
 }
 
 fn response_session_failure(
@@ -26644,6 +27054,50 @@ fn grok_workflow_state(status: &str) -> String {
     .to_string()
 }
 
+/// ACP v1 has no turn lifecycle for work Codex starts without a prompt.
+/// Use codex-acp's explicit thread status instead of guessing from chunks
+/// (which can also be replay, late frames or MCP startup output).
+enum CodexThreadActivity {
+    Active,
+    Inactive(&'static str),
+}
+
+impl CodexThreadActivity {
+    fn is_active(&self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+fn codex_thread_activity(
+    dispatch: &Dispatch,
+    agent_type: AgentType,
+    session_id: &str,
+) -> Option<CodexThreadActivity> {
+    let Dispatch::Notification(msg) = dispatch else {
+        return None;
+    };
+    if agent_type != AgentType::Codex
+        || msg.method() != "session/update"
+        || msg.params.get("sessionId")?.as_str()? != session_id
+        || msg.params.pointer("/update/sessionUpdate")?.as_str()? != "session_info_update"
+    {
+        return None;
+    }
+    match msg
+        .params
+        .pointer("/update/_meta/codex/threadStatus/type")?
+        .as_str()?
+    {
+        "active" => Some(CodexThreadActivity::Active),
+        "idle" => Some(CodexThreadActivity::Inactive("end_turn")),
+        "notLoaded" => Some(CodexThreadActivity::Inactive("cancelled")),
+        // Thread status does not carry a failure message. Do not report a
+        // successful completion; any actual error arrives on its own event.
+        "systemError" => Some(CodexThreadActivity::Inactive("unknown")),
+        _ => None,
+    }
+}
+
 /// A Grok `turn_completed` — the end of a turn as Grok itself reports it, on
 /// its private channel: `{prompt_id, stop_reason, usage?, elapsed_ms}`.
 #[derive(Debug, PartialEq, Eq)]
@@ -26815,6 +27269,7 @@ async fn close_grok_agent_turn(
     agent_type: AgentType,
     session_id: &str,
     stop_reason: &str,
+    origin: TurnCompletionOrigin,
     cb_state: &mut CodeBuddyLiveState,
 ) -> bool {
     let Some(prompt_id) = cb_state.grok_agent_turn.take() else {
@@ -26824,11 +27279,28 @@ async fn close_grok_agent_turn(
     if let Some(error) = turn_failure_error_event(stop_reason, agent_type, None) {
         emit_with_state(state, emitter, error).await;
     }
+    emit_agent_initiated_turn_end(
+        state, emitter, perms, agent_type, session_id, stop_reason, origin,
+    )
+    .await;
+    true
+}
+
+async fn emit_agent_initiated_turn_end(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    perms: &PendingPermissions,
+    agent_type: AgentType,
+    session_id: &str,
+    stop_reason: &str,
+    origin: TurnCompletionOrigin,
+) {
     drain_permissions_then_emit(
         perms,
         state,
         emitter,
         AcpEvent::TurnComplete {
+            origin,
             session_id: session_id.to_string(),
             stop_reason: stop_reason.to_string(),
             agent_type: agent_type.to_string(),
@@ -26843,16 +27315,16 @@ async fn close_grok_agent_turn(
         },
     )
     .await;
-    true
 }
 
 /// Answer, declined, a question or plan approval an agent-initiated turn is
 /// parked on, once codeg has ended that turn early (Stop, or a prompt that has
 /// to run next). Both cards close with the turn, so nothing could ever answer
-/// them, and Grok would stay blocked — holding the one-per-connection slot
+/// them, and the agent (Grok, or Codex — both queue a prompt behind their
+/// running turn) would stay blocked — holding the one-per-connection slot
 /// every later ask needs, and, when a prompt is queued behind the turn, that
 /// prompt too. The same reclaim the mid-turn Cancel does.
-async fn cancel_grok_agent_turn_asks(
+async fn cancel_agent_initiated_turn_asks(
     delegation_injection: Option<&DelegationInjection>,
     conn_id: &str,
 ) {
@@ -29659,6 +30131,7 @@ mod tests {
             &EventEmitter::Noop,
             agent_type,
             AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "s1".to_string(),
                 stop_reason: "cancelled".to_string(),
                 agent_type: agent_type.to_string(),
@@ -30169,6 +30642,7 @@ mod tests {
             });
             s.clear_context_restart_pending = true;
             s.apply_event(&AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "s1".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: AgentType::ClaudeCode.to_string(),
@@ -30484,6 +30958,7 @@ mod tests {
             BTreeSet::from(["call_9".to_string(), "call_10".to_string()])
         );
         guard.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "s1".to_string(),
             stop_reason: "end_turn".to_string(),
             agent_type: "minimax_code".to_string(),
@@ -33737,6 +34212,108 @@ mod tests {
         assert!(codeg_submit_auto_allow_option(&always_only, true).is_none());
     }
 
+    /// codeg-mcp's read-only tools are let through as `submit_result` is —
+    /// by name, allow-once, on a connection codeg gave codeg-mcp — and
+    /// nothing that writes, sends, waits or looks at the screen is.
+    #[test]
+    fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
+        let pick = |agent: AgentType, name: &str, given: bool| {
+            codeg_read_auto_allow_option(
+                &claude_mcp_permission_request(name, claude_permission_options()),
+                agent,
+                given,
+            )
+        };
+        for (agent, read) in [
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__overview"),
+            (AgentType::ClaudeCode, "codeg-mcp: board_status"),
+            (AgentType::Codex, "codeg-mcp/item_list"),
+            (AgentType::OpenCode, "codeg-mcp_item_list"),
+            (AgentType::Antigravity, "codeg-mcp_bot_list"),
+            (AgentType::Antigravity, "Run mcp_codeg-mcp_get_session_info"),
+            (AgentType::Antigravity, "mcp_codeg-mcp_overview"),
+        ] {
+            assert_eq!(pick(agent, read, true).as_deref(), Some("allow-once"), "{read}");
+            assert!(pick(agent, read, false).is_none(), "{read}: no codeg-mcp given, not ours");
+        }
+        for (agent, other) in [
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__bot_message"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__dispatch"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__item_update"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__pr_status"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__dispatch_wait"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__get_delegation_status"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__delegate_to_agent"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__check_user_feedback"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__browser_snapshot"),
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__computer_screenshot"),
+            (AgentType::ClaudeCode, "mcp__other-server__overview"),
+            (AgentType::ClaudeCode, "Bash"),
+            // One underscore only from the host that joins names so: from
+            // any other it is as much a server `mcp` or `codeg-mcp_…`'s.
+            (AgentType::ClaudeCode, "mcp_codeg-mcp_overview"),
+            (AgentType::ClaudeCode, "codeg-mcp_overview"),
+            (AgentType::OpenCode, "mcp_codeg-mcp_overview"),
+            (AgentType::OpenCode, "Run codeg-mcp_overview"),
+            // …and only the hyphenated server, and the whole tool.
+            (AgentType::Antigravity, "codeg_mcp_overview"),
+            (AgentType::Antigravity, "mcp_codeg_mcp_overview"),
+            (AgentType::Antigravity, "Run mcp_codeg-mcp_overview_twice"),
+            (AgentType::Antigravity, "Run mcp_codeg-mcp_bot_message"),
+            (AgentType::Antigravity, "mcp_other-codeg-mcp_overview"),
+            // codeg-mcp is `codeg_mcp` only as Codex spells it.
+            (AgentType::ClaudeCode, "codeg_mcp: project_list"),
+            (AgentType::ClaudeCode, "mcp__codeg_mcp__overview"),
+        ] {
+            assert!(pick(agent, other, true).is_none(), "{other} keeps its card");
+        }
+        assert_eq!(
+            pick(AgentType::Codex, "mcp__codeg_mcp__overview", true).as_deref(),
+            Some("allow-once")
+        );
+        // The call it gates decides. Claude: its MCP stamp (its AIR request
+        // names no kind, and a call recreated by a late update after a stop
+        // is on record as `other` with no stamp), or a non-AIR request's own
+        // `other`. Any other agent: on record as `other`.
+        use crate::acp::session_state::ToolKind as Recorded;
+        let claude = AgentType::ClaudeCode;
+        assert!(gates_an_mcp_call(claude, None, Some(&(Recorded::Other, true))));
+        assert!(gates_an_mcp_call(claude, Some(&ToolKind::Other), None));
+        assert!(!gates_an_mcp_call(claude, None, Some(&(Recorded::Other, false))));
+        assert!(!gates_an_mcp_call(claude, None, Some(&(Recorded::Execute, false))));
+        assert!(!gates_an_mcp_call(claude, None, None), "not on record: the card");
+        for agent in [AgentType::Antigravity, AgentType::OpenCode] {
+            assert!(gates_an_mcp_call(agent, None, Some(&(Recorded::Other, false))));
+            for recorded in [Recorded::Execute, Recorded::Read, Recorded::Edit, Recorded::Search, Recorded::Fetch] {
+                assert!(!gates_an_mcp_call(agent, None, Some(&(recorded.clone(), false))), "{recorded:?}");
+            }
+            assert!(!gates_an_mcp_call(agent, Some(&ToolKind::Other), None), "not on record: the card");
+        }
+        // A shell command or a file whose title reads like one of them.
+        for kind in [ToolKind::Execute, ToolKind::Read, ToolKind::Edit] {
+            let mut req =
+                claude_mcp_permission_request("codeg-mcp/overview", claude_permission_options());
+            req.tool_call.fields.kind = Some(kind);
+            assert!(codeg_read_auto_allow_option(&req, AgentType::ClaudeCode, true).is_none());
+            assert!(codeg_ask_auto_allow_option(&{
+                let mut ask = req.clone();
+                ask.tool_call.fields.title = Some("codeg-mcp/ask_user_question".into());
+                ask
+            })
+            .is_none());
+        }
+        // Every name is one codeg-mcp serves: a misspelt one would never match.
+        let schema = crate::acp::delegation::companion::TOOL_SCHEMA_JSON;
+        let served: Vec<String> = serde_json::from_str::<Vec<serde_json::Value>>(schema)
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        for tool in CODEG_READ_ONLY_TOOLS {
+            assert!(served.iter().any(|s| s == tool), "{tool} is not a codeg-mcp tool");
+        }
+    }
+
     #[test]
     fn codex_retry_indicator_extracts_message_and_object_http_status() {
         // codex-acp #289: object-variant `codexErrorInfo` carries an inner
@@ -33985,6 +34562,39 @@ mod tests {
         assert!(!claude_refused_to_start(&held_0_99_1));
     }
 
+    /// Qoder 1.1.104 adds the session's credit tally to a rejected prompt's
+    /// `data._meta.quota`; the text the user reads leaves `_meta` out and keeps
+    /// any other `data`.
+    #[test]
+    fn agent_error_text_leaves_out_the_protocol_meta() {
+        let error = |body: serde_json::Value| -> agent_client_protocol::Error {
+            serde_json::from_value(body).expect("an ACP error body")
+        };
+        let quota = serde_json::json!({
+            "quota": { "total_credits": 1.5, "credits_by_model": { "auto": 1.5 } }
+        });
+        let rate_limited = error(serde_json::json!({
+            "code": 429,
+            "message": "Rate limit exceeded. Try again later.",
+            "data": { "_meta": quota }
+        }));
+        assert_eq!(
+            agent_error_text(&rate_limited),
+            "Rate limit exceeded. Try again later."
+        );
+        let internal = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "boom", "_meta": quota }
+        }));
+        let without = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "boom" }
+        }));
+        assert_eq!(agent_error_text(&internal), without.to_string());
+    }
+
     /// The reason is the machine-readable twin of the CLI's sentence, so the
     /// text the user reads stops at the sentence. Any other `data` stays.
     #[test]
@@ -34021,6 +34631,101 @@ mod tests {
             let e = error(body);
             assert_eq!(agent_error_text(&e), e.to_string());
         }
+    }
+
+    /// claude-agent-acp 0.114.0 (#1719) refuses a start whose settings file
+    /// Claude Code skipped. The body is the one measured on `session/load` (and,
+    /// identically, `session/resume`) with a cut-off `~/.claude/settings.json`.
+    #[test]
+    fn a_skipped_claude_settings_file_ends_the_open_with_the_cli_sentence() {
+        let error = |body: serde_json::Value| -> agent_client_protocol::Error {
+            serde_json::from_value(body).expect("an ACP error body")
+        };
+        let message = "Internal error: Claude Code skipped the invalid settings file \
+            /Users/me/.claude/settings.json (Invalid or malformed JSON), so its permission \
+            rules, sandbox settings and hooks would not apply. Fix the file and start the \
+            session again.";
+        let skipped = error(serde_json::json!({
+            "code": -32603,
+            "message": message,
+            "data": { "settingsErrors": [{
+                "file": "/Users/me/.claude/settings.json",
+                "path": "",
+                "message": "Invalid or malformed JSON"
+            }] }
+        }));
+        assert_eq!(classify_session_load_error(&skipped), None);
+        assert!(claude_refused_to_start(&skipped));
+        assert_eq!(agent_error_text(&skipped), message);
+
+        // An empty list, a list beside other data, and a list that is no list
+        // are not this refusal, and keep their data in the text.
+        for body in [
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal error: refused",
+                "data": { "settingsErrors": [] }
+            }),
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal error: refused",
+                "data": { "settingsErrors": "x" }
+            }),
+        ] {
+            let e = error(body);
+            assert!(!claude_refused_to_start(&e));
+            assert_eq!(agent_error_text(&e), e.to_string());
+        }
+        let beside = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error: refused",
+            "data": { "settingsErrors": [{"file": "/x", "path": "", "message": "m"}], "extra": 1 }
+        }));
+        assert!(claude_refused_to_start(&beside));
+        assert_eq!(agent_error_text(&beside), beside.to_string());
+    }
+
+    /// claude-agent-acp 0.114.0 (#1741) refuses a start on a
+    /// `CLAUDE_CODE_EXECUTABLE` CLI that cannot read settings over stdin. The
+    /// body is the adapter's, as its own test records it with Claude Code
+    /// 2.1.323. Its `details` carry a session-gone marker, which must not make
+    /// it the Reload banner.
+    #[test]
+    fn an_outdated_claude_executable_ends_the_open_with_the_advice() {
+        let error = |details: &str| -> agent_client_protocol::Error {
+            serde_json::from_value(serde_json::json!({
+                "code": -32603,
+                "message": "Internal error: The Claude Code that CLAUDE_CODE_EXECUTABLE names \
+                    (/opt/claude) is too old: it cannot take a session's MCP servers and \
+                    settings over stdin. Update it to 2.1.328 or newer, or unset \
+                    CLAUDE_CODE_EXECUTABLE to use the Claude Code that comes with the adapter.",
+                "data": { "details": details }
+            }))
+            .expect("an ACP error body")
+        };
+        let settings = error(
+            "Claude Code process exited with code 1. stderr: error: unknown option \
+             '--initialize-fields=settings'",
+        );
+        assert_eq!(
+            classify_session_load_error(&settings),
+            Some("session_unavailable")
+        );
+        assert!(claude_refused_to_start(&settings));
+        let mcp = error(
+            "This Claude Code (version 2.1.323) is too old to read MCP servers over stdin, \
+             which is how this SDK sends them by default, so the session was ended and no \
+             further prompt was sent.",
+        );
+        assert!(claude_refused_to_start(&mcp));
+        // The CLI's raw exit without the adapter's sentence stays a dead session.
+        let raw: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "Claude Code process exited with code 1." }
+        }))
+        .expect("an ACP error body");
+        assert!(!claude_refused_to_start(&raw));
     }
 
     /// The same lock as above, as each codex-acp version reports it. Both bodies
@@ -34420,7 +35125,28 @@ mod tests {
             .iter()
             .any(|(k, v)| k == "CURSOR_API_BASE_URL" && v.is_empty()));
 
-        // Custom mode and legacy/no-mode rows are left untouched.
+        // The key cursor-agent reads ahead of `CURSOR_API_KEY` is cleared in
+        // both modes, unless the agent's own env sets it.
+        let custom: BTreeMap<String, String> =
+            [("CURSOR_AUTH_MODE".to_string(), "custom".to_string())].into();
+        for rt in [&sub, &custom] {
+            let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
+            apply_cursor_env_policy(&mut env, rt);
+            assert!(env
+                .iter()
+                .any(|(k, v)| k == "GROK_BUILD_API_KEY" && v.is_empty()));
+            let mut own = vec![("GROK_BUILD_API_KEY".to_string(), "gk".to_string())];
+            apply_cursor_env_policy(&mut own, rt);
+            let grok_keys: Vec<&str> = own
+                .iter()
+                .filter(|(k, _)| k == "GROK_BUILD_API_KEY")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(grok_keys, vec!["gk"]);
+        }
+
+        // Custom mode keeps its credentials; legacy/no-mode rows are left
+        // untouched.
         for mode in [Some("custom"), None] {
             let rt: BTreeMap<String, String> = mode
                 .map(|m| [("CURSOR_AUTH_MODE".to_string(), m.to_string())].into())
@@ -34430,6 +35156,9 @@ mod tests {
             assert!(!env.iter().any(|(k, _)| k == "CURSOR_API_KEY"));
             assert!(!env.iter().any(|(k, _)| k == "CURSOR_API_BASE_URL"));
         }
+        let mut legacy = vec![("PATH".to_string(), "/usr/bin".to_string())];
+        apply_cursor_env_policy(&mut legacy, &BTreeMap::new());
+        assert!(!legacy.iter().any(|(k, _)| k == "GROK_BUILD_API_KEY"));
     }
 
     #[test]
@@ -43025,6 +43754,79 @@ mod tests {
     /// harness's clock lines. Live they get what a reload gives them: the
     /// bare name, the Agent card (input in its keys, the child named once the
     /// launch is on disk), the child's calls nested in it, clean output.
+    /// agy 1.5.20 runs `/compact` with one `usage_update` and `end_turn`; the
+    /// trajectory's `CHECKPOINT` step is what turns that from an "only status
+    /// updates" failure into the compaction card (issue #1382).
+    #[tokio::test]
+    async fn an_antigravity_compact_turn_is_a_compaction_card_not_an_empty_turn() {
+        const SESSION: &str = "7f1c2a10-6a9e-4c1b-9d55-0b9e3f4d2c11";
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-agy".to_string(),
+            AgentType::Antigravity,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        state.write().await.antigravity_sessions_dir = Some(dir.path().to_path_buf());
+        let started_at_ms = 1_700_000_000_000;
+        // Nothing on disk yet: no card.
+        assert!(antigravity_turn_compaction(&state, SESSION, started_at_ms)
+            .await
+            .is_none());
+
+        crate::parsers::antigravity::write_test_compaction_round(
+            dir.path(),
+            SESSION,
+            1_700_000_000,
+        );
+        let card = antigravity_turn_compaction(&state, SESSION, started_at_ms)
+            .await
+            .expect("the turn compacted");
+        match &card {
+            AcpEvent::ToolCall {
+                tool_call_id,
+                status,
+                meta,
+                ..
+            } => {
+                assert_eq!(tool_call_id, &format!("antigravity:{SESSION}:1:compaction"));
+                assert_eq!(status, "completed");
+                assert_eq!(
+                    meta.as_ref().map(|m| &m["contextCompaction"]),
+                    Some(&serde_json::json!({ "version": 1 }))
+                );
+            }
+            other => panic!("expected a compaction card, got {other:?}"),
+        }
+        // A turn that began after that round is not the one that compacted.
+        assert!(
+            antigravity_turn_compaction(&state, SESSION, started_at_ms + 1_000)
+                .await
+                .is_none()
+        );
+
+        // The turn the card stands for reads as a clean `end_turn`; the same
+        // turn without it was the reported "only status updates" failure.
+        let mut probe = TurnOutputProbe::new(0);
+        probe.note_update(
+            AgentType::Antigravity,
+            &serde_json::from_value::<SessionUpdate>(serde_json::json!({
+                "sessionUpdate": "usage_update", "used": 11030, "size": 1048576
+            }))
+            .unwrap(),
+        );
+        let stderr = StderrTail::new();
+        let (reason, report) = finish_turn_reason(&probe, "end_turn", &stderr);
+        assert_eq!(reason, "empty");
+        assert_eq!(report.map(|r| r.cause), Some(EmptyTurnCause::MetadataOnly));
+        probe.saw_agent_output = true;
+        assert_eq!(
+            finish_turn_reason(&probe, "end_turn", &stderr).0,
+            "end_turn"
+        );
+    }
+
     #[tokio::test]
     async fn antigravity_native_tools_render_as_their_history_twins() {
         const SESSION: &str = "2ba66639-f43d-4b2e-9729-1c0510243c6d";
@@ -51095,6 +51897,10 @@ mod tests {
 
     impl GrokLoop {
         async fn start(script: GrokScript) -> Self {
+            Self::start_for(script, AgentType::Grok).await
+        }
+
+        async fn start_for(script: GrokScript, agent_type: AgentType) -> Self {
             use agent_client_protocol::schema::v1::{
                 ForkSessionRequest, ForkSessionResponse, PromptResponse,
             };
@@ -51189,7 +51995,7 @@ mod tests {
 
             let state = Arc::new(RwLock::new(SessionState::new(
                 "conn-grok".to_string(),
-                AgentType::Grok,
+                agent_type,
                 None,
                 "win".to_string(),
                 None,
@@ -51236,7 +52042,7 @@ mod tests {
                             "conn-grok",
                             &EventEmitter::Noop,
                             &loop_state,
-                            AgentType::Grok,
+                            agent_type,
                             &perms,
                             &mut cmd_rx,
                             Arc::new(TerminalRuntime::with_base_env(BTreeMap::new())),
@@ -51370,6 +52176,237 @@ mod tests {
             })
             .map(|(i, _)| i)
             .collect()
+    }
+
+    fn codex_status(status: &str, flags: &[&str]) -> GrokFrame {
+        grok_frame(
+            "session/update",
+            serde_json::json!({
+                "sessionUpdate": "session_info_update",
+                "_meta": {"codex": {"threadStatus": {"type": status, "activeFlags": flags}}},
+            }),
+            serde_json::json!({}),
+        )
+    }
+
+    #[tokio::test]
+    async fn codex_thread_activity_streams_detached_work_without_reopening_the_prompt() {
+        let mut codex = GrokLoop::start_for(
+            GrokScript {
+                in_turn: vec![
+                    codex_status("active", &[]),
+                    grok_chunk("agent_message_chunk", "Goal set.", None),
+                ],
+                prompt_id: "p1",
+                after_response: vec![
+                    // The old prompt's active flags and idle can arrive after
+                    // its response. Neither opens nor completes a second turn.
+                    codex_status("active", &["waitingOnApproval"]),
+                    codex_status("idle", &[]),
+                    grok_barrier(),
+                ],
+                later: vec![
+                    codex_status("active", &[]),
+                    grok_chunk("agent_message_chunk", "Still ", None),
+                    codex_status("active", &["waitingOnApproval"]),
+                    grok_chunk("agent_message_chunk", "working.", None),
+                    codex_status("idle", &[]),
+                    codex_status("idle", &[]),
+                    grok_barrier(),
+                ],
+                on_cancel: Vec::new(),
+                on_fork: Vec::new(),
+                hold_response: true,
+                forks: false,
+            },
+            AgentType::Codex,
+        )
+        .await;
+
+        codex.prompt("/goal finish the report").await;
+        codex
+            .until(
+                "the prompt reply",
+                |e| matches!(e, AcpEvent::ContentDelta { text, .. } if text == "Goal set."),
+            )
+            .await;
+        codex.release_response();
+        let parent_end = codex.after_turn_end().await;
+        codex.until_barrier().await;
+        assert_eq!(prompting_edges(&codex.seen).len(), 1);
+        assert_eq!(turn_completes(&codex.seen).len(), 1);
+
+        codex.release_later();
+        codex.until_barrier().await;
+        let starts = prompting_edges(&codex.seen);
+        let ends = turn_completes(&codex.seen);
+        assert_eq!(starts.len(), 2);
+        assert_eq!(ends.len(), 2);
+        let first_chunk = codex
+            .seen
+            .iter()
+            .position(|e| matches!(e, AcpEvent::ContentDelta { text, .. } if text == "Still "))
+            .expect("the first detached delta arrived");
+        assert!(parent_end < starts[1] && starts[1] < first_chunk && first_chunk < ends[1].0);
+        assert_eq!(ends[1].1, "end_turn");
+
+        let state = codex.state.read().await;
+        assert_eq!(state.status, ConnectionStatus::Connected);
+        assert_eq!(state.last_assistant_text.as_deref(), Some("Still working."));
+        assert!(!state.turn_in_flight);
+        assert!(!state.agent_initiated_turn);
+        drop(state);
+        codex.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn codex_thread_activity_stop_settles_once_even_if_active_flags_arrive_late() {
+        let mut codex = GrokLoop::start_for(
+            GrokScript {
+                in_turn: Vec::new(),
+                prompt_id: "p1",
+                after_response: Vec::new(),
+                later: vec![
+                    codex_status("active", &[]),
+                    grok_chunk("agent_message_chunk", "Working.", None),
+                    grok_barrier(),
+                ],
+                on_cancel: vec![
+                    codex_status("active", &["waitingOnApproval"]),
+                    codex_status("idle", &[]),
+                    grok_barrier(),
+                ],
+                on_fork: Vec::new(),
+                hold_response: false,
+                forks: false,
+            },
+            AgentType::Codex,
+        )
+        .await;
+
+        codex.release_later();
+        codex.until_barrier().await;
+        assert_eq!(codex.state.read().await.status, ConnectionStatus::Prompting);
+        assert!(codex.state.read().await.live_message.is_some());
+        codex.send(ConnectionCommand::Cancel).await;
+        codex.until_barrier().await;
+        assert_eq!(prompting_edges(&codex.seen).len(), 1);
+        let ends = turn_completes(&codex.seen);
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].1, "cancelled");
+        assert_eq!(
+            codex.reclaimed_asks(),
+            (1, 1),
+            "a question or plan approval the stopped turn was parked on is answered"
+        );
+        assert_eq!(codex.state.read().await.status, ConnectionStatus::Connected);
+        codex.shutdown().await;
+    }
+
+    /// A prompt the gate admits while Codex runs a turn of its own (a chat
+    /// channel or an automation does not queue behind it) first ends that turn
+    /// and answers what it asked — Codex queues the prompt behind it — and
+    /// keeps the gate it was admitted with.
+    #[tokio::test]
+    async fn a_prompt_admitted_during_a_codex_detached_turn_ends_it_first() {
+        let mut codex = GrokLoop::start_for(
+            GrokScript {
+                in_turn: vec![grok_chunk("agent_message_chunk", "Hi.", None)],
+                hold_response: true,
+                prompt_id: "p1",
+                after_response: vec![codex_status("idle", &[]), grok_barrier()],
+                later: vec![
+                    codex_status("active", &[]),
+                    grok_chunk("agent_message_chunk", "Working.", None),
+                    grok_barrier(),
+                ],
+                ..GrokScript::default()
+            },
+            AgentType::Codex,
+        )
+        .await;
+        codex.release_later();
+        codex.until_barrier().await;
+        assert_eq!(prompting_edges(&codex.seen).len(), 1, "the detached turn opened");
+
+        codex.prompt("hello").await;
+        let detached_end = codex
+            .until("the detached turn's end", |e| {
+                matches!(e, AcpEvent::TurnComplete { .. })
+            })
+            .await;
+        codex
+            .until("the prompt's reply", |e| {
+                matches!(e, AcpEvent::ContentDelta { text, .. } if text == "Hi.")
+            })
+            .await;
+        assert!(
+            codex.state.read().await.turn_in_flight,
+            "the admitted prompt still owns the gate"
+        );
+        assert_eq!(
+            codex.reclaimed_asks(),
+            (1, 1),
+            "nothing the closed turn asked can keep Codex, and so this prompt, waiting"
+        );
+        codex.release_response();
+        codex.after_turn_end().await;
+        codex.until_barrier().await;
+
+        let completes = turn_completes(&codex.seen);
+        assert!(matches!(
+            codex.seen[detached_end],
+            AcpEvent::TurnComplete { origin: TurnCompletionOrigin::AgentInitiatedSuperseded, .. }
+        ));
+        assert!(matches!(
+            codex.seen[completes[1].0],
+            AcpEvent::TurnComplete { origin: TurnCompletionOrigin::Prompt, .. }
+        ));
+        assert_eq!(
+            completes,
+            vec![
+                (detached_end, "cancelled".to_string()),
+                (completes[1].0, "end_turn".to_string())
+            ]
+        );
+        assert_eq!(prompting_edges(&codex.seen).len(), 2, "no phantom turn: {:#?}", codex.seen);
+        let s = codex.state.read().await;
+        assert_eq!(s.status, ConnectionStatus::Connected);
+        assert!(!s.turn_in_flight);
+        assert!(!s.agent_initiated_turn);
+        drop(s);
+        codex.shutdown().await;
+    }
+
+    /// A fork is refused while Codex runs a turn of its own, as for Grok: the
+    /// manager's between-turns check cannot see it.
+    #[tokio::test]
+    async fn a_fork_is_refused_while_a_codex_detached_turn_runs() {
+        let mut codex = GrokLoop::start_for(
+            GrokScript {
+                later: vec![codex_status("active", &[]), grok_barrier()],
+                forks: true,
+                ..GrokScript::default()
+            },
+            AgentType::Codex,
+        )
+        .await;
+        codex.release_later();
+        codex.until_barrier().await;
+
+        let (reply, answer) = oneshot::channel();
+        codex
+            .send(ConnectionCommand::Fork {
+                fork_point: None,
+                reply,
+            })
+            .await;
+        let refused = answer.await.expect("the loop answers");
+        assert!(
+            matches!(refused, Err(AcpError::TurnInProgress)),
+            "refused as busy, not attempted"
+        );
+        codex.shutdown().await;
     }
 
     /// The captured `/workflow codeg-probe` run: the launch turn, the run

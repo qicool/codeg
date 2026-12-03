@@ -10918,7 +10918,7 @@
         },
         "rule_repeat": {
           "title": "Eine wiederkehrende Bitte",
-          "hint": "Bei so vielen ähnlichen Bitten in 30 Tagen wird eine Routine vorgeschlagen.",
+          "hint": "Kommt eine ähnliche Bitte an so vielen verschiedenen Tagen in 30 Tagen, wird eine Routine vorgeschlagen.",
           "on": "An",
           "off": "Aus"
         },
@@ -10965,8 +10965,8 @@
           "hint": "Tage bis zur Karte für ruhende Vorgänge"
         },
         "rule_repeat_count": {
-          "title": "Bitten bis zum Routine-Vorschlag",
-          "hint": "Bitten bis zum Routine-Vorschlag"
+          "title": "Tage mit der Bitte bis zum Routine-Vorschlag",
+          "hint": "Tage mit der Bitte bis zum Routine-Vorschlag"
         },
         "brief": {
           "title": "Morgen-Briefing",
@@ -11408,7 +11408,11 @@
       "more": "{count} weitere",
       "doneWhen": "Fertig, wenn",
       "check": "Abnahmeprüfung",
-      "checkRound": "Abnahmeprüfung · Runde {round}"
+      "checkRound": "Abnahmeprüfung · Runde {round}",
+      "ownerWords": "Worte des Besitzers",
+      "notes": "Notizen",
+      "handoffPending": "Anforderung aktualisiert · unterwegs",
+      "staleResult": "Mit einer früheren Version der Anforderung abgeschlossen"
     },
     "event": {
       "acceptanceEvidence": "Belege der Abnahme",
@@ -11417,8 +11421,9 @@
       "more": "Alles anzeigen",
       "less": "Weniger anzeigen",
       "source": "Quelle",
-      "showText": "Original anzeigen",
-      "hideText": "Original ausblenden",
+      "report": "Arbeitsbericht",
+      "ignored": "Ignoriert",
+      "showActions": "Aktionen anzeigen",
       "fold": "Einklappen",
       "makeRoutine": "Als Routine einrichten…",
       "note": {
@@ -11746,7 +11751,7 @@
         "suggested": "Vorschlag: einen neuen Assistenten anlegen",
         "dismissed": "Nicht erstellt",
         "undone": "Rückgängig gemacht",
-        "open": "Öffnen",
+        "open": "Chat öffnen",
         "undoOne": "Rückgängig",
         "undoneOne": "Rückgängig gemacht",
         "quote": "Du hast gesagt: „{quote}“",
@@ -11824,16 +11829,16 @@
       "compact": "Räumt seinen Kontext auf",
       "dispatch": "Vergibt es an {target}",
       "dispatchSome": "Vergibt Arbeit",
-      "followup": "Hakt bei #{id} nach",
+      "followup": "Hakt bei {work} nach",
       "followupSome": "Hakt nach",
-      "stop": "Hält #{id} an",
+      "stop": "Hält {work} an",
       "stopSome": "Hält eine Arbeit an",
       "message": "Fragt {target}",
       "messageSome": "Fragt einen anderen Assistenten",
       "awaitingReply": "Wartet auf die Antwort von {name}",
       "needsAnswer": "Braucht deine Antwort",
       "needsApproval": "Braucht deine Freigabe",
-      "workPrefix": "#{id} {title}: {activity}",
+      "workPrefix": "{work}: {activity}",
       "notes": "Notiert vor dem Aufräumen die Punkte des Tages"
     },
     "did": {
@@ -11857,12 +11862,12 @@
       "searchSome": "Gesucht",
       "commit": "Commit erstellt: {target}",
       "commitPlain": "Commit erstellt",
-      "dispatch": "An {target} vergeben: #{id}",
-      "dispatchPlain": "#{id} vergeben",
+      "dispatch": "An {target} vergeben: {work}",
+      "dispatchPlain": "{work} vergeben",
       "dispatchSome": "Arbeit vergeben",
-      "followup": "Bei #{id} nachgehakt",
+      "followup": "Bei {work} nachgehakt",
       "followupSome": "Nachgehakt",
-      "stop": "Hat #{id} angehalten",
+      "stop": "Hat {work} angehalten",
       "stopSome": "Hat eine Arbeit angehalten",
       "message": "Nachricht an {target} gesendet",
       "messageSome": "Eine Nachricht gesendet",
@@ -11977,7 +11982,7 @@
       "diff": "<add>+{added}</add> <del>−{removed}</del>, {files, plural, one {# Datei} other {# Dateien}}",
       "diffOnly": "<add>+{added}</add> <del>−{removed}</del>",
       "viewPr": "PR anzeigen",
-      "openSession": "Konversation öffnen",
+      "openSession": "Arbeitssitzung ansehen",
       "stop": "Stoppen",
       "prOpened": "PR erstellt",
       "prNotTracked": "codeg beobachtet ihn nicht",
@@ -12021,7 +12026,7 @@
       },
       "suggestion": "{name} tendiert zu: {suggestion}",
       "reason": "Begründung: {reason}",
-      "openSession": "Sitzung öffnen",
+      "openSession": "Arbeitssitzung ansehen",
       "answer": {
         "skipped": "übersprungen",
         "empty": "keine Antwort",
@@ -12462,7 +12467,7 @@
       "revise": "So zurückschicken",
       "accept": "Abnehmen",
       "recheck": "Erneut prüfen",
-      "openTask": "Aufgabe öffnen",
+      "openTask": "Arbeitssitzung ansehen",
       "accepted": "Abgenommen",
       "revised": "Zur Überarbeitung zurückgeschickt",
       "void": "Der Arbeitsbaum hat sich während der Prüfung geändert – diese Runde ist ungültig",
@@ -12477,7 +12482,10 @@
       "historyAccepted": "Runde {round}: abgenommen",
       "historyAsked": "Runde {round}: dir vorgelegt",
       "historyChanged": "Runde {round}: abgenommen, dann änderte sich der Arbeitsbaum",
-      "historyOpen": "Runde {round}: offen"
+      "historyOpen": "Runde {round}: offen",
+      "acceptedUnverified": "Ungeprüft angenommen",
+      "staleHandoff": "Nicht mehr gültig – die Anforderung wurde aktualisiert",
+      "recheckPending": "Die Aktualisierung des Besitzers ist auf dem Weg zur Arbeit; sie wird danach automatisch erneut geprüft."
     },
     "forge": {
       "heading": {
@@ -12523,6 +12531,7 @@
         "draft": "Ist ein Entwurf",
         "after_acceptance": "Der PR hat Commits nach seiner Abnahme",
         "not_accepted": "Die Abnahme ist nicht bestanden",
+        "requirement_updated": "Die Anforderung wurde nach der Abnahme aktualisiert",
         "not_delivered": "Die abgenommene Version hat codeg nicht in diesen PR geliefert",
         "checks_unreadable": "codeg kann die Checks nicht lesen",
         "checks_partial": "Einige Checks waren nicht lesbar",
@@ -12538,7 +12547,10 @@
       "look": "Ansehen",
       "again": "Nochmal ausführen",
       "letBe": "So lassen",
-      "open": "Öffnen"
+      "open": "Auf {site} ansehen",
+      "ignored": "Ignoriert",
+      "showActions": "Schaltflächen einblenden",
+      "hideActions": "Schaltflächen ausblenden"
     },
     "pr": {
       "event": {
@@ -12763,7 +12775,7 @@
           "run_now": "jetzt ausführen",
           "edit": "ändern"
         },
-        "repeatBody": "Du hast in 30 Tagen {count}-mal so etwas gebeten.",
+        "repeatBody": "Du hast in 30 Tagen an {count} verschiedenen Tagen so etwas gebeten.",
         "pausedWorkAgent": "Der Agent seiner Arbeit ist nicht nutzbar: nicht installiert oder ausgeschaltet.",
         "pausedFailures": "Sie ist dreimal hintereinander fehlgeschlagen.",
         "trial": "Der Probelauf hat begonnen.",
@@ -12778,7 +12790,8 @@
         "open": "Routinen öffnen",
         "confirm": "Zu bestätigende Routine",
         "confirmChange": "Zu bestätigende Routinenänderung",
-        "setWorkAgent": "Agent für seine Arbeit wählen"
+        "setWorkAgent": "Agent für seine Arbeit wählen",
+        "pausedUpgrade": "Beim Upgrade pausiert: Die Daten des Assistenten wurden gelöscht. Fortsetzen, falls noch benötigt."
       },
       "more": "Weitere Aktionen"
     },
@@ -12878,7 +12891,7 @@
           "hours": "Std.",
           "minutes": "Min.",
           "days": "Tage",
-          "times": "Anfragen"
+          "requestDays": "Tage"
         },
         "failed": {
           "title": "Fehlgeschlagen, niemand kümmert sich",
@@ -12910,7 +12923,7 @@
         },
         "repeat": {
           "title": "Eine wiederkehrende Bitte",
-          "hint": "Bei so vielen ähnlichen Bitten in 30 Tagen wird eine Routine vorgeschlagen."
+          "hint": "Kommt eine ähnliche Bitte an so vielen verschiedenen Tagen in 30 Tagen, wird eine Routine vorgeschlagen."
         },
         "suggest": {
           "title": "Vorschläge der Assistenten",
