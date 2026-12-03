@@ -7771,6 +7771,7 @@ mod tests {
         assert_eq!(child.read().await.conversation_id, Some(row.id));
         assert!(matches!(commands.try_recv(), Ok(ConnectionCommand::Prompt { .. })));
         let done = AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "child-session".into(),
             stop_reason: "end_turn".into(),
             agent_type: AgentType::ClaudeCode.to_string(),
