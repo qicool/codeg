@@ -222,7 +222,7 @@ jobs:
         run: |
           $bundle = 'dist/codeg-server-windows-x64'
           New-Item -ItemType Directory -Force -Path $bundle | Out-Null
-          foreach ($bin in @('codeg-server', 'codeg-mcp', 'codeg-computer-helper', 'codeg-cli')) {
+          foreach ($bin in @('codeg-server', 'codeg-mcp', 'codeg-computer-helper')) {
             Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/$bin.exe" "$bundle/"
           }
           Copy-Item -Recurse out "$bundle/web"
@@ -231,9 +231,11 @@ jobs:
           $mcpHelp = (& "$bundle/codeg-mcp.exe" --help) -join "`n"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($mcpHelp -notlike '*codeg-mcp --parent-connection-id*') { throw 'Unexpected MCP help' }
-          $cliHelp = (& "$bundle/codeg-cli.exe" --help) -join "`n"
+          # Check the compiled CLI without shipping it in the Windows server bundle.
+          $cliHelp = (& 'src-tauri/target/x86_64-pc-windows-msvc/release/codeg-cli.exe' --help) -join "`n"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($cliHelp -notlike '*Usage: codeg-cli*') { throw 'Unexpected CLI help' }
+          if (Test-Path "$bundle/codeg-cli.exe") { throw 'CLI must not be included in the Windows server bundle' }
           if (-not (Test-Path "$bundle/web/index.html")) { throw 'Web frontend missing' }
           Compress-Archive -Path $bundle -DestinationPath "$bundle.zip"
           $hash = (Get-FileHash -Algorithm SHA256 "$bundle.zip").Hash.ToLower()
