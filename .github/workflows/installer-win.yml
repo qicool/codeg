@@ -15,15 +15,16 @@ on:
         type: boolean
         default: false
       server_only:
-        description: Build only the selected server bundle
+        description: Build server bundles without the desktop installer
         type: boolean
         default: false
       server_platform:
-        description: Server bundle platform (used with server_only)
+        description: Server platform; both runs regression tests before both builds
         type: choice
         options:
           - windows-x64
           - linux-x64
+          - both
         default: windows-x64
 
 env:
@@ -37,7 +38,7 @@ concurrency:
 jobs:
   test-delegation:
     name: Delegation regression tests
-    if: github.event_name != 'workflow_dispatch' || !inputs.server_only
+    if: github.event_name != 'workflow_dispatch' || !inputs.server_only || inputs.server_platform == 'both'
     runs-on: ubuntu-22.04
     env:
       CARGO_BUILD_JOBS: "1"
@@ -162,7 +163,13 @@ jobs:
 
   build-server:
     name: Windows x64 server bundle
-    if: github.event_name == 'workflow_dispatch' && inputs.server_only && inputs.server_platform != 'linux-x64'
+    needs: test-delegation
+    if: >-
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' && inputs.server_only &&
+      (inputs.server_platform == 'windows-x64' || inputs.server_platform == 'both') &&
+      (needs.test-delegation.result == 'success' ||
+        (needs.test-delegation.result == 'skipped' && inputs.server_platform != 'both'))
     runs-on: windows-2022
     permissions:
       contents: read
@@ -244,7 +251,13 @@ jobs:
 
   build-server-linux:
     name: Linux x64 server bundle
-    if: github.event_name == 'workflow_dispatch' && inputs.server_only && inputs.server_platform == 'linux-x64'
+    needs: test-delegation
+    if: >-
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' && inputs.server_only &&
+      (inputs.server_platform == 'linux-x64' || inputs.server_platform == 'both') &&
+      (needs.test-delegation.result == 'success' ||
+        (needs.test-delegation.result == 'skipped' && inputs.server_platform != 'both'))
     runs-on: ubuntu-22.04
     permissions:
       contents: read
