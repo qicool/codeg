@@ -88,7 +88,7 @@
   },
   {
     "name": "resume_delegation",
-    "description": "Resume an interrupted delegated task — canceled, or cut off by a crash or app restart — in its original session with prior context, under the same task_id. Collect with get_delegation_status. Takes no new instructions; use continue_with_session for follow-up on completed or failed work.",
+    "description": "Resume canceled or crash-interrupted work with its context and task_id. Collect with get_delegation_status. No new instructions; use continue_with_session for follow-ups.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -108,7 +108,7 @@
   },
   {
     "name": "continue_with_session",
-    "description": "Send new instructions to an existing delegated child with its prior context and the same task_id, including after close_session. Use for follow-up on completed, failed or canceled work instead of re-delegating. Async: returns running; collect with get_delegation_status. Rejects running or unknown tasks; an open child must be idle. The new result replaces the previous result; save it first if needed. Retry the same request with the same continuation_id to avoid duplicate prompts.",
+    "description": "Continue completed, failed or canceled work with new instructions, prior context and the same task_id, even after close_session. Returns running; collect with get_delegation_status. Rejects running/unknown tasks; open children must be idle. Replaces the prior result; save it first if needed.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -119,22 +119,22 @@
       "properties": {
         "task_id": {
           "type": "string",
-          "description": "The original delegated task's id."
+          "description": "Original task_id."
         },
         "message": {
           "type": "string",
-          "description": "New instructions; the child retains earlier turns."
+          "description": "New instructions."
         },
         "continuation_id": {
           "type": "string",
-          "description": "A fresh unique id per message; reuse only when retrying that exact request. Deduplication lasts until Codeg restarts."
+          "description": "Unique per message; reuse for exact retries to avoid duplicate prompts. Dedup lasts until Codeg restarts."
         }
       }
     }
   },
   {
     "name": "close_session",
-    "description": "Release a delegated child's process and connection, stopping its current turn if running. Keeps the saved conversation and task_id for later continue_with_session. Retry with the same continuation_id to replay this close without stopping a later turn.",
+    "description": "Stop the child's current turn and release its process/connection. Keeps context and task_id for later continue_with_session. Exact retries replay the close without stopping a later turn.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -144,11 +144,11 @@
       "properties": {
         "task_id": {
           "type": "string",
-          "description": "The task_id returned by delegate_to_agent."
+          "description": "Original task_id."
         },
         "continuation_id": {
           "type": "string",
-          "description": "A fresh unique id per close; reuse only for retries of that close. Deduplication lasts until Codeg restarts."
+          "description": "Unique per close; reuse for exact retries. Dedup lasts until Codeg restarts."
         }
       }
     }
