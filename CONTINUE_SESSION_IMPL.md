@@ -1,5 +1,15 @@
 # 委派子会话续聊：continue_with_session / close_session 实现说明
 
+> 2026-12-09，合并上游 v0.53.0 后的现状：下文是最初实现记录。
+> 当前 `close_session` 只释放资源，之后仍可使用同一 `task_id` 续聊；
+> 完成、失败或取消的任务均可续聊，已打开的子会话须通过归属、会话身份和空闲校验后借用连接。
+> 续聊与 close 的重复请求通过 `continuation_id` 去重，旧轮次事件受连接及轮次校验约束。
+> broker、manager、lifecycle 位于 `src-tauri/crates/codeg-acp/src/acp/`，
+> wire/types 位于 `src-tauri/crates/codeg-protocol/src/acp/delegation/`，
+> companion/schema 位于 `src-tauri/apps/codeg-mcp/src/`。
+> `.github/workflows/installer-win.yml` 的 `server_only=true`、`server_platform=both`
+> 会先运行这些包的回归测试，再构建 Windows/Linux x64 Server 包；Windows 包不含 CLI。
+
 本目录改动在 **codeg 0.46.0（HEAD b457eca0b，2026-11-18）** 上补齐了委派 v2 的两个 MCP 工具，对应上游 open issue #602 / #603 与未合并 PR #382 的需求。
 
 ## 研究结论（为什么这样做，而不是移植 PR #382）

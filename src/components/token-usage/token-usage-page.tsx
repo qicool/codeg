@@ -202,6 +202,16 @@ export function TokenUsagePageTitle() {
   return <WorkbenchPageTitle title={t("title")} />
 }
 
+/** The page: the usage dashboard below. Subscription limits have a route of
+ *  their own (`usageLimits`). */
+export function TokenUsagePage() {
+  return (
+    <div className="h-full min-h-0">
+      <TokenUsageView />
+    </div>
+  )
+}
+
 /** One cell of the connected stats strip under the hero. */
 function StatCell({
   label,
@@ -329,7 +339,7 @@ function LoadingSkeleton() {
  * top sessions) comes from that single response, so nothing on the page can
  * disagree with anything else on it.
  */
-export function TokenUsagePage() {
+function TokenUsageView() {
   const t = useTranslations("TokenUsage")
   const locale = useLocale()
   const { agents: registeredAgents } = useAcpAgents()

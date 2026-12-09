@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file provides guidance to Code Agent when working with code in this repository.
+This file provides guidance to coding agents when working with code in this repository.
 
 ## 项目概述
 
@@ -37,37 +37,57 @@ pnpm build                     # 静态导出构建
 
 ### 后端 Rust（在 `src-tauri/` 目录下执行）
 
+`src-tauri/` 是 Cargo workspace，`default-members = ["."]`：不带 `-p`/`--workspace` 的命令只作用于根包 `codeg`。根包与中间层五个包（`codeg-core`、`codeg-acp`、`codeg-work`、`codeg-harness`、`codeg-personal-agent`）在 CI 里一起测，下面用 `$APP` 代表这组 `-p`：
+
 ```bash
+APP="-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent"
+
 # 桌面模式（默认 feature）
 cargo check
-cargo test --features test-utils
-cargo clippy --all-targets --features test-utils -- -D warnings
+cargo test $APP --features codeg/test-utils
+cargo clippy $APP --all-targets --features codeg/test-utils -- -D warnings
 
 # 服务器模式
 cargo check --no-default-features --features server-bin --bin codeg-server
-cargo test --no-default-features --features server-bin --bin codeg-server --lib
-cargo clippy --no-default-features --features server-bin --bin codeg-server --lib -- -D warnings
+cargo test $APP --no-default-features --features codeg/server-bin --lib --bins
+cargo clippy $APP --no-default-features --features codeg/server-bin --lib --bins -- -D warnings
 
-# codeg-mcp 协作伴生进程（多智能体委托）
-cargo check --no-default-features --features mcp-bin --bin codeg-mcp
-cargo clippy --no-default-features --features mcp-bin --bin codeg-mcp -- -D warnings
+# 单个中间层包（改了哪个包就只测它和它上面的包，下面的包不重编）
+cargo test -p codeg-acp --features codeg-acp/test-utils
+
+# 其余拆出的库与程序包（crates/codeg-{base,protocol,db-schema,history,macros}、apps/*，CI 的 crates 格）
+cargo test --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --features codeg-history/test-utils
+cargo clippy --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --all-targets --features codeg-history/test-utils -- -D warnings
+cargo check -p codeg-mcp                       # 单个包：codeg-mcp / codeg-cli / codeg-computer-helper / codeg-history …
+cargo clippy -p codeg-mcp --all-targets -- -D warnings
+bash scripts/check-crate-boundaries.sh         # 依赖方向（见下文）与服务器构建不含 tauri
+python3 scripts/check_tracing_targets.py       # crates/、apps/ 里的 tracing 宏必须写明原 target（codeg_lib::…）
 
 # 解析器快照评审（输出变化时）
 cargo insta review
-INSTA_UPDATE=auto cargo test --features test-utils     # 自动写新 .snap
+INSTA_UPDATE=auto cargo test -p codeg-history --features test-utils    # 解析器快照（crates/codeg-history/tests）
+INSTA_UPDATE=auto cargo test --features test-utils                     # 根包里的快照
 ```
 
 ## 架构
 
-### 双模式运行
+### 双模式运行与 workspace
 
-项目通过 Cargo feature flags 支持三种二进制：
+`src-tauri/` 是 Cargo workspace，依赖自下而上：
 
-- **`codeg`**（`tauri-runtime`，默认）：完整桌面应用，包含 Tauri 窗口管理、系统通知、自动更新等
-- **`codeg-server`**（`--no-default-features --features server-bin`）：独立服务器模式，仅编译 Axum HTTP API + WebSocket
-- **`codeg-mcp`**（`--no-default-features --features mcp-bin`）：per-launch stdio MCP 伴生进程，被注入到代理 CLI 的 MCP 配置中，向 LLM 暴露**异步**子智能体委托工具。
+- **底层库**（`crates/`）：`codeg-base`（paths、process、logging）、`codeg-protocol`（跨进程消息类型）、`codeg-db-schema`（entities、migration）、`codeg-history`（parsers、消息与会话模型）、`codeg-macros`。不依赖其它层和 tauri/wry/axum；sea-orm 仅限 `codeg-db-schema`、`codeg-history`。
+- **中间层**（`crates/`）：`codeg-core` → `codeg-acp` → `codeg-work` / `codeg-harness`（互不依赖）→ `codeg-personal-agent`。
+- **根包 `codeg`**（lib 名 `codeg_lib`）：桌面二进制 `codeg`（默认 feature）；服务器二进制 `codeg-server`（`--no-default-features --features server-bin`，不含 tauri）。
+- **`apps/`**：`codeg-mcp`（注入 agent 的 MCP 服务，提供子智能体委托）、`codeg-cli`、`codeg-computer-helper`。不依赖根包，由 `pnpm tauri:prepare-sidecars` 构建为 sidecar。
 
-后两个（以及 `codeg-computer-helper` 的 `computer-helper`）各要一个默认不开的 feature：Tauri CLI 会把所有 feature 已开的二进制目标打进桌面安装包，不开就不进包。
+约定：
+
+- 模块路径与所在包无关：`crates/codeg-acp/src/acp/manager.rs` 是 `crate::acp::manager`，根包以 `codeg_lib::acp::manager` 重导出。同一模块跨多个包时，上层同名模块重导出下层部分。
+- 下层用到上层功能时走钩子：下层定义，上层启动时注入（`acp::pa_bridge`、`work_task::pa_hooks`、`db::init_database_with`），未注入即视为没有上层。
+- 中间层包的 feature 为 `tauri-runtime`、`test-utils`，由根包转发；跨包共用的测试辅助放在 `#[cfg(any(test, feature = "test-utils"))]` 下。
+- `crates/`、`apps/` 中的 tracing 宏和 `#[instrument]` 必须写 `target: "codeg_lib::<模块路径>"`。
+- 被根包直接 await 的中间层 async 函数加 `#[codeg_macros::boxed_async]`（紧贴 `fn`，泛型函数不适用）。
+- 版本号在 `src-tauri/Cargo.toml` 的 `[workspace.package].version`、`tauri.conf.json`、`package.json` 三处保持一致；改后在 `src-tauri/` 下跑 `cargo update --workspace --offline` 同步 `Cargo.lock`。
 
 ### 共享核心
 
@@ -76,17 +96,17 @@ INSTA_UPDATE=auto cargo test --features test-utils     # 自动写新 .snap
 - **`web/router.rs`** — Axum 路由，接受 `Arc<AppState>`
 - **`web/handlers/`** — HTTP API 端点，全部使用 `Extension<Arc<AppState>>`
 
-### Rust 后端（`src-tauri/src/`）
+### Rust 后端（`src-tauri/src/`，以及 `crates/`、`apps/`；下面按模块路径列，实际文件可能在中间层某个包里）
 
 后端负责读取和解析本地文件系统上的代理会话文件：
 
 - **`app_state.rs`** — 共享状态（db、连接管理器、终端管理器、事件广播器）
-- **`models/`** — 共享数据结构
-- **`parsers/`** — 每个智能体一个解析器
+- **`models/`** — 共享数据结构（消息与会话模型在 `crates/codeg-history`）
+- **`parsers/`** — 每个智能体一个解析器（在 `crates/codeg-history/src/parsers/`，根包重导出）
 - **`commands/`** — 业务逻辑，`_core` 函数供两种模式共用，`#[tauri::command]` 函数仅桌面模式
 - **`web/`** — Axum HTTP API + WebSocket + 静态文件服务 + 认证中间件
 - **`acp/`** — Agent Client Protocol 连接管理
-- **`db/`** — SeaORM + SQLite
+- **`db/`** — SeaORM + SQLite（entities 与 migration 在 `crates/codeg-db-schema`）
 
 ### 前端（`src/`）
 
@@ -112,7 +132,7 @@ INSTA_UPDATE=auto cargo test --features test-utils     # 自动写新 .snap
 ### 条件编译约定
 
 - `#[cfg(feature = "tauri-runtime")]` — 仅桌面模式编译（Tauri 窗口、通知、`tauri::State` 参数等）
-- `#[cfg_attr(feature = "tauri-runtime", tauri::command)]` — 函数始终可用，仅在桌面模式标记为 Tauri 命令
+- `#[cfg_attr(feature = "tauri-runtime", tauri::command)]` — 函数始终可用，仅在桌面模式标记为 Tauri 命令；新命令注册到 `src-tauri/src/invoke_handler.rs` 里列着同模块其它命令的那一组（每组一个 `generate_handler!`，按命令名分派；拆组是为了 release 构建不必优化一个几百个分支的大函数）
 - `_core` 后缀函数 — 接受普通引用参数（`&AppDatabase`、`&EventEmitter`），供 Web handlers 和 Tauri 命令共用
 
 ## 关键约束
@@ -128,3 +148,13 @@ INSTA_UPDATE=auto cargo test --features test-utils     # 自动写新 .snap
 - ESLint：next/core-web-vitals + typescript + prettier
 - TypeScript：strict 模式，启用 `noUnusedLocals` 和 `noUnusedParameters`
 - Rust：2021 edition，使用 `thiserror` 定义错误类型
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

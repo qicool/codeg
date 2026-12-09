@@ -4347,7 +4347,6 @@
         "expand": "展開",
         "currentMessage": "目前訊息",
         "scrollToCurrent": "捲動到目前訊息（#{ordinal}）",
-        "running": "進行中",
         "total": "共 {count} 則"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "建立待辦任務",
         "resumeDelegation": "恢復任務 {task}",
         "resumeDelegationNoId": "恢復委派任務",
+        "steerDelegation": "引導委派任務：{message}",
+        "steerDelegationNoMessage": "引導委派任務",
         "promptLabel": "指令",
         "attachmentsLabel": "附件",
         "ackRecorded": "已記錄到待辦任務",
@@ -4474,6 +4475,7 @@
         "compacted": "上下文已壓縮",
         "compactedTokens": "上下文已壓縮 · {before} → {after} tokens",
         "failed": "上下文壓縮失敗",
+        "cancelled": "上下文壓縮已取消",
         "summary": "摘要",
         "triggerManual": "手動觸發",
         "triggerAutomatic": "自動觸發",
@@ -5571,6 +5573,8 @@
         "skipped": "保留了 {count} 個已存在的檔案",
         "refused": "有 {count} 個工作階段資料庫未寫回",
         "refusedHint": "它們來自舊版備份，資料庫與其預寫日誌是分開儲存的，無法證明兩者相符。你現有的資料庫未被更動——選擇還原到旁路資料夾即可取得原始檔案。",
+        "unsupportedNames": "有 {count} 個檔案因檔名在本系統上無法使用而未還原",
+        "unsupportedNamesHint": "它們來自另一種作業系統，檔名含有本系統不允許的字元（如 \\ 或 :）。其餘內容照常還原。",
         "restartNow": "立即重新啟動",
         "later": "稍後"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "備份封存檔已損毀。",
         "unknownFormat": "此檔案不是可識別的 codeg 備份。",
         "newerVersion": "此備份由 codeg {backupVersion} 建立，比目前版本（{appVersion}）更新。",
-        "alreadyPending": "已有一個還原在等待生效。請先重新啟動套用它，再暫存新的還原。"
+        "alreadyPending": "已有一個還原在等待生效。請先重新啟動套用它，再暫存新的還原。",
+        "unsupportedNames": "這份備份中有超過 {limit} 個檔案的檔名在本系統上無法使用，無法在此還原。"
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "允許代理把一個自洽的子任務交給另一個代理，後者在自己的工作階段裡跑完再回報。其餘設定——最多能巢狀幾層、由哪個代理來跑——在上面那一節。"
     },
     "feedback": {
-      "label": "即時回饋",
+      "label": "即時回饋（引導）",
       "short": "回合進行中補充說明，不打斷執行。",
       "hint": "在智慧代理工作時向它傳送備註與修正。支援即時插入的代理會立刻在目前回合中看到你的備註；其他代理則透過檢查回饋的工具讀取——這類代理通常只有在提示中提到時才會檢查，例如在訊息中加上「定期檢查我的即時回饋」。"
     },
@@ -13645,5 +13650,100 @@
       "rateLimited": "SRN 要求 Codeg 稍後再試。",
       "server": "SRN 回傳了錯誤。"
     }
+  },
+  "UsageLimits": {
+    "tabLimits": "額度",
+    "readoutLabel": "額度讀法",
+    "readoutUsed": "已用",
+    "readoutLeft": "剩餘",
+    "updatedAgo": "更新於{ago}",
+    "refreshAll": "全部重新整理",
+    "refresh": "重新整理",
+    "refreshManual": "查詢（會在 Google 端重新整理一次額度）",
+    "refreshWaitSeconds": "剛檢查過，{seconds} 秒後可再重新整理。",
+    "refreshWaitMinutes": "剛檢查過，{minutes} 分鐘後可再重新整理。",
+    "settingsTitle": "額度設定",
+    "badgeProvider": "模型供應商",
+    "badgeLive": "即時",
+    "badgeManual": "手動重新整理",
+    "usedBy": "{agents} 在用",
+    "boundBy": "{agents} 綁定了它",
+    "agentSeparator": "、",
+    "window": {
+      "session": "5 小時",
+      "interval": "目前區間",
+      "weekly": "每週",
+      "monthly": "每月",
+      "monthlySpend": "額外用量（本月）"
+    },
+    "percentUsed": "已用 {pct}%",
+    "percentLeft": "剩餘 {pct}%",
+    "resetInHours": "{hours} 小時 {minutes} 分後重置",
+    "resetInMinutes": "{minutes} 分鐘後重置",
+    "resetAt": "{time} 重置",
+    "resetSoon": "即將重置",
+    "balance": "餘額",
+    "toppedUp": "儲值",
+    "granted": "贈送",
+    "spendMonth": "本月消費",
+    "spendToday": "今天",
+    "spendWeek": "本週",
+    "extraUsage": "額外用量",
+    "credits": "額度點數",
+    "resetCredits": "可用重置券 {count} 張",
+    "problem": {
+      "notSignedIn": "找不到登入。登入後再重新整理。",
+      "expired": "登入已過期。執行一次 {agent} 後會自動更新。",
+      "rejected": "憑證被拒絕（{status}）。重新登入後再重新整理。",
+      "rateLimited": "查詢被限流，{time} 後重試。",
+      "rateLimitedOver": "查詢曾被限流，重新整理即可重試。",
+      "noSubscription": "這個登入沒有可查詢的訂閱額度。",
+      "noSubscriptionWith": "沒有可查詢的訂閱額度：{message}",
+      "outdated": "升級到 {version} 或更新版本後才能查詢額度。",
+      "failed": "查詢失敗：{message}"
+    },
+    "staleSince": "下面是{ago}的資料。",
+    "fetching": "正在查詢…",
+    "notFetched": "還沒有查詢。",
+    "notFetchedManual": "點重新整理查詢。每次查詢都會在 Google 端重新整理一次額度。",
+    "naTitle": "未提供額度資訊",
+    "na": {
+      "apiKey": "使用 API key 或閘道（{var}），不消耗訂閱額度",
+      "providerWithoutBalance": "綁定了模型供應商「{name}」，該供應商沒有已核實的餘額介面",
+      "providerWithoutKey": "綁定了模型供應商「{name}」，但沒有填寫 key",
+      "providerEndpointRefused": "模型供應商「{name}」的位址不是 HTTPS 預設連接埠，不會傳送 key",
+      "noSource": "暫無可用的額度介面",
+      "unknownAuth": "不是 Google 登入，或讀不出登入方式",
+      "customHome": "改了目錄（{var}），額度指令跟不過去"
+    },
+    "agentOff": "已在額度設定中關閉",
+    "disabledTitle": "額度查詢已關閉",
+    "disabledHint": "在額度設定中開啟後，可以查看各 agent 的訂閱額度。",
+    "openSettings": "開啟額度設定",
+    "noneTitle": "沒有可查詢的帳號",
+    "noneHint": "已啟用的 agent 都查不到額度，原因見下方。",
+    "masterTitle": "查詢訂閱額度",
+    "masterHint": "讀取本機各 agent 已登入的憑證，向對應廠商查詢額度。憑證只在本機後端使用，不儲存、不上傳。",
+    "intervalTitle": "自動重新整理間隔",
+    "intervalHint": "只在額度頁或狀態列摘要可見時自動重新整理。Claude 的額度介面限流嚴格，最短 15 分鐘。",
+    "intervalOption": "{minutes} 分鐘",
+    "agentsTitle": "依 agent",
+    "agentsHint": "關掉的 agent 不讀它的憑證，也不查它的額度。",
+    "agentSubscription": "訂閱",
+    "agentProvider": "模型供應商 · {name}",
+    "done": "完成",
+    "resetLine": "額度將於 {time} 重置（{relative}）",
+    "resetLineSession": "5 小時額度將於 {time} 重置（{relative}）",
+    "resetLineWeekly": "每週額度將於 {time} 重置（{relative}）",
+    "relHours": "{hours} 小時 {minutes} 分後",
+    "relMinutes": "{minutes} 分鐘後",
+    "viewLimits": "查看額度",
+    "summaryTitle": "訂閱額度",
+    "summaryLabel": "訂閱額度，點擊開啟額度頁",
+    "openLimitsPage": "開啟額度頁",
+    "viewAllLimits": "查看全部額度",
+    "composerReset": "{window} · {time} 重置",
+    "statusBarTitle": "在狀態列顯示摘要",
+    "statusBarHint": "顯示最緊張的兩個額度視窗。"
   }
 }

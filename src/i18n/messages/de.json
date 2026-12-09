@@ -4347,7 +4347,6 @@
         "expand": "Aufklappen",
         "currentMessage": "Aktuelle Nachricht",
         "scrollToCurrent": "Zur aktuellen Nachricht (#{ordinal}) scrollen",
-        "running": "Läuft",
         "total": "{count, plural, one {# Nachricht} other {# Nachrichten}}"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "Arbeitsaufgabe wird erstellt",
         "resumeDelegation": "Aufgabe {task} wird fortgesetzt",
         "resumeDelegationNoId": "Delegierte Aufgabe wird fortgesetzt",
+        "steerDelegation": "Delegierte Aufgabe steuern: {message}",
+        "steerDelegationNoMessage": "Delegierte Aufgabe wird gesteuert",
         "promptLabel": "Anweisung",
         "attachmentsLabel": "Anhänge",
         "ackRecorded": "In der Arbeitsaufgabe erfasst",
@@ -4474,6 +4475,7 @@
         "compacted": "Kontext komprimiert",
         "compactedTokens": "Kontext komprimiert · {before} → {after} Tokens",
         "failed": "Kontextkomprimierung fehlgeschlagen",
+        "cancelled": "Kontextkomprimierung abgebrochen",
         "summary": "Zusammenfassung",
         "triggerManual": "Manuell ausgelöst",
         "triggerAutomatic": "Automatisch ausgelöst",
@@ -5571,6 +5573,8 @@
         "skipped": "{count} vorhandene Datei(en) wurden beibehalten",
         "refused": "{count} Sitzungsdatenbank(en) wurden nicht zurückgeschrieben",
         "refusedHint": "Sie stammen aus einer älteren Sicherung, die Datenbank und Write-Ahead-Log getrennt ablegte; dass beide zusammengehören, lässt sich nicht belegen. Deine vorhandenen Datenbanken blieben unangetastet – stelle in einen Nebenordner wieder her, um die Rohdateien zu erhalten.",
+        "unsupportedNames": "{count} Datei(en) wurden nicht wiederhergestellt, weil ihre Namen auf diesem System nicht verwendbar sind",
+        "unsupportedNamesHint": "Sie wurden auf einem anderen Betriebssystem gesichert, dessen Dateinamen Zeichen erlauben, die dieses nicht erlaubt (etwa \\ oder :). Alles andere wird wie gewohnt wiederhergestellt.",
         "restartNow": "Jetzt neu starten",
         "later": "Später"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "Das Sicherungsarchiv ist beschädigt.",
         "unknownFormat": "Diese Datei ist keine erkannte codeg-Sicherung.",
         "newerVersion": "Diese Sicherung wurde mit codeg {backupVersion} erstellt, neuer als diese Version ({appVersion}).",
-        "alreadyPending": "Es ist bereits eine Wiederherstellung vorbereitet. Starte neu, um sie anzuwenden, bevor du eine weitere vorbereitest."
+        "alreadyPending": "Es ist bereits eine Wiederherstellung vorbereitet. Starte neu, um sie anzuwenden, bevor du eine weitere vorbereitest.",
+        "unsupportedNames": "Mehr als {limit} Dateien in dieser Sicherung haben Namen, die auf diesem System nicht verwendbar sind. Sie kann hier nicht wiederhergestellt werden."
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "Lässt einen Agenten eine in sich geschlossene Teilaufgabe an einen anderen Agenten übergeben, der sie in seiner eigenen Sitzung erledigt und zurückmeldet. Der Rest — wie tief Delegationen verschachtelt sein dürfen, welcher Agent sie ausführt — steht im Abschnitt darüber."
     },
     "feedback": {
-      "label": "Live-Feedback",
+      "label": "Live-Feedback (Steuerung)",
       "short": "Ergänzt Hinweise, ohne den Zug zu unterbrechen.",
       "hint": "Sende einem Agenten Notizen und Korrekturen, während er arbeitet. Unterstützt der Agent sofortiges Einfügen, landet deine Notiz umgehend im laufenden Turn; andernfalls erhält der Agent ein Tool zum Abrufen deines Feedbacks – solche Agenten prüfen es meist nur, wenn du es im Prompt erwähnst, z. B. mit \"prüfe regelmäßig mein Live-Feedback\"."
     },
@@ -13645,5 +13650,100 @@
       "rateLimited": "SRN hat Codeg gebeten, vor einem neuen Versuch zu warten.",
       "server": "SRN hat mit einem Fehler geantwortet."
     }
+  },
+  "UsageLimits": {
+    "tabLimits": "Limits",
+    "readoutLabel": "Limits anzeigen als",
+    "readoutUsed": "Verbraucht",
+    "readoutLeft": "Übrig",
+    "updatedAgo": "Aktualisiert {ago}",
+    "refreshAll": "Alle aktualisieren",
+    "refresh": "Aktualisieren",
+    "refreshManual": "Jetzt prüfen (aktualisiert das Kontingent einmal bei Google)",
+    "refreshWaitSeconds": "Gerade erst geprüft. In {seconds} s erneut aktualisieren.",
+    "refreshWaitMinutes": "Gerade erst geprüft. In {minutes} Min. erneut aktualisieren.",
+    "settingsTitle": "Limit-Einstellungen",
+    "badgeProvider": "Modellanbieter",
+    "badgeLive": "Live",
+    "badgeManual": "Manuell aktualisieren",
+    "usedBy": "Genutzt von {agents}",
+    "boundBy": "Verknüpft mit {agents}",
+    "agentSeparator": ", ",
+    "window": {
+      "session": "5 Stunden",
+      "interval": "Aktuelles Intervall",
+      "weekly": "Wöchentlich",
+      "monthly": "Monatlich",
+      "monthlySpend": "Zusatznutzung diesen Monat"
+    },
+    "percentUsed": "{pct} % verbraucht",
+    "percentLeft": "{pct} % übrig",
+    "resetInHours": "setzt in {hours} Std. {minutes} Min. zurück",
+    "resetInMinutes": "setzt in {minutes} Min. zurück",
+    "resetAt": "setzt {time} zurück",
+    "resetSoon": "setzt gleich zurück",
+    "balance": "Guthaben",
+    "toppedUp": "Aufgeladen",
+    "granted": "Gutgeschrieben",
+    "spendMonth": "Ausgaben diesen Monat",
+    "spendToday": "Heute",
+    "spendWeek": "Diese Woche",
+    "extraUsage": "Zusatznutzung",
+    "credits": "Credits",
+    "resetCredits": "{count, plural, one {# Reset-Gutschein} other {# Reset-Gutscheine}} verfügbar",
+    "problem": {
+      "notSignedIn": "Keine Anmeldung gefunden, wo der Agent sie ablegt. Melde dich an und aktualisiere dann.",
+      "expired": "Die Anmeldung ist abgelaufen. Sie wird erneuert, wenn {agent} das nächste Mal läuft.",
+      "rejected": "Die Anmeldedaten wurden abgelehnt ({status}). Melde dich erneut an und aktualisiere dann.",
+      "rateLimited": "Der Nutzungs-Endpunkt ist ratenbegrenzt; neuer Versuch nach {time}.",
+      "rateLimitedOver": "Der Nutzungs-Endpunkt war ratenbegrenzt; aktualisiere, um es erneut zu versuchen.",
+      "noSubscription": "Für diese Anmeldung gibt es keine Abo-Limits.",
+      "noSubscriptionWith": "Keine Abo-Limits verfügbar: {message}",
+      "outdated": "Aktualisiere auf {version} oder neuer, um Limits zu sehen.",
+      "failed": "Limits konnten nicht gelesen werden: {message}"
+    },
+    "staleSince": "Angezeigt werden Werte von {ago}.",
+    "fetching": "Wird geprüft …",
+    "notFetched": "Noch nicht geprüft.",
+    "notFetchedManual": "Zum Prüfen auf Aktualisieren drücken. Jede Prüfung aktualisiert das Kontingent einmal bei Google.",
+    "naTitle": "Keine Limits verfügbar",
+    "na": {
+      "apiKey": "Nutzt einen API-Schlüssel oder ein Gateway ({var}), keine Abo-Limits",
+      "providerWithoutBalance": "Mit dem Modellanbieter „{name}“ verknüpft, für den kein geprüfter Guthaben-Endpunkt bekannt ist",
+      "providerWithoutKey": "Mit dem Modellanbieter „{name}“ verknüpft, für den kein Schlüssel hinterlegt ist",
+      "providerEndpointRefused": "Der Modellanbieter „{name}“ läuft nicht über HTTPS am Standardport, daher wird sein Schlüssel nicht gesendet",
+      "noSource": "Noch kein Nutzungs-Endpunkt verfügbar",
+      "unknownAuth": "Nicht mit Google angemeldet, oder die Anmeldeart ist nicht lesbar",
+      "customHome": "Sein Ordner ist verschoben ({var}), dem der Nutzungsbefehl nicht folgen kann"
+    },
+    "agentOff": "In den Limit-Einstellungen ausgeschaltet",
+    "disabledTitle": "Limit-Prüfung ist aus",
+    "disabledHint": "Schalte sie in den Limit-Einstellungen ein, um die Abo-Limits jedes Agenten zu sehen.",
+    "openSettings": "Limit-Einstellungen öffnen",
+    "noneTitle": "Keine Konten zu prüfen",
+    "noneHint": "Für keinen aktivierten Agenten kann codeg Limits lesen; die Gründe stehen unten.",
+    "masterTitle": "Abo-Limits prüfen",
+    "masterHint": "Liest die Anmeldungen, die die Agenten auf diesem Rechner ablegen, und fragt jeden Anbieter nach den Limits. Anmeldedaten verwendet nur das codeg-Backend auf diesem Rechner – sie werden weder gespeichert noch hochgeladen.",
+    "intervalTitle": "Aktualisieren alle",
+    "intervalHint": "Aktualisiert nur automatisch, solange der Tab „Limits“ oder die Zusammenfassung in der Statusleiste sichtbar ist. Der Limit-Endpunkt von Claude ist streng begrenzt: höchstens alle 15 Minuten.",
+    "intervalOption": "{minutes} Min.",
+    "agentsTitle": "Pro Agent",
+    "agentsHint": "Bei einem ausgeschalteten Agenten werden weder Anmeldedaten gelesen noch Limits geprüft.",
+    "agentSubscription": "Abo",
+    "agentProvider": "Modellanbieter · {name}",
+    "done": "Fertig",
+    "resetLine": "Limit wird um {time} zurückgesetzt ({relative})",
+    "resetLineSession": "5-Stunden-Limit wird um {time} zurückgesetzt ({relative})",
+    "resetLineWeekly": "Wochenlimit wird um {time} zurückgesetzt ({relative})",
+    "relHours": "in {hours} Std. {minutes} Min.",
+    "relMinutes": "in {minutes} Min.",
+    "viewLimits": "Limits ansehen",
+    "summaryTitle": "Abo-Limits",
+    "summaryLabel": "Abo-Limits – Seite „Limits“ öffnen",
+    "openLimitsPage": "Seite „Limits“ öffnen",
+    "viewAllLimits": "Alle Limits anzeigen",
+    "composerReset": "{window} · setzt um {time} zurück",
+    "statusBarTitle": "Zusammenfassung in der Statusleiste",
+    "statusBarHint": "Zeigt die zwei am stärksten ausgelasteten Limit-Fenster."
   }
 }

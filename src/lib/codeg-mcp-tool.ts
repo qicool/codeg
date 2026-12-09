@@ -2,7 +2,7 @@
  * Parsing helpers for the codeg-mcp *workbench* companion tools — the ones that
  * report back into codeg itself rather than driving a sub-agent:
  * `get_session_info`, `task_progress`, `task_complete`, `create_automation` and
- * `create_work_task` — plus `resume_delegation`.
+ * `create_work_task` — plus `resume_delegation` and `steer_delegation`.
  *
  * `resume_delegation` is the odd one out: it revives a sub-agent, so its
  * primary renderer is the timeline's `DelegationResumeRow`, which states
@@ -48,6 +48,7 @@ export const CODEG_MCP_WORKBENCH_TOOLS = [
   "create_automation",
   "create_work_task",
   "resume_delegation",
+  "steer_delegation",
 ] as const
 
 export type CodegMcpWorkbenchTool = (typeof CODEG_MCP_WORKBENCH_TOOLS)[number]
@@ -189,7 +190,7 @@ const ARGS_WRAPPER_KEYS = [
  * label the card with the TOOL's name ("Creating automation
  * mcp__codeg-mcp__create_automation") instead of the automation's. Safe for all
  * five tools because none of their schemas
- * (`src-tauri/src/acp/delegation/tool_schema.json`) has an argument named after
+ * (`src-tauri/apps/codeg-mcp/src/tool_schema.json`) has an argument named after
  * a wrapper key, so a descent can only ever reach a real payload.
  */
 function findArgs(
@@ -273,6 +274,12 @@ const ARG_SPECS: Record<
     // appears without it.
     fields: ["task_id"],
     detail: (args) => str(args, "task_id"),
+  },
+  steer_delegation: {
+    // The message is what the call is about; the task id is a handle the
+    // reader cannot place, as on `resume_delegation`'s refusal.
+    fields: ["task_id", "message"],
+    detail: (args) => str(args, "message"),
   },
 }
 

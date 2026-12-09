@@ -4347,7 +4347,6 @@
         "expand": "展开",
         "currentMessage": "当前消息",
         "scrollToCurrent": "滚动到当前消息（#{ordinal}）",
-        "running": "进行中",
         "total": "共 {count} 条"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "创建待办任务",
         "resumeDelegation": "恢复任务 {task}",
         "resumeDelegationNoId": "恢复委派任务",
+        "steerDelegation": "引导委派任务：{message}",
+        "steerDelegationNoMessage": "引导委派任务",
         "promptLabel": "指令",
         "attachmentsLabel": "附件",
         "ackRecorded": "已记录到待办任务",
@@ -4474,6 +4475,7 @@
         "compacted": "上下文已压缩",
         "compactedTokens": "上下文已压缩 · {before} → {after} tokens",
         "failed": "上下文压缩失败",
+        "cancelled": "上下文压缩已取消",
         "summary": "摘要",
         "triggerManual": "手动触发",
         "triggerAutomatic": "自动触发",
@@ -5571,6 +5573,8 @@
         "skipped": "保留了 {count} 个已存在的文件",
         "refused": "有 {count} 个会话数据库未写回",
         "refusedHint": "它们来自旧版备份，数据库与其预写日志是分开保存的，无法证明二者匹配。你现有的数据库未被改动——选择恢复到旁路目录即可拿到原始文件。",
+        "unsupportedNames": "有 {count} 个文件因文件名在本系统上不可用而未恢复",
+        "unsupportedNamesHint": "它们来自另一种操作系统，文件名里有本系统不允许的字符（如 \\ 或 :）。其余内容照常恢复。",
         "restartNow": "立即重启",
         "later": "稍后"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "备份归档已损坏。",
         "unknownFormat": "该文件不是可识别的 codeg 备份。",
         "newerVersion": "该备份由 codeg {backupVersion} 创建，比当前版本（{appVersion}）更新。",
-        "alreadyPending": "已有一个恢复在等待生效。请先重启应用它，再暂存新的恢复。"
+        "alreadyPending": "已有一个恢复在等待生效。请先重启应用它，再暂存新的恢复。",
+        "unsupportedNames": "这份备份里有超过 {limit} 个文件的文件名在本系统上不可用，无法在这里恢复。"
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "允许智能体把一个自洽的子任务交给另一个智能体，后者在自己的会话里跑完再回报。其余设置——最多能嵌套几层、由哪个智能体来跑——在上面那一节。"
     },
     "feedback": {
-      "label": "实时反馈",
+      "label": "实时反馈（引导）",
       "short": "回合进行中补充说明，不打断执行。",
       "hint": "在智能体工作时向它发送备注与纠偏。支持即时插入的智能体会立刻在当前回合中看到你的备注；其他智能体则通过检查反馈的工具读取——这类智能体通常只有在提示词里提到时才会检查，例如在消息中加上“定期检查我的实时反馈”。"
     },
@@ -13645,5 +13650,100 @@
       "rateLimited": "SRN 要求 Codeg 稍后再试。",
       "server": "SRN 返回了错误。"
     }
+  },
+  "UsageLimits": {
+    "tabLimits": "额度",
+    "readoutLabel": "额度读法",
+    "readoutUsed": "已用",
+    "readoutLeft": "剩余",
+    "updatedAgo": "更新于{ago}",
+    "refreshAll": "全部刷新",
+    "refresh": "刷新",
+    "refreshManual": "查询（会在 Google 端刷新一次额度）",
+    "refreshWaitSeconds": "刚检查过，{seconds} 秒后可再刷新。",
+    "refreshWaitMinutes": "刚检查过，{minutes} 分钟后可再刷新。",
+    "settingsTitle": "额度设置",
+    "badgeProvider": "模型供应商",
+    "badgeLive": "实时",
+    "badgeManual": "手动刷新",
+    "usedBy": "{agents} 在用",
+    "boundBy": "{agents} 绑定了它",
+    "agentSeparator": "、",
+    "window": {
+      "session": "5 小时",
+      "interval": "当前区间",
+      "weekly": "每周",
+      "monthly": "每月",
+      "monthlySpend": "额外用量（本月）"
+    },
+    "percentUsed": "已用 {pct}%",
+    "percentLeft": "剩余 {pct}%",
+    "resetInHours": "{hours} 小时 {minutes} 分后重置",
+    "resetInMinutes": "{minutes} 分钟后重置",
+    "resetAt": "{time} 重置",
+    "resetSoon": "即将重置",
+    "balance": "余额",
+    "toppedUp": "充值",
+    "granted": "赠送",
+    "spendMonth": "本月消费",
+    "spendToday": "今天",
+    "spendWeek": "本周",
+    "extraUsage": "额外用量",
+    "credits": "额度点数",
+    "resetCredits": "可用重置券 {count} 张",
+    "problem": {
+      "notSignedIn": "没有找到登录。登录后再刷新。",
+      "expired": "登录已过期。运行一次 {agent} 后会自动更新。",
+      "rejected": "凭证被拒绝（{status}）。重新登录后再刷新。",
+      "rateLimited": "查询被限流，{time} 后重试。",
+      "rateLimitedOver": "查询曾被限流，刷新即可重试。",
+      "noSubscription": "这个登录没有可查询的订阅额度。",
+      "noSubscriptionWith": "没有可查询的订阅额度：{message}",
+      "outdated": "升级到 {version} 或更新版本后才能查询额度。",
+      "failed": "查询失败：{message}"
+    },
+    "staleSince": "下面是{ago}的数据。",
+    "fetching": "正在查询…",
+    "notFetched": "还没有查询。",
+    "notFetchedManual": "点刷新查询。每次查询都会在 Google 端刷新一次额度。",
+    "naTitle": "未提供额度信息",
+    "na": {
+      "apiKey": "使用 API key 或网关（{var}），不消耗订阅额度",
+      "providerWithoutBalance": "绑定了模型供应商「{name}」，该供应商没有已核实的余额接口",
+      "providerWithoutKey": "绑定了模型供应商「{name}」，但没有填写 key",
+      "providerEndpointRefused": "模型供应商「{name}」的地址不是 HTTPS 默认端口，不会发送 key",
+      "noSource": "暂无可用的额度接口",
+      "unknownAuth": "不是 Google 登录，或读不出登录方式",
+      "customHome": "改了目录（{var}），额度命令跟不过去"
+    },
+    "agentOff": "已在额度设置里关闭",
+    "disabledTitle": "额度查询已关闭",
+    "disabledHint": "在额度设置里打开后，可以查看各 agent 的订阅额度。",
+    "openSettings": "打开额度设置",
+    "noneTitle": "没有可查询的账号",
+    "noneHint": "已启用的 agent 都查不到额度，原因见下方。",
+    "masterTitle": "查询订阅额度",
+    "masterHint": "读取本机各 agent 已登录的凭证，向对应厂商查询额度。凭证只在本机后端使用，不保存、不上传。",
+    "intervalTitle": "自动刷新间隔",
+    "intervalHint": "只在额度页或状态栏摘要可见时自动刷新。Claude 的额度接口限流严格，最短 15 分钟。",
+    "intervalOption": "{minutes} 分钟",
+    "agentsTitle": "按 agent",
+    "agentsHint": "关掉的 agent 不读它的凭证，也不查它的额度。",
+    "agentSubscription": "订阅",
+    "agentProvider": "模型供应商 · {name}",
+    "done": "完成",
+    "resetLine": "额度将于 {time} 重置（{relative}）",
+    "resetLineSession": "5 小时额度将于 {time} 重置（{relative}）",
+    "resetLineWeekly": "每周额度将于 {time} 重置（{relative}）",
+    "relHours": "{hours} 小时 {minutes} 分后",
+    "relMinutes": "{minutes} 分钟后",
+    "viewLimits": "查看额度",
+    "summaryTitle": "订阅额度",
+    "summaryLabel": "订阅额度，点击打开额度页",
+    "openLimitsPage": "打开额度页",
+    "viewAllLimits": "查看全部额度",
+    "composerReset": "{window} · {time} 重置",
+    "statusBarTitle": "在状态栏显示摘要",
+    "statusBarHint": "显示最紧张的两个额度窗口。"
   }
 }

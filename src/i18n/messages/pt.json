@@ -4347,7 +4347,6 @@
         "expand": "Expandir",
         "currentMessage": "Mensagem atual",
         "scrollToCurrent": "Rolar até a mensagem atual (#{ordinal})",
-        "running": "Em andamento",
         "total": "{count, plural, one {# mensagem} other {# mensagens}}"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "Criando uma tarefa de trabalho",
         "resumeDelegation": "Retomando a tarefa {task}",
         "resumeDelegationNoId": "Retomando uma tarefa delegada",
+        "steerDelegation": "Direcionando a tarefa delegada: {message}",
+        "steerDelegationNoMessage": "Direcionando uma tarefa delegada",
         "promptLabel": "Instrução",
         "attachmentsLabel": "Anexos",
         "ackRecorded": "Registrado na tarefa de trabalho",
@@ -4474,6 +4475,7 @@
         "compacted": "Contexto compactado",
         "compactedTokens": "Contexto compactado · {before} → {after} tokens",
         "failed": "Falha ao compactar o contexto",
+        "cancelled": "Compactação do contexto cancelada",
         "summary": "Resumo",
         "triggerManual": "Acionada manualmente",
         "triggerAutomatic": "Acionada automaticamente",
@@ -5571,6 +5573,8 @@
         "skipped": "{count} arquivo(s) existente(s) foram mantidos",
         "refused": "{count} banco(s) de dados de sessão não foram regravados",
         "refusedHint": "Vêm de um backup antigo que guardava o banco e o registro de escrita antecipada separadamente, e não é possível provar que correspondem. Seus bancos atuais ficaram intactos — restaure para uma pasta à parte para obter os arquivos originais.",
+        "unsupportedNames": "{count} arquivo(s) não foram restaurados porque seus nomes não podem ser usados neste sistema",
+        "unsupportedNamesHint": "Eles foram copiados em outro sistema operacional, cujos nomes de arquivo aceitam caracteres que este não aceita (como \\ ou :). Todo o resto é restaurado normalmente.",
         "restartNow": "Reiniciar agora",
         "later": "Depois"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "O arquivo de backup está corrompido.",
         "unknownFormat": "Este arquivo não é um backup do codeg reconhecido.",
         "newerVersion": "Este backup foi criado pelo codeg {backupVersion}, mais recente que esta versão ({appVersion}).",
-        "alreadyPending": "Já existe uma restauração preparada. Reinicie para aplicá-la antes de preparar outra."
+        "alreadyPending": "Já existe uma restauração preparada. Reinicie para aplicá-la antes de preparar outra.",
+        "unsupportedNames": "Mais de {limit} arquivos deste backup têm nomes que não podem ser usados neste sistema, então ele não pode ser restaurado aqui."
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "Permite que um agente passe uma subtarefa autônoma para outro agente, que a executa na própria sessão e devolve o resultado. O restante — quantos níveis de aninhamento, qual agente executa — está na seção logo acima."
     },
     "feedback": {
-      "label": "Feedback ao vivo",
+      "label": "Feedback ao vivo (Direcionamento)",
       "short": "Acrescenta notas sem interromper o turno.",
       "hint": "Envie notas e correções a um agente enquanto ele trabalha. Se o agente oferecer inserção instantânea, sua nota entra imediatamente no turno em andamento; caso contrário, o agente recebe uma ferramenta para verificar seu feedback — esses agentes normalmente só verificam quando você menciona isso no prompt, por exemplo, adicione \"verifique meu feedback ao vivo regularmente\" à sua mensagem."
     },
@@ -13645,5 +13650,100 @@
       "rateLimited": "O SRN pediu que o Codeg espere antes de tentar novamente.",
       "server": "O SRN respondeu com um erro."
     }
+  },
+  "UsageLimits": {
+    "tabLimits": "Limites",
+    "readoutLabel": "Mostrar limites como",
+    "readoutUsed": "Usado",
+    "readoutLeft": "Restante",
+    "updatedAgo": "Atualizado {ago}",
+    "refreshAll": "Atualizar tudo",
+    "refresh": "Atualizar",
+    "refreshManual": "Verificar agora (atualiza a cota uma vez no Google)",
+    "refreshWaitSeconds": "Verificado há pouco. Atualize novamente em {seconds} s.",
+    "refreshWaitMinutes": "Verificado há pouco. Atualize novamente em {minutes} min.",
+    "settingsTitle": "Configurações de limites",
+    "badgeProvider": "Provedor de modelos",
+    "badgeLive": "Ao vivo",
+    "badgeManual": "Atualização manual",
+    "usedBy": "Usado por {agents}",
+    "boundBy": "Vinculado a {agents}",
+    "agentSeparator": ", ",
+    "window": {
+      "session": "5 horas",
+      "interval": "Intervalo atual",
+      "weekly": "Semanal",
+      "monthly": "Mensal",
+      "monthlySpend": "Uso extra neste mês"
+    },
+    "percentUsed": "{pct}% usado",
+    "percentLeft": "{pct}% restante",
+    "resetInHours": "redefine em {hours} h {minutes} min",
+    "resetInMinutes": "redefine em {minutes} min",
+    "resetAt": "redefine {time}",
+    "resetSoon": "redefinindo agora",
+    "balance": "Saldo",
+    "toppedUp": "Recarregado",
+    "granted": "Concedido",
+    "spendMonth": "Gasto neste mês",
+    "spendToday": "Hoje",
+    "spendWeek": "Esta semana",
+    "extraUsage": "Uso extra",
+    "credits": "Créditos",
+    "resetCredits": "{count, plural, one {# crédito de redefinição disponível} other {# créditos de redefinição disponíveis}}",
+    "problem": {
+      "notSignedIn": "Nenhum login encontrado onde o agente o guarda. Faça login e atualize.",
+      "expired": "O login expirou. Ele é renovado na próxima vez que {agent} for executado.",
+      "rejected": "As credenciais foram recusadas ({status}). Faça login novamente e atualize.",
+      "rateLimited": "O endpoint de uso está limitado; nova tentativa após {time}.",
+      "rateLimitedOver": "O endpoint de uso foi limitado; atualize para tentar de novo.",
+      "noSubscription": "Este login não tem limites de assinatura para mostrar.",
+      "noSubscriptionWith": "Sem limites de assinatura para mostrar: {message}",
+      "outdated": "Atualize para {version} ou posterior para ver os limites.",
+      "failed": "Não foi possível ler os limites: {message}"
+    },
+    "staleSince": "Mostrando dados de {ago}.",
+    "fetching": "Verificando…",
+    "notFetched": "Ainda não verificado.",
+    "notFetchedManual": "Toque em atualizar para verificar. Cada verificação atualiza a cota uma vez no Google.",
+    "naTitle": "Sem informações de limite",
+    "na": {
+      "apiKey": "Usa uma chave de API ou gateway ({var}), não limites de assinatura",
+      "providerWithoutBalance": "Vinculado ao provedor de modelos “{name}”, que não tem um endpoint de saldo verificado",
+      "providerWithoutKey": "Vinculado ao provedor de modelos “{name}”, que não tem chave definida",
+      "providerEndpointRefused": "O provedor de modelos “{name}” não usa HTTPS na porta padrão, então a chave não é enviada",
+      "noSource": "Ainda não há endpoint de uso disponível",
+      "unknownAuth": "Não está conectado com o Google, ou o método de login não pode ser lido",
+      "customHome": "A pasta dele foi movida ({var}), e o comando de uso não consegue acompanhar"
+    },
+    "agentOff": "Desativado nas configurações de limites",
+    "disabledTitle": "A verificação de limites está desativada",
+    "disabledHint": "Ative-a nas configurações de limites para ver os limites de assinatura de cada agente.",
+    "openSettings": "Abrir configurações de limites",
+    "noneTitle": "Nenhuma conta para verificar",
+    "noneHint": "Nenhum agente ativado tem limites que o codeg consiga ler; veja o motivo abaixo.",
+    "masterTitle": "Verificar limites de assinatura",
+    "masterHint": "Lê os logins que os agentes guardam nesta máquina e pergunta os limites a cada fornecedor. As credenciais só são usadas pelo backend do codeg nesta máquina — nunca são armazenadas nem enviadas.",
+    "intervalTitle": "Atualizar a cada",
+    "intervalHint": "Atualiza automaticamente só enquanto a aba Limites ou o resumo da barra de status está visível. O endpoint de limites do Claude tem limite de requisições rígido: no mínimo a cada 15 minutos.",
+    "intervalOption": "{minutes} min",
+    "agentsTitle": "Por agente",
+    "agentsHint": "Para um agente desativado, as credenciais não são lidas nem os limites verificados.",
+    "agentSubscription": "Assinatura",
+    "agentProvider": "Provedor de modelos · {name}",
+    "done": "Concluído",
+    "resetLine": "O limite redefine às {time} ({relative})",
+    "resetLineSession": "O limite de 5 horas redefine às {time} ({relative})",
+    "resetLineWeekly": "O limite semanal redefine às {time} ({relative})",
+    "relHours": "em {hours} h {minutes} min",
+    "relMinutes": "em {minutes} min",
+    "viewLimits": "Ver limites",
+    "summaryTitle": "Limites da assinatura",
+    "summaryLabel": "Limites da assinatura — abrir a página de limites",
+    "openLimitsPage": "Abrir a página de limites",
+    "viewAllLimits": "Ver todos os limites",
+    "composerReset": "{window} · redefine às {time}",
+    "statusBarTitle": "Mostrar um resumo na barra de status",
+    "statusBarHint": "Mostra as duas janelas de limite mais apertadas."
   }
 }

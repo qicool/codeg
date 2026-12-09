@@ -71,6 +71,11 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
           shared-key: test-ubuntu-22.04-server
+      - name: Check workspace boundaries and tracing targets
+        working-directory: src-tauri
+        run: |
+          bash scripts/check-crate-boundaries.sh
+          python3 scripts/check_tracing_targets.py
       - name: Compile delegation tests
         working-directory: src-tauri
         run: |
@@ -86,13 +91,17 @@ jobs:
           ) &
           monitor_pid=$!
           trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
-          /usr/bin/time -v cargo test --locked --no-default-features --features server-bin --lib --no-run
+          /usr/bin/time -v cargo test --locked -p codeg-acp -p codeg-core -p codeg-protocol -p codeg-mcp --no-default-features --lib --no-run
       - name: Run delegation tests
         working-directory: src-tauri
         run: |
-          cargo test --locked --no-default-features --features server-bin --lib acp::delegation
-          cargo test --locked --no-default-features --features server-bin --lib acp::manager::tests::continuation_
-          cargo test --locked --no-default-features --features server-bin --lib acp::lifecycle
+          set -euo pipefail
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::delegation
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::manager::tests::continuation_
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::lifecycle
+          cargo test --locked -p codeg-protocol --lib
+          cargo test --locked -p codeg-mcp --lib
+          cargo test --locked -p codeg-core --no-default-features --lib process_tree
 
   build-installer:
     name: Windows x64 NSIS installer
@@ -206,16 +215,20 @@ jobs:
         working-directory: src-tauri
         shell: pwsh
         run: |
-          $features = @{
-            'codeg-server' = 'server-bin'
-            'codeg-mcp' = 'mcp-bin'
-            'codeg-computer-helper' = 'computer-helper'
-            'codeg-cli' = 'cli-bin'
-          }
-          foreach ($bin in @('codeg-server', 'codeg-mcp', 'codeg-computer-helper', 'codeg-cli')) {
-            cargo build --locked --release --bin $bin --no-default-features --features $features[$bin] --target x86_64-pc-windows-msvc
+          cargo build --locked --release -p codeg --bin codeg-server --no-default-features --features server-bin --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($bin in @('codeg-mcp', 'codeg-computer-helper', 'codeg-cli')) {
+            cargo build --locked --release -p $bin --no-default-features --target x86_64-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+      - name: Test Windows process tree cleanup
+        working-directory: src-tauri
+        run: |
+          cargo test --locked -p codeg-core --no-default-features --lib process_tree
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path vendor/kill_tree/Cargo.toml --lib common::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package and smoke test
         shell: pwsh
@@ -301,8 +314,9 @@ jobs:
         working-directory: src-tauri
         run: |
           set -euo pipefail
-          for pair in codeg-server:server-bin codeg-mcp:mcp-bin codeg-computer-helper:computer-helper codeg-cli:cli-bin; do
-            cargo build --locked --release --no-default-features --target x86_64-unknown-linux-gnu --bin "${pair%:*}" --features "${pair#*:}"
+          cargo build --locked --release -p codeg --bin codeg-server --no-default-features --features server-bin --target x86_64-unknown-linux-gnu
+          for bin in codeg-mcp codeg-computer-helper codeg-cli; do
+            cargo build --locked --release -p "$bin" --no-default-features --target x86_64-unknown-linux-gnu
           done
 
       - name: Package and smoke test

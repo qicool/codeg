@@ -278,6 +278,8 @@ import type {
   TokenUsageReport,
   TokenUsageSyncResult,
   TokenUsageSyncStatus,
+  UsageLimitsSettings,
+  UsageLimitsSnapshot,
 } from "./types"
 
 export async function listConversations(params?: {
@@ -5004,6 +5006,31 @@ export async function tokenUsageSync(
   return getTransport().call("token_usage_sync", { mode })
 }
 
+// Usage limits
+
+/** What the limits page draws; reads no vendor. */
+export async function usageLimitsSnapshot(): Promise<UsageLimitsSnapshot> {
+  return getTransport().call("usage_limits_snapshot")
+}
+
+/** Read the due reports (or only `ids`) in the background; answers with the
+ *  state the reads start from, then `usage-limits://updated` as each ends.
+ *  `manual` skips only the schedule, never a wait. */
+export async function usageLimitsRefresh(
+  options: { ids?: string[]; manual?: boolean } = {}
+): Promise<UsageLimitsSnapshot> {
+  return getTransport().call("usage_limits_refresh", {
+    ids: options.ids ?? null,
+    manual: options.manual ?? false,
+  })
+}
+
+export async function usageLimitsSaveSettings(
+  settings: UsageLimitsSettings
+): Promise<UsageLimitsSnapshot> {
+  return getTransport().call("usage_limits_save_settings", { settings })
+}
+
 // Automations
 
 export async function automationList(): Promise<Automation[]> {
@@ -7236,6 +7263,12 @@ export interface StagedRestore {
   restoredExternalPath?: string | null
   skippedConflicts: string[]
   refusedExternal?: RefusedExternal[]
+  /**
+   * Archive files not restored because their names can't be file names on
+   * this system (a Linux backup restored on Windows), as the archive names
+   * them. Absent when there were none.
+   */
+  skippedUnsupportedNames?: string[]
   /** Set when the requested external mode could not be honored. */
   externalDowngraded?: ExternalDowngrade | null
 }
