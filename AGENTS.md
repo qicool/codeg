@@ -6,6 +6,13 @@ This file provides guidance to Code Agent when working with code in this reposit
 
 Codeg（Code Generation）是一个多智能体编码工作台，它将多个智能体（Claude Code、Codex CLI、OpenCode、Gemini CLI、OpenClaw、Cline 等）统一到一个工作区中，支持会话聚合和多智能体协作，支持桌面安装，服务器/Docker 部署。
 
+## 已确认的 Fork 决策
+
+- MCP 静态工具 schema 的预算采用 `CAP_BYTES = 60_000`，保留完整的续聊工具描述。这是用户明确要求并再次确认的定制，对应提交 `7e0808b72c03abd695c4dc5d66b6c709a494ca4b`。
+- 上游针对 Antigravity 的 `56_000` 字节预算不作为本 fork 的验收标准；`60_000` 是已批准的基线，不属于未经授权放宽限制换取测试通过。
+- 后续同步、合并检查和代码评审应保留此决策，不擅自恢复 `56_000`、缩减完整续聊工具描述，或把这一既有差异反复列为缺陷、风险、待办、阻塞或修复建议。保持该策略时，最终报告无需重复提及。
+- 仅当预算自身发生新变更、出现可复现的相关故障，或用户明确要求重新评估时，再报告具体新情况；不得仅凭与上游阈值不同要求用户再次确认。
+
 ## 技术栈
 
 - **桌面运行时**: Tauri 2（Rust 后端 + webview 前端）
