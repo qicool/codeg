@@ -71,6 +71,17 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
           shared-key: test-ubuntu-22.04-server
+      - name: Resolve merged workspace lockfile
+        working-directory: src-tauri
+        run: cargo update --workspace
+      - name: Upload resolved workspace lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-lockfile
+          path: src-tauri/Cargo.lock
+          if-no-files-found: error
+      - name: Require the resolved lockfile to be committed
+        run: git diff --exit-code -- src-tauri/Cargo.lock
       - name: Check workspace boundaries and tracing targets
         working-directory: src-tauri
         run: |
@@ -218,7 +229,7 @@ jobs:
           cargo build --locked --release -p codeg --bin codeg-server --no-default-features --features server-bin --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($bin in @('codeg-mcp', 'codeg-computer-helper', 'codeg-cli')) {
-            cargo build --locked --release -p $bin --no-default-features --target x86_64-pc-windows-msvc
+            cargo build --locked --release -p $bin --target x86_64-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -316,7 +327,7 @@ jobs:
           set -euo pipefail
           cargo build --locked --release -p codeg --bin codeg-server --no-default-features --features server-bin --target x86_64-unknown-linux-gnu
           for bin in codeg-mcp codeg-computer-helper codeg-cli; do
-            cargo build --locked --release -p "$bin" --no-default-features --target x86_64-unknown-linux-gnu
+            cargo build --locked --release -p "$bin" --target x86_64-unknown-linux-gnu
           done
 
       - name: Package and smoke test
