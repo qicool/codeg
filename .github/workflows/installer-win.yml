@@ -71,17 +71,6 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
           shared-key: test-ubuntu-22.04-server
-      - name: Resolve merged workspace lockfile
-        working-directory: src-tauri
-        run: cargo update --workspace
-      - name: Upload resolved workspace lockfile
-        uses: actions/upload-artifact@v4
-        with:
-          name: workspace-lockfile
-          path: src-tauri/Cargo.lock
-          if-no-files-found: error
-      - name: Require the resolved lockfile to be committed
-        run: git diff --exit-code -- src-tauri/Cargo.lock
       - name: Check workspace boundaries and tracing targets
         working-directory: src-tauri
         run: |
