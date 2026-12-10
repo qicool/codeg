@@ -30,6 +30,14 @@ const shellOptions = vi.hoisted(() => [
 ])
 
 vi.mock("@/lib/api", () => ({
+  getConnectionPrewarmSettings: vi.fn(async () => ({
+    enabled: true,
+    per_key: 1,
+    max_connections: 5,
+    idle_secs: 900,
+    concurrency: 1,
+  })),
+  updateConnectionPrewarmSettings: vi.fn(async (v: unknown) => v),
   getConnectionRetentionSettings: vi.fn(async () => ({
     retention_secs: 86400,
   })),

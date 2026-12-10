@@ -2012,6 +2012,19 @@
     "exit": "結束 codeg",
     "actionFailed": "操作失敗：{message}"
   },
+  "ConnectionPrewarmSettings": {
+    "title": "新對話預連線",
+    "description": "為目前專案和 Agent 預先準備獨立空白對話。未領取連線單獨回收，不影響已使用對話的 24 小時保留。支援 Codex、OpenCode、CodeBuddy、DeepSeek Harness 和 Atlas。",
+    "enabled": "啟用預連線",
+    "perKey": "每個專案／Agent 的備用數",
+    "maxConnections": "備用連線總數上限",
+    "minutes": "未領取連線保留時間（分鐘）",
+    "concurrency": "背景同時初始化數量",
+    "save": "儲存",
+    "retry": "重試",
+    "saved": "已儲存",
+    "invalid": "每組 1–3，總數 1–20，保留 1–1440 分鐘，並行 1–4；每組數量和並行不能超過總數。"
+  },
   "ConnectionRetentionSettings": {
     "title": "Agent 連線保留",
     "description": "關閉分頁後保留閒置的 Codex、OpenCode、CodeBuddy、DeepSeek 和 Atlas（custom:atlas）連線，預設 24 小時，0 表示立即釋放。執行中的任務仍會保留；手動重新連線立即生效。僅在後端執行期間有效。",

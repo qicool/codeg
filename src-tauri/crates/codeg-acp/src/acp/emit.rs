@@ -82,7 +82,7 @@ pub async fn emit_with_state_built<F>(
 where
     F: FnOnce(&mut SessionState) -> Option<AcpEvent>,
 {
-    let (envelope_arc, stream, evicted, turn_file_jobs) = {
+    let (envelope_arc, stream, evicted, turn_file_jobs, prewarmed) = {
         let mut s = state.write().await;
         let Some(payload) = build(&mut s) else {
             return false;
@@ -96,8 +96,11 @@ where
         });
         let evicted = s.push_recent_event(Arc::clone(&envelope));
         let turn_file_jobs = std::mem::take(&mut s.turn_file_jobs);
-        (envelope, s.event_stream(), evicted, turn_file_jobs)
+        (envelope, s.event_stream(), evicted, turn_file_jobs, s.prewarmed)
     };
+    if prewarmed {
+        return true;
+    }
 
     // Office auto-preview: confirm the files this turn's tool calls named.
     // Filesystem work, so off the session lock and off the async workers.
@@ -212,6 +215,25 @@ mod tests {
             "win-test".to_string(),
             None,
         )))
+    }
+
+    #[tokio::test]
+    async fn prewarm_updates_snapshot_without_publishing_events() {
+        let state = fresh_state();
+        state.write().await.prewarmed = true;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        emit_with_state(&state, &emitter, AcpEvent::ConversationStatusChanged {
+            conversation_id: 7, status: ConversationStatus::PendingReview,
+        }).await;
+        assert_eq!(state.read().await.event_seq, 1);
+        assert!(rx.try_recv().is_err());
+        state.write().await.prewarmed = false;
+        emit_with_state(&state, &emitter, AcpEvent::ConversationStatusChanged {
+            conversation_id: 7, status: ConversationStatus::PendingReview,
+        }).await;
+        assert!(rx.try_recv().is_ok());
     }
 
     #[tokio::test]

@@ -2012,6 +2012,19 @@
     "exit": "Quitter codeg",
     "actionFailed": "Échec de l'action : {message}"
   },
+  "ConnectionPrewarmSettings": {
+    "title": "Préconnexions des nouvelles sessions",
+    "description": "Prépare des sessions vides indépendantes pour le projet et l’Agent actifs. Leur expiration est distincte de la conservation de 24 heures des sessions utilisées. Prend en charge Codex, OpenCode, CodeBuddy, DeepSeek Harness et Atlas.",
+    "enabled": "Activer les préconnexions",
+    "perKey": "Réserves par projet / Agent",
+    "maxConnections": "Limite totale de réserves",
+    "minutes": "Conservation des réserves (minutes)",
+    "concurrency": "Initialisations simultanées",
+    "save": "Enregistrer",
+    "retry": "Réessayer",
+    "saved": "Enregistré",
+    "invalid": "Par groupe 1–3, total 1–20, conservation 1–1440 minutes, simultanéité 1–4. Les limites par groupe et de simultanéité ne doivent pas dépasser le total."
+  },
   "ConnectionRetentionSettings": {
     "title": "Conservation des connexions",
     "description": "Conserve les connexions inactives Codex, OpenCode, CodeBuddy, DeepSeek et Atlas (custom:atlas) après fermeture des onglets. Par défaut : 24 heures ; 0 libère immédiatement. Préserve les tâches actives. Reconnexion immédiate. Backend en marche requis.",

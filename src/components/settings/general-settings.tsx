@@ -44,6 +44,7 @@ import { relaunchApp } from "@/lib/updater"
 import { toErrorMessage } from "@/lib/app-error"
 import { CloseBehaviorSettingsSection } from "@/components/settings/close-behavior-settings"
 import { ConnectionRetentionSettingsSection } from "@/components/settings/connection-retention-settings"
+import { ConnectionPrewarmSettingsSection } from "@/components/settings/connection-prewarm-settings"
 import { DesktopNotificationSettingsSection } from "@/components/settings/desktop-notification-settings"
 import { MentionPanelSettingsSection } from "@/components/settings/mention-panel-settings"
 import { NotificationSoundSettingsSection } from "@/components/settings/notification-sound-settings"
@@ -519,6 +520,7 @@ export function GeneralSettings() {
 
         <MentionPanelSettingsSection />
         <ConnectionRetentionSettingsSection />
+        <ConnectionPrewarmSettingsSection />
 
         <CloseBehaviorSettingsSection />
 

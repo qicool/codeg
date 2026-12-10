@@ -40,6 +40,8 @@ use crate::models::agent::AgentType;
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
 use crate::web::event_bridge::EventEmitter;
 
+include!("manager_prewarm.rs");
+
 /// Cap on the number of prompt-text chars kept in the `user_prompt_sent`
 /// preview. Past this, `truncate_str` keeps this many chars and appends a short
 /// `...` marker (so the rendered string can be a few chars longer). Bounds the
@@ -469,6 +471,7 @@ pub struct ConnectionManager {
     /// tests; in production initialized from env via
     /// `spawn_handshake_timeout_from_env`.
     spawn_handshake_timeout: Duration,
+    prewarm: Arc<Mutex<crate::acp::prewarm::PrewarmPool>>,
     /// Shared General Settings shell used by ACP terminal fallbacks. Cloned
     /// into each connection runtime so a setting update applies to existing
     /// model sessions as well as newly spawned ones.
@@ -772,6 +775,7 @@ impl ConnectionManager {
             draining: Arc::new(Mutex::new(Vec::new())),
             spawn_locks: Arc::new(Mutex::new(HashMap::new())),
             spawn_handshake_timeout: spawn_handshake_timeout_from_env(),
+            prewarm: Arc::new(Mutex::new(Default::default())),
             terminal_shell_config: TerminalShellRuntimeConfig::new(),
             delegation_injection: Arc::new(std::sync::OnceLock::new()),
             chat_channel: Arc::new(std::sync::OnceLock::new()),
@@ -793,6 +797,7 @@ impl ConnectionManager {
             draining: self.draining.clone(),
             spawn_locks: self.spawn_locks.clone(),
             spawn_handshake_timeout: self.spawn_handshake_timeout,
+            prewarm: self.prewarm.clone(),
             terminal_shell_config: self.terminal_shell_config.clone(),
             delegation_injection: self.delegation_injection.clone(),
             chat_channel: self.chat_channel.clone(),
@@ -880,6 +885,7 @@ impl ConnectionManager {
             draining: Arc::new(Mutex::new(Vec::new())),
             spawn_locks: Arc::new(Mutex::new(HashMap::new())),
             spawn_handshake_timeout: timeout,
+            prewarm: Arc::new(Mutex::new(Default::default())),
             terminal_shell_config: TerminalShellRuntimeConfig::new(),
             delegation_injection: Arc::new(std::sync::OnceLock::new()),
             chat_channel: Arc::new(std::sync::OnceLock::new()),
@@ -1124,6 +1130,9 @@ impl ConnectionManager {
         // empty connection list and then have one appear underneath it. Not
         // re-entrant: nothing reachable from here calls `spawn_agent` again.
         let _restore_guard = self.external_restore_lock.read().await;
+        if seed.prewarm_cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
+            return Err(AcpError::ProcessExited);
+        }
 
         // Connection dedup: when resuming an agent session (session_id is
         // Some), look for a live AgentConnection that already represents
@@ -1176,7 +1185,7 @@ impl ConnectionManager {
             });
         }
 
-        let connection_id = uuid::Uuid::new_v4().to_string();
+        let connection_id = seed.prewarm_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         tracing::info!(target: "codeg_lib::acp::manager", 
             "[ACP] spawning connection id={} owner_window={} agent={:?}",
             connection_id, owner_window_label, agent_type
@@ -1354,6 +1363,9 @@ impl ConnectionManager {
                 if state.status != ConnectionStatus::Connected {
                     continue;
                 }
+                if state.prewarmed {
+                    continue;
+                }
                 if teardown_blocker(&state, now, |child| connections.contains_key(child)).is_some()
                 {
                     continue;
@@ -1413,6 +1425,15 @@ impl ConnectionManager {
         fresh: &HashMap<AgentType, String>,
         kind: ConfigStaleKind,
     ) -> usize {
+        let stale_pool = {
+            let mut pool = self.prewarm.lock().await;
+            let ids: Vec<_> = pool.entries.values().filter(|e| fresh.contains_key(&e.key.agent)).map(|e| e.id.clone()).collect();
+            ids.into_iter().filter_map(|id| pool.entries.remove(&id)).collect::<Vec<_>>()
+        };
+        for entry in stale_pool {
+            entry.cancelled.cancel();
+            let _ = self.remove_connection(&entry.id, None).await;
+        }
         let mut targets = Vec::new();
         let mut stale_count = 0usize;
         {
@@ -1468,6 +1489,9 @@ impl ConnectionManager {
                 continue;
             }
             let state = conn.state.read().await;
+            if state.prewarmed {
+                continue;
+            }
             if state.external_id.as_deref() != Some(session_id) {
                 continue;
             }
@@ -3610,6 +3634,16 @@ impl ConnectionManager {
 
     #[codeg_macros::boxed_async]
     pub async fn disconnect(&self, conn_id: &str) -> Result<(), AcpError> {
+        if let Some(state) = self.get_state(conn_id).await {
+            let state = state.read().await;
+            if !state.prewarmed {
+                if let Some(cwd) = state.working_dir.clone() {
+                    let agent = state.agent_type;
+                    drop(state);
+                    self.invalidate_prewarm(agent, &cwd).await;
+                }
+            }
+        }
         self.remove_connection(conn_id, None).await.map(|_| ())
     }
 
@@ -3952,6 +3986,14 @@ impl ConnectionManager {
 
     #[codeg_macros::boxed_async]
     pub async fn disconnect_by_owner_window(&self, owner_window_label: &str) -> usize {
+        {
+            let mut pool = self.prewarm.lock().await;
+            pool.entries.retain(|_, entry| {
+                if entry.key.owner != owner_window_label { return true; }
+                entry.cancelled.cancel();
+                false
+            });
+        }
         let cmd_txs = {
             let mut connections = self.connections.lock().await;
             let ids: Vec<String> = connections
@@ -4081,6 +4123,14 @@ impl ConnectionManager {
     /// [`Self::lock_out_new_connections`] BEFORE calling, as `disconnect_all`'s
     /// shutdown caller does by construction.
     pub async fn disconnect_by_agent_type(&self, agent_type: AgentType) -> usize {
+        {
+            let mut pool = self.prewarm.lock().await;
+            pool.entries.retain(|_, entry| {
+                if entry.key.agent != agent_type { return true; }
+                entry.cancelled.cancel();
+                false
+            });
+        }
         let cmd_txs: Vec<tokio::sync::mpsc::Sender<ConnectionCommand>> = {
             let mut connections = self.connections.lock().await;
             let ids: Vec<String> = connections
@@ -4199,6 +4249,13 @@ impl ConnectionManager {
     /// that owns no process) is skipped.
     #[codeg_macros::boxed_async]
     pub async fn disconnect_all(&self) -> usize {
+        {
+            let mut pool = self.prewarm.lock().await;
+            pool.settings.enabled = false;
+            pool.slots.close();
+            for (_, entry) in pool.entries.drain() { entry.cancelled.cancel(); }
+            pool.retry_after.clear();
+        }
         let handles: Vec<(
             tokio::sync::mpsc::Sender<ConnectionCommand>,
             Arc<std::sync::atomic::AtomicU32>,
@@ -4294,6 +4351,9 @@ impl ConnectionManager {
 
         let mut result = Vec::with_capacity(entries.len());
         for (id, agent_type, state) in entries {
+            if state.read().await.prewarmed {
+                continue;
+            }
             result.push(ConnectionInfo {
                 id,
                 agent_type,

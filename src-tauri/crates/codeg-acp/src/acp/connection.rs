@@ -2832,6 +2832,8 @@ const ACP_CONNECTION_STACK_SIZE: usize = 8 * 1024 * 1024;
 /// agent starts, so the codeg-mcp companion it is given already knows.
 #[derive(Default)]
 pub struct SpawnSeed {
+    pub prewarm_id: Option<String>,
+    pub prewarm_cancel: Option<CancellationToken>,
     /// The root of a `codeg-cli` run.
     pub cli_root: Option<crate::cli_run::RootSeed>,
     /// The personal agent's own connection.
@@ -2880,6 +2882,7 @@ pub async fn spawn_agent_connection(
     // installer. The receiver is returned to `spawn_agent`, which holds the
     // per-session dedup lock until this rx fires (or times out / aborts).
     let session_started_rx = initial_state.install_session_started_signal();
+    initial_state.prewarmed = seed.prewarm_id.is_some();
     // Record what this launch's environment freezes before the state is shared:
     // the emit path and the preference replay both read it, and both run after
     // this point.
@@ -3105,7 +3108,7 @@ pub async fn spawn_agent_connection(
     prepend_own_cli_path(&mut terminal_base_env);
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<ConnectionCommand>(32);
-    let handshake = CancellationToken::new();
+    let handshake = seed.prewarm_cancel.unwrap_or_default();
     let conn_id = connection_id.clone();
     let emitter_clone = emitter.clone();
     let cleanup_connections = connections.clone();
@@ -3122,7 +3125,11 @@ pub async fn spawn_agent_connection(
     // Insert the entry BEFORE spawning the background task so that a
     // fast-failing `run_connection` can never remove it before it was
     // inserted (would otherwise leak the entry).
-    connections.lock().await.insert(
+    let mut connection_map = connections.lock().await;
+    if handshake.is_cancelled() {
+        return Err(AcpError::ConnectionNotFound(connection_id));
+    }
+    connection_map.insert(
         connection_id.clone(),
         AgentConnection {
             id: connection_id,
@@ -3138,6 +3145,7 @@ pub async fn spawn_agent_connection(
             child_pid,
         },
     );
+    drop(connection_map);
 
     // Drive `run_connection` on a dedicated, large-stack thread (see
     // ACP_CONNECTION_STACK_SIZE) rather than a Tokio worker task: its debug
@@ -9246,6 +9254,9 @@ async fn run_connection(
                 async move |req: RequestPermissionRequest,
                             responder: Responder<RequestPermissionResponse>,
                             cx: ConnectionTo<Agent>| {
+                    if state_inner.read().await.prewarmed {
+                        return Err(agent_client_protocol::util::internal_error("Preconnection requires interactive approval; use a normal connection"));
+                    }
                     // An approval gating codeg's OWN ask tool is a dialog asking
                     // permission to show a dialog; allow it so the user sees only
                     // the interactive question card (see

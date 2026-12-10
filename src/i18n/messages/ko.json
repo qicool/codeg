@@ -2012,6 +2012,19 @@
     "exit": "codeg 종료",
     "actionFailed": "작업 실패: {message}"
   },
+  "ConnectionPrewarmSettings": {
+    "title": "새 세션 사전 연결",
+    "description": "현재 프로젝트와 Agent에 독립적인 빈 세션을 준비합니다. 미사용 연결의 보관 시간은 기존 세션의 24시간 보관과 별개입니다. Codex, OpenCode, CodeBuddy, DeepSeek Harness, Atlas를 지원합니다.",
+    "enabled": "사전 연결 사용",
+    "perKey": "프로젝트 / Agent별 예비 연결 수",
+    "maxConnections": "전체 예비 연결 한도",
+    "minutes": "미사용 연결 보관 시간(분)",
+    "concurrency": "동시 백그라운드 초기화 수",
+    "save": "저장",
+    "retry": "다시 시도",
+    "saved": "저장됨",
+    "invalid": "그룹별 1–3, 전체 1–20, 보관 1–1440분, 동시 초기화 1–4. 그룹 및 동시 초기화 수는 전체 한도 이하여야 합니다."
+  },
   "ConnectionRetentionSettings": {
     "title": "Agent 연결 유지",
     "description": "탭 종료 후 유휴 Codex, OpenCode, CodeBuddy, DeepSeek, Atlas(custom:atlas) 연결을 유지합니다. 기본 24시간, 0은 즉시 해제. 실행 중 작업은 유지하며 재연결은 즉시 적용됩니다. 백엔드 실행 중에만 유효합니다.",

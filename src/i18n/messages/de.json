@@ -2012,6 +2012,19 @@
     "exit": "codeg beenden",
     "actionFailed": "Aktion fehlgeschlagen: {message}"
   },
+  "ConnectionPrewarmSettings": {
+    "title": "Vorverbindungen für neue Sitzungen",
+    "description": "Bereitet unabhängige leere Sitzungen für das aktive Projekt und den Agent vor. Unbenutzte Reserven verfallen unabhängig von der 24-Stunden-Aufbewahrung. Unterstützt Codex, OpenCode, CodeBuddy, DeepSeek Harness und Atlas.",
+    "enabled": "Vorverbindungen aktivieren",
+    "perKey": "Reserven pro Projekt / Agent",
+    "maxConnections": "Gesamtlimit der Reserven",
+    "minutes": "Aufbewahrung unbenutzter Reserven (Minuten)",
+    "concurrency": "Parallele Hintergrundinitialisierungen",
+    "save": "Speichern",
+    "retry": "Erneut versuchen",
+    "saved": "Gespeichert",
+    "invalid": "Pro Gruppe 1–3, insgesamt 1–20, Aufbewahrung 1–1440 Minuten, parallel 1–4. Gruppen- und Parallelitätslimit dürfen das Gesamtlimit nicht überschreiten."
+  },
   "ConnectionRetentionSettings": {
     "title": "Agent-Verbindungen beibehalten",
     "description": "Inaktive Codex-, OpenCode-, CodeBuddy-, DeepSeek- und Atlas-Verbindungen (custom:atlas) nach dem Schließen von Tabs behalten. Standard: 24 Stunden; 0 gibt sofort frei. Laufende Aufgaben bleiben erhalten. Neuverbinden erfolgt sofort. Nur bei laufendem Backend.",

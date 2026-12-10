@@ -901,6 +901,7 @@ pub async fn handle_resume(
         Some(conv.id),
         None,
         BTreeMap::new(),
+        false,
     )
     .await
     {
@@ -1553,6 +1554,7 @@ async fn spawn_chat_connection_for_conversation(
         Some(conv.id),
         None,
         BTreeMap::new(),
+        false,
     )
     .await
     .map_err(|e| e.to_string())?;

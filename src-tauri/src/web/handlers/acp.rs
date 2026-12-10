@@ -81,6 +81,23 @@ pub struct AcpConnectParams {
     pub conversation_id: Option<i32>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPrewarmParams {
+    pub agent_type: AgentType,
+    pub working_dir: String,
+    pub preferred_mode_id: Option<String>,
+    pub preferred_config_values: Option<BTreeMap<String, String>>,
+}
+
+pub async fn acp_prewarm(Extension(state): Extension<Arc<AppState>>, Json(params): Json<AcpPrewarmParams>) -> Result<Json<()>, AppCommandError> {
+    acp_commands::acp_prewarm_core(&state.connection_manager, &state.db, &state.data_dir,
+        params.agent_type, params.working_dir, "web".to_string(), state.emitter.clone(),
+        params.preferred_mode_id, params.preferred_config_values.unwrap_or_default()).await
+        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    Ok(Json(()))
+}
+
 pub async fn acp_connect(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpConnectParams>,
@@ -117,6 +134,7 @@ pub async fn acp_connect(
         params.conversation_id,
         params.preferred_mode_id,
         params.preferred_config_values.unwrap_or_default(),
+        true,
     )
     .await
     .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;

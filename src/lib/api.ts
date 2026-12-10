@@ -316,6 +316,42 @@ export async function getSidebarData(): Promise<SidebarData> {
 }
 
 // ACP commands
+export interface ConnectionPrewarmSettings {
+  enabled: boolean
+  per_key: number
+  max_connections: number
+  idle_secs: number
+  concurrency: number
+}
+
+export async function getConnectionPrewarmSettings(): Promise<ConnectionPrewarmSettings> {
+  return getTransport().call("get_connection_prewarm_settings")
+}
+
+export async function updateConnectionPrewarmSettings(
+  settings: ConnectionPrewarmSettings
+): Promise<ConnectionPrewarmSettings> {
+  const saved = await getTransport().call<ConnectionPrewarmSettings>(
+    "update_connection_prewarm_settings",
+    { settings }
+  )
+  window.dispatchEvent(new Event("codeg:prewarm-settings-changed"))
+  return saved
+}
+
+export async function acpPrewarm(
+  agentType: AgentType,
+  workingDir: string,
+  preferredModeId?: string | null,
+  preferredConfigValues?: Record<string, string> | null
+): Promise<void> {
+  return getTransport().call("acp_prewarm", {
+    agentType,
+    workingDir,
+    preferredModeId: preferredModeId ?? null,
+    preferredConfigValues: preferredConfigValues ?? null,
+  })
+}
 
 export async function acpConnect(
   agentType: AgentType,

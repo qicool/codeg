@@ -2012,6 +2012,19 @@
     "exit": "codeg を終了",
     "actionFailed": "操作に失敗しました: {message}"
   },
+  "ConnectionPrewarmSettings": {
+    "title": "新規セッションの事前接続",
+    "description": "現在のプロジェクトと Agent 用に独立した空のセッションを準備します。未使用接続の保持期間は使用済みセッションの24時間保持とは別です。対象: Codex、OpenCode、CodeBuddy、DeepSeek Harness、Atlas。",
+    "enabled": "事前接続を有効化",
+    "perKey": "プロジェクト／Agent ごとの予備数",
+    "maxConnections": "予備接続の合計上限",
+    "minutes": "未使用接続の保持時間（分）",
+    "concurrency": "バックグラウンド初期化の並列数",
+    "save": "保存",
+    "retry": "再試行",
+    "saved": "保存しました",
+    "invalid": "予備数1–3、合計1–20、保持1–1440分、並列数1–4。予備数と並列数は合計以下にしてください。"
+  },
   "ConnectionRetentionSettings": {
     "title": "Agent 接続の保持",
     "description": "タブを閉じた後、Codex、OpenCode、CodeBuddy、DeepSeek、Atlas（custom:atlas）の待機接続を保持します。既定24時間、0で即時解放。実行中の作業は保持し、再接続は即時実行します。バックエンド稼働中のみ有効。",
