@@ -56,7 +56,7 @@ impl Killable for Killer {
 pub(crate) struct KillerBuilder {}
 
 impl KillableBuildable for KillerBuilder {
-    fn new_killable(&self, _config: &Config) -> Result<Killer> {
+    fn new_killable(&self, _config: &Config) -> Result<impl Killable> {
         Ok(Killer {})
     }
 }

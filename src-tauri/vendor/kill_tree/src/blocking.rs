@@ -49,6 +49,8 @@ use crate::windows as imp;
 ///
 /// ## `Unix`
 /// Returned when the `libc` API used internally fails.  
+// Codeg's ban on direct calls applies to callers, not this library's wrapper.
+#[allow(clippy::disallowed_methods)]
 pub fn kill_tree(process_id: ProcessId) -> Result<Outputs> {
     kill_tree_with_config(process_id, &Config::default())
 }
