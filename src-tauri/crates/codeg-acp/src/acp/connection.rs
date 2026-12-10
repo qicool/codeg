@@ -41294,7 +41294,7 @@ mod tests {
             });
             let (bind, binding) = oneshot::channel();
             let run = HandshakeRun::start_binding(client_end, None, Some(binding)).await;
-            assert_eq!(agent.seen.recv().await.as_deref(), Some("initialize"));
+            assert_eq!(agent.next_request().await, "initialize");
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while !run.state.read().await.prewarm_ready {
                     tokio::task::yield_now().await;
@@ -41309,7 +41309,7 @@ mod tests {
                 values: BTreeMap::new(),
             }).ok().unwrap();
             agent.open_session.notify_one();
-            assert_eq!(agent.seen.recv().await.as_deref(), Some(if old_history.is_some() { "session/load" } else { "session/new" }));
+            assert_eq!(agent.next_request().await, if old_history.is_some() { "session/load" } else { "session/new" });
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while !run.state.read().await.selectors_ready {
                     tokio::task::yield_now().await;
@@ -41331,7 +41331,7 @@ mod tests {
         let mut agent = HandshakeAgent::start(agent_end, HandshakeScript::default());
         let (_bind, binding) = oneshot::channel();
         let run = HandshakeRun::start_binding(client_end, None, Some(binding)).await;
-        assert_eq!(agent.seen.recv().await.as_deref(), Some("initialize"));
+        assert_eq!(agent.next_request().await, "initialize");
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !run.state.read().await.prewarm_ready {
                 tokio::task::yield_now().await;
@@ -41339,7 +41339,7 @@ mod tests {
         }).await.unwrap();
         run.handshake.cancel();
         let (result, _) = run.ended().await;
-        assert!(result.is_err());
+        assert!(result.is_ok(), "cancelling an unused connection is a clean shutdown");
         assert!(agent.seen.try_recv().is_err());
         agent.closed().await;
     }
