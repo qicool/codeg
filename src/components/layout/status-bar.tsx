@@ -10,6 +10,7 @@ import { StatusBarWebService } from "@/components/layout/status-bar-web-service"
 import { CommandDropdown } from "@/components/layout/command-dropdown"
 import { StatusBarSrn } from "@/components/layout/status-bar-srn"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { StatusBarAgentReconnect } from "@/components/chat/composer-connection-status"
 
 export function StatusBar() {
   const isMobile = useIsMobile()
@@ -37,6 +38,7 @@ export function StatusBar() {
           <StatusBarMcp />
           <StatusBarWebService />
           <StatusBarAlerts />
+          <StatusBarAgentReconnect />
         </div>
       </div>
     )
@@ -90,6 +92,7 @@ export function StatusBar() {
             HTTP right now, and how far. Local desktop only. */}
         <StatusBarWebService />
         <StatusBarAlerts />
+        <StatusBarAgentReconnect />
       </div>
     </div>
   )

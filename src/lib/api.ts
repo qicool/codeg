@@ -2046,6 +2046,22 @@ export async function getSystemTerminalSettings(): Promise<SystemTerminalSetting
   return getTransport().call("get_system_terminal_settings")
 }
 
+export interface ConnectionRetentionSettings {
+  retention_secs: number
+}
+
+export async function getConnectionRetentionSettings(): Promise<ConnectionRetentionSettings> {
+  return getTransport().call("get_connection_retention_settings")
+}
+
+export async function updateConnectionRetentionSettings(
+  settings: ConnectionRetentionSettings
+): Promise<ConnectionRetentionSettings> {
+  return getTransport().call("update_connection_retention_settings", {
+    settings,
+  })
+}
+
 export async function updateSystemTerminalSettings(
   settings: SystemTerminalSettings
 ): Promise<SystemTerminalSettings> {

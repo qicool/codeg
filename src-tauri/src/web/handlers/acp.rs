@@ -165,7 +165,7 @@ pub async fn acp_disconnect(
     let manager = &state.connection_manager;
     let result = if params.only_if_idle {
         manager
-            .release_idle(&params.connection_id, chrono::Utc::now())
+            .release_passive(&params.connection_id)
             .await
             .map(Some)
     } else {

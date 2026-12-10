@@ -527,6 +527,8 @@ mod group_12 {
         crate::commands::system_settings::get_system_language_settings,
         crate::commands::system_settings::update_system_language_settings,
         crate::commands::system_settings::get_system_terminal_settings,
+        crate::commands::system_settings::get_connection_retention_settings,
+        crate::commands::system_settings::update_connection_retention_settings,
         crate::commands::system_settings::update_system_terminal_settings,
         crate::commands::system_settings::get_available_terminal_shells,
         crate::commands::system_settings::probe_terminal_shell_path,

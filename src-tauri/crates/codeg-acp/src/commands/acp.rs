@@ -13798,7 +13798,7 @@ pub async fn acp_disconnect(
 ) -> Result<Option<bool>, AcpError> {
     if only_if_idle == Some(true) {
         return manager
-            .release_idle(&connection_id, chrono::Utc::now())
+            .release_passive(&connection_id)
             .await
             .map(Some);
     }

@@ -25,6 +25,88 @@ use crate::terminal::manager::resolve_shell;
 pub(crate) use super::system_settings_store::*;
 
 pub(crate) const SYSTEM_TERMINAL_SETTINGS_KEY: &str = "system_terminal_settings";
+const CONNECTION_RETENTION_SETTINGS_KEY: &str = "connection_retention_settings";
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ConnectionRetentionSettings {
+    pub retention_secs: u64,
+}
+
+impl Default for ConnectionRetentionSettings {
+    fn default() -> Self {
+        Self {
+            retention_secs: crate::acp::retention::DEFAULT_RETENTION_SECS,
+        }
+    }
+}
+
+fn validate_connection_retention(
+    settings: &ConnectionRetentionSettings,
+) -> Result<(), AppCommandError> {
+    if settings.retention_secs > crate::acp::retention::MAX_RETENTION_SECS {
+        return Err(AppCommandError::invalid_input(
+            "Connection retention must be between 0 and 2592000 seconds",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn load_connection_retention_settings(
+    conn: &DatabaseConnection,
+) -> Result<ConnectionRetentionSettings, AppCommandError> {
+    let Some(raw) = app_metadata_service::get_value(conn, CONNECTION_RETENTION_SETTINGS_KEY)
+        .await
+        .map_err(AppCommandError::from)?
+    else {
+        return Ok(ConnectionRetentionSettings::default());
+    };
+    let settings: ConnectionRetentionSettings = serde_json::from_str(&raw).map_err(|err| {
+        AppCommandError::configuration_invalid("Invalid stored connection retention")
+            .with_detail(err.to_string())
+    })?;
+    validate_connection_retention(&settings)?;
+    Ok(settings)
+}
+
+pub async fn apply_persisted_connection_retention(conn: &DatabaseConnection) {
+    match load_connection_retention_settings(conn).await {
+        Ok(settings) => crate::acp::retention::set_retention_secs(settings.retention_secs),
+        Err(err) => tracing::warn!("[settings] failed to load connection retention: {err}"),
+    }
+}
+
+pub(crate) async fn set_connection_retention_settings_core(
+    conn: &DatabaseConnection,
+    settings: ConnectionRetentionSettings,
+) -> Result<ConnectionRetentionSettings, AppCommandError> {
+    validate_connection_retention(&settings)?;
+    let raw = serde_json::to_string(&settings).map_err(|err| {
+        AppCommandError::invalid_input("Invalid connection retention").with_detail(err.to_string())
+    })?;
+    app_metadata_service::upsert_value(conn, CONNECTION_RETENTION_SETTINGS_KEY, &raw)
+        .await
+        .map_err(AppCommandError::from)?;
+    crate::acp::retention::set_retention_secs(settings.retention_secs);
+    Ok(settings)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn get_connection_retention_settings(
+    db: State<'_, AppDatabase>,
+) -> Result<ConnectionRetentionSettings, AppCommandError> {
+    load_connection_retention_settings(&db.conn).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn update_connection_retention_settings(
+    settings: ConnectionRetentionSettings,
+    db: State<'_, AppDatabase>,
+) -> Result<ConnectionRetentionSettings, AppCommandError> {
+    set_connection_retention_settings_core(&db.conn, settings).await
+}
+
 #[cfg(feature = "tauri-runtime")]
 pub(crate) const SYSTEM_CLOSE_BEHAVIOR_SETTINGS_KEY: &str = "system_close_behavior_settings";
 #[cfg(feature = "tauri-runtime")]
@@ -975,6 +1057,40 @@ mod tests {
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::web::event_bridge::EventEmitter;
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn connection_retention_defaults_validates_and_persists() {
+        let db = fresh_in_memory_db().await;
+        assert_eq!(
+            load_connection_retention_settings(&db.conn).await.unwrap(),
+            ConnectionRetentionSettings::default()
+        );
+        let invalid = ConnectionRetentionSettings {
+            retention_secs: 2_592_001,
+        };
+        assert!(set_connection_retention_settings_core(&db.conn, invalid)
+            .await
+            .is_err());
+        assert_eq!(
+            load_connection_retention_settings(&db.conn).await.unwrap(),
+            ConnectionRetentionSettings::default()
+        );
+        let before = crate::acp::retention::retention_secs();
+        for secs in [0, 3600, 86_400] {
+            let settings = ConnectionRetentionSettings {
+                retention_secs: secs,
+            };
+            set_connection_retention_settings_core(&db.conn, settings.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                load_connection_retention_settings(&db.conn).await.unwrap(),
+                settings
+            );
+            assert_eq!(crate::acp::retention::retention_secs(), secs);
+        }
+        crate::acp::retention::set_retention_secs(before);
+    }
 
     /// Every terminal-settings save writes `FORCE_COMMAND_COLOR`, a PROCESS
     /// global — so two of these tests running concurrently (the default) would

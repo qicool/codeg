@@ -184,6 +184,10 @@ jobs:
       contents: read
     env:
       NODE_OPTIONS: --max-old-space-size=4096
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      INSTA_UPDATE: "no"
     steps:
       - uses: actions/checkout@v4
 
@@ -199,6 +203,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Enlarge the pagefile for server tests
+        uses: al-cheb/configure-pagefile-action@v1.5
+        with:
+          minimum-size: 16GB
+          disk-root: "C:"
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -208,8 +219,27 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check and test frontend
+        run: |
+          pnpm lint .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm browser:agent:check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm browser:agent:types
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build frontend
         run: pnpm build
+
+      - name: Test and lint server workspace
+        working-directory: src-tauri
+        run: |
+          cargo test --locked -p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --no-default-features --features codeg/server-bin --lib --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked -p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --no-default-features --features codeg/server-bin --lib --bins -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build server and companions
         working-directory: src-tauri

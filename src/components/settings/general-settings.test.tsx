@@ -30,6 +30,10 @@ const shellOptions = vi.hoisted(() => [
 ])
 
 vi.mock("@/lib/api", () => ({
+  getConnectionRetentionSettings: vi.fn(async () => ({
+    retention_secs: 86400,
+  })),
+  updateConnectionRetentionSettings: vi.fn(async (v: unknown) => v),
   getSystemTerminalSettings: vi.fn(async () => ({
     default_shell: null,
     colorize_command_output: false,

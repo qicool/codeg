@@ -1328,12 +1328,20 @@ impl ConnectionManager {
     /// `idle_timeout`. `Prompting` connections are always preserved (a turn is
     /// in flight). Returns the number of connections that were disconnected.
     pub async fn sweep_idle(&self, idle_timeout: Duration) -> usize {
+        self.sweep_idle_with_retention(idle_timeout, false).await
+    }
+
+    pub async fn sweep_retained(&self, idle_timeout: Duration) -> usize {
+        self.sweep_idle_with_retention(idle_timeout, true).await
+    }
+
+    async fn sweep_idle_with_retention(&self, idle_timeout: Duration, retain: bool) -> usize {
         let now = chrono::Utc::now();
         let timeout = match chrono::Duration::from_std(idle_timeout) {
             Ok(d) => d,
             Err(_) => return 0,
         };
-        let to_disconnect: Vec<String> = {
+        let to_disconnect = {
             let connections = self.connections.lock().await;
             let mut victims = Vec::new();
             for (id, conn) in connections.iter() {
@@ -1351,15 +1359,28 @@ impl ConnectionManager {
                     continue;
                 }
                 let elapsed = now.signed_duration_since(state.last_activity_at);
-                if elapsed >= timeout {
-                    victims.push(id.clone());
+                // Keep a heartbeat grace period for short/zero retention:
+                // an open view touches every 30s, not continuously. Passive
+                // tab close can still release immediately when configured 0.
+                let effective = if retain {
+                    chrono::Duration::from_std(
+                        crate::acp::retention::timeout_for(conn.agent_type, idle_timeout)
+                            .max(idle_timeout),
+                    )
+                    .unwrap_or(timeout)
+                } else {
+                    timeout
+                };
+                if elapsed >= effective {
+                    victims.push((id.clone(), now - effective));
                 }
             }
             victims
         };
         let mut disconnected = 0;
-        for id in to_disconnect {
-            if matches!(self.release_idle(&id, now - timeout).await, Ok(true)) {
+        for (id, deadline) in to_disconnect {
+            let result = self.release_idle(&id, deadline).await;
+            if matches!(result, Ok(true)) {
                 tracing::info!(target: "codeg_lib::acp::manager", "[ACP] idle sweep disconnected connection={}", id);
                 disconnected += 1;
             }
@@ -3590,6 +3611,33 @@ impl ConnectionManager {
     #[codeg_macros::boxed_async]
     pub async fn disconnect(&self, conn_id: &str) -> Result<(), AcpError> {
         self.remove_connection(conn_id, None).await.map(|_| ())
+    }
+
+    /// A disappearing view is not a request to stop its agent. Keep supported
+    /// sessions discoverable until their configured idle retention expires.
+    #[codeg_macros::boxed_async]
+    pub async fn release_passive(&self, conn_id: &str) -> Result<bool, AcpError> {
+        let timeout = {
+            let connections = self.connections.lock().await;
+            let Some(conn) = connections.get(conn_id) else {
+                return Ok(true);
+            };
+            let status = conn.state.read().await.status.clone();
+            if matches!(
+                status,
+                ConnectionStatus::Connected | ConnectionStatus::Prompting
+            ) {
+                crate::acp::retention::timeout_for(conn.agent_type, Duration::ZERO)
+            } else {
+                // Failed/unfinished handshakes are not reusable sessions.
+                Duration::ZERO
+            }
+        };
+        self.release_idle(
+            conn_id,
+            chrono::Utc::now() - chrono::Duration::from_std(timeout).unwrap_or_default(),
+        )
+        .await
     }
 
     /// Passive releases recheck the authoritative state while removing the
@@ -10259,6 +10307,109 @@ mod tests {
         let state = mgr.get_state(conn_id).await.expect("connection exists");
         let mut s = state.write().await;
         s.last_activity_at = chrono::Utc::now() - chrono::Duration::seconds(secs_ago);
+    }
+
+    #[tokio::test]
+    async fn passive_release_retains_supported_sessions_and_reuses_only_the_same_identity() {
+        for agent in [
+            AgentType::Codex,
+            AgentType::OpenCode,
+            AgentType::CodeBuddy,
+            AgentType::DeepSeek,
+            AgentType::custom("atlas").unwrap(),
+        ] {
+            let mgr = ConnectionManager::new();
+            let cwd = PathBuf::from("/retained-project");
+            insert_fake_connection(
+                &mgr,
+                "retained",
+                agent,
+                Some(cwd.clone()),
+                EventEmitter::Noop,
+            )
+            .await;
+            let state = mgr.get_state("retained").await.unwrap();
+            state.write().await.external_id = Some("session-1".into());
+            backdate_last_activity(&mgr, "retained", 600).await;
+            assert!(!mgr.release_passive("retained").await.unwrap());
+            assert_eq!(mgr.sweep_retained(Duration::from_secs(180)).await, 0);
+            assert_eq!(
+                mgr.find_connection_for_reuse(agent, Some(&cwd), Some("session-1"))
+                    .await
+                    .as_deref(),
+                Some("retained")
+            );
+            assert!(mgr
+                .find_connection_for_reuse(agent, Some(&cwd), None)
+                .await
+                .is_none());
+            let other_cwd = PathBuf::from("/other-project");
+            assert!(mgr
+                .find_connection_for_reuse(agent, Some(&other_cwd), Some("session-1"))
+                .await
+                .is_none());
+            assert!(mgr
+                .find_connection_for_reuse(agent, Some(&cwd), Some("session-2"))
+                .await
+                .is_none());
+            assert!(mgr
+                .find_connection_for_reuse(AgentType::ClaudeCode, Some(&cwd), Some("session-1"))
+                .await
+                .is_none());
+            // Manual restart bypasses both the retention deadline and idle gate.
+            mgr.disconnect("retained").await.unwrap();
+            assert!(mgr.get_state("retained").await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn retained_sweep_expires_idle_sessions_but_preserves_work_and_heartbeats() {
+        let mgr = ConnectionManager::new();
+        for id in [
+            "expired",
+            "busy",
+            "visible",
+            "legacy",
+            "atlas-expired",
+            "atlas-busy",
+            "atlas-visible",
+        ] {
+            let agent = if id == "legacy" {
+                AgentType::ClaudeCode
+            } else if id.starts_with("atlas-") {
+                AgentType::custom("atlas").unwrap()
+            } else {
+                AgentType::Codex
+            };
+            insert_fake_connection(&mgr, id, agent, None, EventEmitter::Noop).await;
+            backdate_last_activity(&mgr, id, 90_000).await;
+        }
+        let busy = mgr.get_state("busy").await.unwrap();
+        busy.write().await.status = ConnectionStatus::Prompting;
+        let atlas_busy = mgr.get_state("atlas-busy").await.unwrap();
+        atlas_busy.write().await.status = ConnectionStatus::Prompting;
+        assert!(mgr.touch("visible").await);
+        assert!(mgr.touch("atlas-visible").await);
+        assert_eq!(mgr.sweep_retained(Duration::from_secs(180)).await, 3);
+        assert!(mgr.get_state("expired").await.is_none());
+        assert!(mgr.get_state("legacy").await.is_none());
+        assert!(mgr.get_state("visible").await.is_some());
+        assert!(!mgr.release_passive("busy").await.unwrap());
+        assert!(mgr.get_state("atlas-expired").await.is_none());
+        assert!(mgr.get_state("atlas-visible").await.is_some());
+        assert!(!mgr.release_passive("atlas-busy").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn passive_release_does_not_cache_failed_or_unfinished_handshakes() {
+        for agent in [AgentType::Codex, AgentType::custom("atlas").unwrap()] {
+            for status in [ConnectionStatus::Connecting, ConnectionStatus::Error] {
+                let mgr = ConnectionManager::new();
+                insert_fake_connection(&mgr, "failed", agent, None, EventEmitter::Noop).await;
+                mgr.get_state("failed").await.unwrap().write().await.status = status;
+                assert!(mgr.release_passive("failed").await.unwrap());
+            }
+        }
     }
 
     #[tokio::test]

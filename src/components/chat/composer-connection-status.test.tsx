@@ -16,6 +16,7 @@ const fake = vi.hoisted(() => {
     // a disconnected composer — teardown REMOVES the entry, it doesn't park a
     // "disconnected" one.
     conn: undefined as ConnectionState | undefined,
+    activeKey: "tab-1" as string | null,
     /** Why the last connect failed (the store's side table). */
     connectError: undefined as ConnectErrorInfo | undefined,
     reconnectInfo: null as {
@@ -37,12 +38,15 @@ const fake = vi.hoisted(() => {
       getConnection: () => state.conn,
       getConnectPending: () => undefined,
       getConnectError: () => state.connectError,
-      getActiveKey: () => null,
+      getActiveKey: () => state.activeKey,
       subscribeKey: (_key: string, cb: () => void) => {
         state.listeners.add(cb)
         return () => state.listeners.delete(cb)
       },
-      subscribeActiveKey: () => () => {},
+      subscribeActiveKey: (cb: () => void) => {
+        state.listeners.add(cb)
+        return () => state.listeners.delete(cb)
+      },
     },
     actions: {
       reconnect: (key: string) => {
@@ -59,7 +63,10 @@ vi.mock("@/contexts/acp-connections-context", () => ({
   useAcpActions: () => fake.actions,
 }))
 
-import { ComposerConnectionStatus } from "./composer-connection-status"
+import {
+  ComposerConnectionStatus,
+  StatusBarAgentReconnect,
+} from "./composer-connection-status"
 
 const copy = enMessages.Folder.statusBar.connection
 
@@ -109,6 +116,7 @@ describe("ComposerConnectionStatus", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     fake.state.conn = connected()
+    fake.state.activeKey = "tab-1"
     fake.state.connectError = undefined
     fake.state.reconnectInfo = {
       agentType: "claude_code",
@@ -167,6 +175,66 @@ describe("ComposerConnectionStatus", () => {
     ).toBeInTheDocument()
     // The panel is a popover — nothing is rendered until the trigger is used.
     expect(screen.queryByText(copy.workingDir)).not.toBeInTheDocument()
+  })
+
+  it.each(["claude_code", "custom:atlas"])(
+    "reconnects the focused %s tab directly from the window action",
+    async (agentType) => {
+      fake.state.conn = connected({ agentType })
+      fake.state.reconnectInfo = { ...fake.state.reconnectInfo!, agentType }
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <StatusBarAgentReconnect />
+        </NextIntlClientProvider>
+      )
+      await userEvent.click(
+        screen.getByRole("button", { name: copy.reconnect })
+      )
+      expect(fake.state.reconnectedKeys).toEqual(["tab-1"])
+      act(() => {
+        fake.state.activeKey = "tab-2"
+        for (const cb of fake.state.listeners) cb()
+      })
+      await userEvent.click(
+        screen.getByRole("button", { name: copy.reconnect })
+      )
+      expect(fake.state.reconnectedKeys).toEqual(["tab-1", "tab-2"])
+    }
+  )
+
+  it("disables the window action without a focused conversation", () => {
+    fake.state.activeKey = null
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <StatusBarAgentReconnect />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByRole("button", { name: copy.reconnect })).toBeDisabled()
+  })
+
+  it("shows interruption and pending state on the direct action", async () => {
+    fake.state.conn = connected({ status: "prompting" })
+    let finish: (() => void) | undefined
+    fake.state.reconnect = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = () => resolve(true)
+        })
+    )
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ComposerConnectionStatus tabId="tab-1" quickReconnect />
+      </NextIntlClientProvider>
+    )
+    const button = screen.getByRole("button", { name: copy.reconnect })
+    expect(button.title).toContain(copy.reconnectInterrupts)
+    await userEvent.click(button)
+    expect(
+      screen.getByRole("button", { name: copy.reconnecting })
+    ).toBeDisabled()
+    finish?.()
+    await waitFor(() => expect(button).toBeEnabled())
+    expect(fake.state.reconnect).toHaveBeenCalledTimes(1)
   })
 
   it("names the agent and its live details once opened", async () => {

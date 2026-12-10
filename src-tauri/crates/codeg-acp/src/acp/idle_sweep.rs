@@ -10,7 +10,10 @@ use std::time::Duration;
 
 use crate::acp::manager::ConnectionManager;
 
-/// Default idle threshold (3 minutes). Override at startup via
+/// Fallback idle threshold (3 minutes) for agents without retained sessions.
+/// Codex, OpenCode, CodeBuddy and DeepSeek use the connection-retention setting
+/// (24 hours by default), with this threshold as a heartbeat grace period.
+/// Override the fallback at startup via
 /// `CODEG_ACP_IDLE_TIMEOUT_SECS`. The sweep only runs against
 /// connections in `Connected` state with no `pending_permission`, and
 /// `last_activity_at` is bumped on every emit and on every frontend
@@ -36,7 +39,7 @@ pub fn idle_timeout_from_env() -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-/// Long-running task that calls `ConnectionManager::sweep_idle` on a
+/// Long-running task that calls `ConnectionManager::sweep_retained` on a
 /// fixed interval. The caller spawns the returned future onto whichever
 /// runtime they manage (`tokio::spawn` from inside an async context,
 /// `tauri::async_runtime::spawn` from a Tauri `setup` callback that runs
@@ -57,7 +60,7 @@ pub async fn idle_sweep_task(
     ticker.tick().await;
     loop {
         ticker.tick().await;
-        let n = manager.sweep_idle(idle_timeout).await;
+        let n = manager.sweep_retained(idle_timeout).await;
         if n > 0 {
             tracing::info!(target: "codeg_lib::acp::idle_sweep", "[ACP] idle sweep disconnected {n} connection(s)");
         }

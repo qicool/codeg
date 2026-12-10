@@ -90,7 +90,13 @@ function DetailRow({ label, value }: { label: string; value: string }) {
  * the store holds no entry at all and the params come from what `connect()` last
  * recorded for this key (see `AcpActionsValue.reconnect`).
  */
-export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
+export function ComposerConnectionStatus({
+  tabId,
+  quickReconnect = false,
+}: {
+  tabId: string | null
+  quickReconnect?: boolean
+}) {
   const t = useTranslations("Folder.statusBar.connection")
   const store = useConnectionStore()
   const { reconnect, getReconnectInfo } = useAcpActions()
@@ -182,7 +188,8 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
 
   // Only resolved while the popover is open: a closed trigger has no use for it,
   // and this reads a provider ref rather than subscribed state.
-  const reconnectInfo = open && tabId ? getReconnectInfo(tabId) : null
+  const reconnectInfo =
+    (open || quickReconnect) && tabId ? getReconnectInfo(tabId) : null
   // With no live connection the popover still has something to name — the agent
   // (and cwd) of the connection that WAS here, straight from the reconnect target.
   const detailAgentType = agentType ?? reconnectInfo?.agentType ?? null
@@ -201,17 +208,49 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   // so only the former is worth warning about.
   const destructive = conn != null && !conn.isViewer && isConnectionBusy(conn)
   const canReconnect = reconnectInfo !== null
+  const pendingRef = useRef(false)
 
   const handleReconnect = useCallback(() => {
-    if (!tabId) return
+    if (!tabId || pendingRef.current) return
+    pendingRef.current = true
     setPending(true)
     void reconnect(tabId)
       .catch(() => {
         // connect() notifies its own failures (with the agent-settings
         // action); the status icon flipping to `error` is the local signal.
       })
-      .finally(() => setPending(false))
+      .finally(() => {
+        pendingRef.current = false
+        setPending(false)
+      })
   }, [reconnect, tabId])
+
+  if (quickReconnect) {
+    const label = pending ? t("reconnecting") : t("reconnect")
+    const hint = !canReconnect
+      ? t("reconnectUnavailable")
+      : destructive
+        ? t("reconnectInterrupts")
+        : conn?.isViewer
+          ? t("viewerNote")
+          : titleText
+    return (
+      <button
+        type="button"
+        aria-label={label}
+        aria-busy={pending}
+        title={`${label} · ${hint}`}
+        disabled={!canReconnect || pending}
+        onClick={handleReconnect}
+        className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
+      >
+        <RefreshCw
+          aria-hidden="true"
+          className={cn("size-3.5", pending && "animate-spin")}
+        />
+      </button>
+    )
+  }
 
   // The trigger keeps the native `title` (hover tooltip) it had as a plain span,
   // so the detail is still one hover away now that a click opens the popover.
@@ -302,4 +341,15 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
       </PopoverContent>
     </Popover>
   )
+}
+
+/** Window-level action always targets the currently focused conversation. */
+export function StatusBarAgentReconnect() {
+  const store = useConnectionStore()
+  const tabId = useSyncExternalStore(
+    store.subscribeActiveKey,
+    store.getActiveKey,
+    store.getActiveKey
+  )
+  return <ComposerConnectionStatus key={tabId} tabId={tabId} quickReconnect />
 }

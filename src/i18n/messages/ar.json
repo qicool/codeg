@@ -2012,6 +2012,15 @@
     "exit": "إنهاء codeg",
     "actionFailed": "فشل تنفيذ الإجراء: {message}"
   },
+  "ConnectionRetentionSettings": {
+    "title": "الاحتفاظ باتصالات الوكيل",
+    "description": "الاحتفاظ باتصالات Codex وOpenCode وCodeBuddy وDeepSeek وAtlas (custom:atlas) الخاملة بعد إغلاق علامات التبويب. الافتراضي 24 ساعة؛ 0 للتحرير الفوري. تُحفظ المهام النشطة وإعادة الاتصال فورية. يتطلب تشغيل الخادم الخلفي.",
+    "hours": "الساعات (0–720)",
+    "save": "حفظ",
+    "retry": "إعادة المحاولة",
+    "saved": "تم الحفظ",
+    "invalid": "أدخل 0–720 ساعة بدقة الثواني الكاملة."
+  },
   "GeneralSettings": {
     "loading": "جارٍ التحميل...",
     "sectionTitle": "عام",

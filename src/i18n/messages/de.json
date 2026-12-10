@@ -2012,6 +2012,15 @@
     "exit": "codeg beenden",
     "actionFailed": "Aktion fehlgeschlagen: {message}"
   },
+  "ConnectionRetentionSettings": {
+    "title": "Agent-Verbindungen beibehalten",
+    "description": "Inaktive Codex-, OpenCode-, CodeBuddy-, DeepSeek- und Atlas-Verbindungen (custom:atlas) nach dem Schließen von Tabs behalten. Standard: 24 Stunden; 0 gibt sofort frei. Laufende Aufgaben bleiben erhalten. Neuverbinden erfolgt sofort. Nur bei laufendem Backend.",
+    "hours": "Stunden (0–720)",
+    "save": "Speichern",
+    "retry": "Erneut versuchen",
+    "saved": "Gespeichert",
+    "invalid": "0–720 Stunden in ganzen Sekunden eingeben."
+  },
   "GeneralSettings": {
     "loading": "Wird geladen...",
     "sectionTitle": "Allgemein",

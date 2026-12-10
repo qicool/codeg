@@ -2012,6 +2012,15 @@
     "exit": "codeg を終了",
     "actionFailed": "操作に失敗しました: {message}"
   },
+  "ConnectionRetentionSettings": {
+    "title": "Agent 接続の保持",
+    "description": "タブを閉じた後、Codex、OpenCode、CodeBuddy、DeepSeek、Atlas（custom:atlas）の待機接続を保持します。既定24時間、0で即時解放。実行中の作業は保持し、再接続は即時実行します。バックエンド稼働中のみ有効。",
+    "hours": "時間（0–720）",
+    "save": "保存",
+    "retry": "再試行",
+    "saved": "保存しました",
+    "invalid": "0～720時間を秒単位で入力してください。"
+  },
   "GeneralSettings": {
     "loading": "読み込み中...",
     "sectionTitle": "一般",

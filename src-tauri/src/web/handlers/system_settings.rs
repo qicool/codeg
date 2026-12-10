@@ -12,6 +12,31 @@ use crate::commands::system_settings::{
 use crate::db::service::app_metadata_service;
 use crate::models::*;
 use crate::network::proxy;
+use settings_commands::ConnectionRetentionSettings;
+
+#[derive(Deserialize)]
+pub struct UpdateConnectionRetentionSettingsParams {
+    pub settings: ConnectionRetentionSettings,
+}
+
+pub async fn get_connection_retention_settings(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<ConnectionRetentionSettings>, AppCommandError> {
+    let settings = settings_commands::load_connection_retention_settings(&state.db.conn).await?;
+    Ok(Json(settings))
+}
+
+pub async fn update_connection_retention_settings(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<UpdateConnectionRetentionSettingsParams>,
+) -> Result<Json<ConnectionRetentionSettings>, AppCommandError> {
+    let settings = settings_commands::set_connection_retention_settings_core(
+        &state.db.conn,
+        params.settings,
+    )
+    .await?;
+    Ok(Json(settings))
+}
 
 // Wrapper structs to match Tauri's named parameter convention.
 // Frontend sends `{ settings: <T> }` which Tauri `invoke()` unwraps automatically,

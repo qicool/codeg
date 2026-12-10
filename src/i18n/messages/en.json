@@ -2012,6 +2012,15 @@
     "exit": "Exit codeg",
     "actionFailed": "Action failed: {message}"
   },
+  "ConnectionRetentionSettings": {
+    "title": "Agent connection retention",
+    "description": "Keep idle Codex, OpenCode, CodeBuddy, DeepSeek and Atlas (custom:atlas) connections after closing tabs. Default: 24 hours; 0 releases immediately. Running tasks are preserved. Reconnect bypasses retention. Backend must stay running.",
+    "hours": "Hours (0–720)",
+    "save": "Save",
+    "retry": "Retry",
+    "saved": "Saved",
+    "invalid": "Enter 0–720 hours, precise to whole seconds."
+  },
   "GeneralSettings": {
     "loading": "Loading...",
     "sectionTitle": "General",

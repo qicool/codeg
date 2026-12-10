@@ -1436,6 +1436,14 @@ pub fn build_router_with_srn(
         )
         // ─── System settings ───
         .route(
+            "/get_connection_retention_settings",
+            post(handlers::system_settings::get_connection_retention_settings),
+        )
+        .route(
+            "/update_connection_retention_settings",
+            post(handlers::system_settings::update_connection_retention_settings),
+        )
+        .route(
             "/get_system_proxy_settings",
             post(handlers::system_settings::get_system_proxy_settings),
         )

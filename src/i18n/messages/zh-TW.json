@@ -2012,6 +2012,15 @@
     "exit": "結束 codeg",
     "actionFailed": "操作失敗：{message}"
   },
+  "ConnectionRetentionSettings": {
+    "title": "Agent 連線保留",
+    "description": "關閉分頁後保留閒置的 Codex、OpenCode、CodeBuddy、DeepSeek 和 Atlas（custom:atlas）連線，預設 24 小時，0 表示立即釋放。執行中的任務仍會保留；手動重新連線立即生效。僅在後端執行期間有效。",
+    "hours": "小時（0–720）",
+    "save": "儲存",
+    "retry": "重試",
+    "saved": "已儲存",
+    "invalid": "請輸入 0 至 720 小時，精確到整秒。"
+  },
   "GeneralSettings": {
     "loading": "載入中...",
     "sectionTitle": "一般",

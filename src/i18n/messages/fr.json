@@ -2012,6 +2012,15 @@
     "exit": "Quitter codeg",
     "actionFailed": "Échec de l'action : {message}"
   },
+  "ConnectionRetentionSettings": {
+    "title": "Conservation des connexions",
+    "description": "Conserve les connexions inactives Codex, OpenCode, CodeBuddy, DeepSeek et Atlas (custom:atlas) après fermeture des onglets. Par défaut : 24 heures ; 0 libère immédiatement. Préserve les tâches actives. Reconnexion immédiate. Backend en marche requis.",
+    "hours": "Heures (0–720)",
+    "save": "Enregistrer",
+    "retry": "Réessayer",
+    "saved": "Enregistré",
+    "invalid": "Saisissez 0–720 heures en secondes entières."
+  },
   "GeneralSettings": {
     "loading": "Chargement...",
     "sectionTitle": "Général",

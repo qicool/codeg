@@ -2012,6 +2012,15 @@
     "exit": "Sair do codeg",
     "actionFailed": "Falha na ação: {message}"
   },
+  "ConnectionRetentionSettings": {
+    "title": "Retenção de conexões",
+    "description": "Mantém conexões ociosas de Codex, OpenCode, CodeBuddy, DeepSeek e Atlas (custom:atlas) após fechar abas. Padrão: 24 horas; 0 libera imediatamente. Preserva tarefas ativas. Reconexão imediata. Requer backend em execução.",
+    "hours": "Horas (0–720)",
+    "save": "Salvar",
+    "retry": "Tentar novamente",
+    "saved": "Salvo",
+    "invalid": "Insira 0–720 horas em segundos inteiros."
+  },
   "GeneralSettings": {
     "loading": "Carregando...",
     "sectionTitle": "Geral",

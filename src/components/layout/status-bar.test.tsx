@@ -2,6 +2,9 @@ import { render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const viewport = vi.hoisted(() => ({ mobile: false }))
+vi.mock("@/components/chat/composer-connection-status", () => ({
+  StatusBarAgentReconnect: () => <button data-testid="agent-reconnect" />,
+}))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => viewport.mobile }))
 vi.mock("@/components/layout/status-bar-stats", () => ({
   StatusBarStats: () => <span data-testid="stats" />,
@@ -50,6 +53,9 @@ describe("StatusBar", () => {
     viewport.mobile = mobile
     render(<StatusBar />)
     expect(screen.getByTestId("web-service")).toBeInTheDocument()
+    expect(
+      screen.getByTestId("agent-reconnect").parentElement?.lastElementChild
+    ).toBe(screen.getByTestId("agent-reconnect"))
     expect(screen.getByTestId("mcp-service")).toBeInTheDocument()
     expect(
       screen

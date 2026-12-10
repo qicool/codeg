@@ -1889,37 +1889,44 @@ describe("AcpConnectionsProvider AIR async tasks", () => {
 // only), this has to work from EVERY state the icon can show — including the
 // states where the store holds no entry at all.
 describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
-  async function connectOwner() {
+  async function connectOwner(
+    agentType: "claude_code" | "custom:atlas" = "claude_code"
+  ) {
     h.acpFindConnectionForConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
-      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+      await h.actions!.connect(TAB, agentType, "/tmp/x", "sess-1", 42)
     })
   }
 
-  it("restarts a live owner with the same identity", async () => {
-    await connectOwner()
-    h.acpConnect.mockResolvedValue("respawned-conn")
+  it.each(["claude_code", "custom:atlas"] as const)(
+    "restarts a live %s owner with the same identity",
+    async (agentType) => {
+      await connectOwner(agentType)
+      h.acpConnect.mockResolvedValue("respawned-conn")
 
-    let result: boolean | undefined
-    await act(async () => {
-      result = await h.actions!.reconnect(TAB)
-    })
+      let result: boolean | undefined
+      await act(async () => {
+        result = await h.actions!.reconnect(TAB)
+      })
 
-    expect(result).toBe(true)
-    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
-    // Same agent / cwd / session — the point is a fresh PROCESS, not new params,
-    // which is exactly what connect()'s "nothing changed" fast path would skip.
-    expect(h.acpConnect).toHaveBeenLastCalledWith(
-      "claude_code",
-      "/tmp/x",
-      "sess-1",
-      undefined,
-      {},
-      42
-    )
-    expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
-  })
+      expect(result).toBe(true)
+      expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
+      // Same agent / cwd / session — a new PROCESS, not new params.
+      expect(h.acpConnect).toHaveBeenLastCalledWith(
+        agentType,
+        "/tmp/x",
+        "sess-1",
+        undefined,
+        {},
+        42
+      )
+      expect(h.acpDisconnect.mock.invocationCallOrder[0]).toBeLessThan(
+        h.acpConnect.mock.invocationCallOrder.at(-1)!
+      )
+      expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
+    }
+  )
 
   it("rebuilds even when the backend no longer knows the connection", async () => {
     await connectOwner()
