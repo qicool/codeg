@@ -1,4 +1,4 @@
-//! Single-use, independently launched sessions reserved for ordinary UI connects.
+//! Single-use initialized processes, bound to a session only when claimed.
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -53,8 +53,6 @@ pub struct PrewarmRequest {
     pub runtime_env: BTreeMap<String, String>,
     pub owner: String,
     pub emitter: EventEmitter,
-    pub mode: Option<String>,
-    pub values: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -65,8 +63,6 @@ pub(super) struct PoolKey {
     pub fingerprint: String,
     pub launch_fingerprint: String,
     pub companion_config: String,
-    pub mode: Option<String>,
-    pub values: BTreeMap<String, String>,
 }
 
 impl PrewarmRequest {
@@ -82,8 +78,6 @@ impl PrewarmRequest {
             ),
             launch_fingerprint: launch_fingerprint(self.agent_type, &path).await,
             companion_config: String::new(),
-            mode: self.mode.clone(),
-            values: self.values.clone(),
         }
     }
 }
@@ -164,6 +158,14 @@ pub(super) struct PoolEntry {
     pub created: Instant,
     pub cancelled: CancellationToken,
     pub claimed: CancellationToken,
+    pub bind: Option<tokio::sync::oneshot::Sender<SessionBinding>>,
+}
+
+/// Session-specific data is supplied after initialization, never baked into a spare.
+pub struct SessionBinding {
+    pub session_id: Option<String>,
+    pub mode: Option<String>,
+    pub values: BTreeMap<String, String>,
 }
 
 pub(super) struct PrewarmPool {

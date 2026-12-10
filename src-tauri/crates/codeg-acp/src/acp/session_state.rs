@@ -260,8 +260,10 @@ pub struct SessionState {
     pub prompt_usage_mode: crate::acp::reported_usage::PromptUsageMode,
     pub working_dir: Option<PathBuf>,
     pub owner_window_label: String,
-    /// An unclaimed empty session: state is updated, but no UI/lifecycle events escape.
+    /// An unclaimed process: state is updated, but no UI/lifecycle events escape.
     pub prewarmed: bool,
+    /// Initialization finished; the driver is waiting for its one-time session binding.
+    pub prewarm_ready: bool,
     pub folder_id: Option<i32>,
 
     // 状态
@@ -1037,6 +1039,7 @@ impl SessionState {
             working_dir,
             owner_window_label,
             prewarmed: false,
+            prewarm_ready: false,
             folder_id,
             status: ConnectionStatus::Connecting,
             live_message: None,

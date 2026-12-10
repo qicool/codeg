@@ -2013,8 +2013,8 @@
     "actionFailed": "Action failed: {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "New-session preconnections",
-    "description": "Prepare independent empty sessions for the active project and Agent. Unused spares expire separately from the 24-hour retention of opened sessions. Supports Codex, OpenCode, CodeBuddy, DeepSeek Harness and Atlas.",
+    "title": "Agent preconnections",
+    "description": "Initialize spare Agent processes for the active project. New and reopened sessions can use them; loading existing history still takes time. Unused spares expire separately from the 24-hour retention of opened sessions. Supports Codex, OpenCode, CodeBuddy, DeepSeek Harness and Atlas.",
     "enabled": "Enable preconnections",
     "perKey": "Spare connections per project / Agent",
     "maxConnections": "Total spare connection limit",

@@ -1113,7 +1113,7 @@ impl ConnectionManager {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn spawn_agent_seeded(
+    pub(crate) async fn spawn_agent_seeded(
         &self,
         agent_type: AgentType,
         working_dir: Option<String>,
@@ -1183,6 +1183,31 @@ impl ConnectionManager {
                 connection_id: existing,
                 reused: true,
             });
+        }
+
+        // Share normal spawn's restore/dedup locks: concurrent tabs reopening
+        // one history must never claim two separate spares.
+        if seed.use_prewarm && crate::acp::prewarm::supports_prewarm(agent_type) {
+            if let Some(cwd) = working_dir.as_ref() {
+                let request = crate::acp::prewarm::PrewarmRequest {
+                    agent_type,
+                    working_dir: cwd.clone(),
+                    runtime_env: runtime_env.clone(),
+                    owner: owner_window_label.clone(),
+                    emitter: emitter.clone(),
+                };
+                let binding = crate::acp::prewarm::SessionBinding {
+                    session_id: session_id.clone(),
+                    mode: preferred_mode_id.clone(),
+                    values: preferred_config_values.clone(),
+                };
+                if let Some((connection_id, session_started)) = self.claim_prewarm(&request, binding).await {
+                    if dedup_lock.is_some() {
+                        let _ = wait_for_session_started(session_started, self.spawn_handshake_timeout).await;
+                    }
+                    return Ok(SpawnOutcome { connection_id, reused: false });
+                }
+            }
         }
 
         let connection_id = seed.prewarm_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());

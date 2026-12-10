@@ -2013,8 +2013,8 @@
     "actionFailed": "操作失败：{message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "新会话预连接",
-    "description": "为当前项目和 Agent 提前准备独立空白会话。未领取的备用连接单独回收，不影响已使用会话默认 24 小时保留。支持 Codex、OpenCode、CodeBuddy、DeepSeek Harness 和 Atlas。",
+    "title": "Agent 预连接",
+    "description": "为当前项目提前初始化备用 Agent 进程，新建会话和重新打开旧会话均可使用；旧会话加载历史仍需要时间。未领取连接单独回收，不影响已使用会话默认 24 小时保留。支持 Codex、OpenCode、CodeBuddy、DeepSeek Harness 和 Atlas。",
     "enabled": "启用预连接",
     "perKey": "每个项目／Agent 的备用数",
     "maxConnections": "备用连接总数上限",

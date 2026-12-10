@@ -2013,8 +2013,8 @@
     "actionFailed": "Échec de l'action : {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "Préconnexions des nouvelles sessions",
-    "description": "Prépare des sessions vides indépendantes pour le projet et l’Agent actifs. Leur expiration est distincte de la conservation de 24 heures des sessions utilisées. Prend en charge Codex, OpenCode, CodeBuddy, DeepSeek Harness et Atlas.",
+    "title": "Préconnexions Agent",
+    "description": "Initialise des processus de réserve pour le projet actif. Les sessions nouvelles et rouvertes peuvent les utiliser ; le chargement de l’historique prend encore du temps. Leur expiration est distincte de la conservation de 24 heures des sessions utilisées. Prend en charge Codex, OpenCode, CodeBuddy, DeepSeek Harness et Atlas.",
     "enabled": "Activer les préconnexions",
     "perKey": "Réserves par projet / Agent",
     "maxConnections": "Limite totale de réserves",

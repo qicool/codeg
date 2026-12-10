@@ -2013,8 +2013,8 @@
     "actionFailed": "操作失敗：{message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "新對話預連線",
-    "description": "為目前專案和 Agent 預先準備獨立空白對話。未領取連線單獨回收，不影響已使用對話的 24 小時保留。支援 Codex、OpenCode、CodeBuddy、DeepSeek Harness 和 Atlas。",
+    "title": "Agent 預連線",
+    "description": "為目前專案預先初始化備用 Agent 程序，新建及重新開啟舊對話皆可使用；載入歷史仍需時間。未領取連線單獨回收，不影響已使用對話的 24 小時保留。支援 Codex、OpenCode、CodeBuddy、DeepSeek Harness 和 Atlas。",
     "enabled": "啟用預連線",
     "perKey": "每個專案／Agent 的備用數",
     "maxConnections": "備用連線總數上限",

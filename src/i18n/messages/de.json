@@ -2013,8 +2013,8 @@
     "actionFailed": "Aktion fehlgeschlagen: {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "Vorverbindungen für neue Sitzungen",
-    "description": "Bereitet unabhängige leere Sitzungen für das aktive Projekt und den Agent vor. Unbenutzte Reserven verfallen unabhängig von der 24-Stunden-Aufbewahrung. Unterstützt Codex, OpenCode, CodeBuddy, DeepSeek Harness und Atlas.",
+    "title": "Agent-Vorverbindungen",
+    "description": "Initialisiert Reserveprozesse für das aktive Projekt. Neue und erneut geöffnete Sitzungen können sie nutzen; das Laden des Verlaufs benötigt weiterhin Zeit. Unbenutzte Reserven verfallen unabhängig von der 24-Stunden-Aufbewahrung. Unterstützt Codex, OpenCode, CodeBuddy, DeepSeek Harness und Atlas.",
     "enabled": "Vorverbindungen aktivieren",
     "perKey": "Reserven pro Projekt / Agent",
     "maxConnections": "Gesamtlimit der Reserven",

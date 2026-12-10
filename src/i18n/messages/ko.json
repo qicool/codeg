@@ -2013,8 +2013,8 @@
     "actionFailed": "작업 실패: {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "새 세션 사전 연결",
-    "description": "현재 프로젝트와 Agent에 독립적인 빈 세션을 준비합니다. 미사용 연결의 보관 시간은 기존 세션의 24시간 보관과 별개입니다. Codex, OpenCode, CodeBuddy, DeepSeek Harness, Atlas를 지원합니다.",
+    "title": "Agent 사전 연결",
+    "description": "현재 프로젝트의 예비 Agent 프로세스를 초기화합니다. 새 세션과 다시 여는 기존 세션에서 사용할 수 있으며 기록을 불러오는 시간은 별도로 필요합니다. 미사용 연결의 보관 시간은 기존 세션의 24시간 보관과 별개입니다. Codex, OpenCode, CodeBuddy, DeepSeek Harness, Atlas를 지원합니다.",
     "enabled": "사전 연결 사용",
     "perKey": "프로젝트 / Agent별 예비 연결 수",
     "maxConnections": "전체 예비 연결 한도",

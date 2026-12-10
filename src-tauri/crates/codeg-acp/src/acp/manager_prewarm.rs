@@ -124,6 +124,7 @@ impl ConnectionManager {
                 let id = uuid::Uuid::new_v4().to_string();
                 let cancelled = tokio_util::sync::CancellationToken::new();
                 let claimed = tokio_util::sync::CancellationToken::new();
+                let (bind, binding) = tokio::sync::oneshot::channel();
                 pool.entries.insert(
                     id.clone(),
                     PoolEntry {
@@ -132,6 +133,7 @@ impl ConnectionManager {
                         created: now,
                         cancelled: cancelled.clone(),
                         claimed: claimed.clone(),
+                        bind: Some(bind),
                     },
                 );
                 jobs.push((
@@ -140,6 +142,7 @@ impl ConnectionManager {
                     claimed,
                     pool.slots.clone(),
                     now + Duration::from_secs(pool.settings.idle_secs),
+                    binding,
                 ));
             }
             (jobs, stale)
@@ -148,7 +151,7 @@ impl ConnectionManager {
             entry.cancelled.cancel();
             let _ = self.remove_connection(&entry.id, None).await;
         }
-        for (id, cancelled, claimed, slots, deadline) in jobs {
+        for (id, cancelled, claimed, slots, deadline, binding) in jobs {
             let manager = self.clone_ref();
             let request = request.clone();
             let key = key.clone();
@@ -180,19 +183,20 @@ impl ConnectionManager {
                         request.runtime_env,
                         request.owner,
                         request.emitter,
-                        request.mode,
-                        request.values,
+                        None,
+                        BTreeMap::new(),
                         crate::acp::connection::SpawnSeed {
                             prewarm_id: Some(id.clone()),
                             prewarm_cancel: Some(cancelled.clone()),
+                            prewarm_bind: Some(binding),
                             ..Default::default()
                         },
                     ) => result,
                 };
                 let mut ready = false;
                 if result.is_ok() {
-                    // SessionStarted is too early: model/mode replay finishes at
-                    // selectors_ready. Never advertise full readiness before it.
+                    // No session exists yet: readiness is initialization plus
+                    // the binding barrier, not SessionStarted/selectors_ready.
                     while !cancelled.is_cancelled()
                         && std::time::Instant::now() < deadline
                         && started.elapsed() < Duration::from_secs(120)
@@ -202,10 +206,7 @@ impl ConnectionManager {
                         }
                         if let Some((state, _)) = manager.get_state_and_emitter(&id).await {
                             let state = state.read().await;
-                            if state.selectors_ready
-                                && state.external_id.is_some()
-                                && state.status == ConnectionStatus::Connected
-                            {
+                            if state.prewarm_ready && state.status == ConnectionStatus::Connected {
                                 ready = true;
                                 break;
                             }
@@ -257,10 +258,11 @@ impl ConnectionManager {
     }
 
     /// Atomic single-consumer handoff, including an already-started handshake.
-    pub async fn claim_prewarm(
+    async fn claim_prewarm(
         &self,
         request: &crate::acp::prewarm::PrewarmRequest,
-    ) -> Option<String> {
+        binding: crate::acp::prewarm::SessionBinding,
+    ) -> Option<(String, tokio::sync::oneshot::Receiver<()>)> {
         let key = self.prewarm_key(request).await;
         let mut pool = self.prewarm.lock().await;
         if !pool.settings.enabled {
@@ -270,6 +272,7 @@ impl ConnectionManager {
         let id = pool.entries.values().find_map(|entry| {
             if entry.key != key
                 || entry.cancelled.is_cancelled()
+                || entry.bind.as_ref().is_none_or(|bind| bind.is_closed())
                 || entry.created.elapsed().as_secs() >= pool.settings.idle_secs
             {
                 return None;
@@ -277,6 +280,7 @@ impl ConnectionManager {
             let conn = connections.get(&entry.id)?;
             let state = conn.state.try_read().ok()?;
             (state.prewarmed
+                && state.external_id.is_none()
                 && !conn.cmd_tx.is_closed()
                 && !conn.handshake.is_cancelled()
                 && !matches!(
@@ -287,7 +291,7 @@ impl ConnectionManager {
                 .then(|| entry.id.clone())
         })?;
         let conn = connections.get_mut(&id)?;
-        {
+        let session_started = {
             let mut state = conn.state.write().await;
             if conn.handshake.is_cancelled()
                 || conn.cmd_tx.is_closed()
@@ -300,11 +304,19 @@ impl ConnectionManager {
             }
             state.prewarmed = false;
             state.last_activity_at = chrono::Utc::now();
-        }
-        let entry = pool.entries.remove(&id)?;
-        entry.claimed.cancel();
+            let session_started = state.install_session_started_signal();
+            let mut entry = pool.entries.remove(&id)?;
+            if entry.bind.take()?.send(binding).is_err() {
+                state.prewarmed = true;
+                entry.cancelled.cancel();
+                conn.handshake.cancel();
+                return None;
+            }
+            entry.claimed.cancel();
+            session_started
+        };
         tracing::info!(target: "codeg_lib::acp::manager", "[ACP] prewarm claimed connection={}", id);
-        Some(id)
+        Some((id, session_started))
     }
 }
 
@@ -321,15 +333,24 @@ mod prewarm_tests {
             runtime_env: BTreeMap::new(),
             owner: "test-window".into(),
             emitter: EventEmitter::Noop,
-            mode: None,
-            values: BTreeMap::new(),
+        }
+    }
+
+    fn binding() -> crate::acp::prewarm::SessionBinding {
+        crate::acp::prewarm::SessionBinding {
+            session_id: Some("old-history".into()),
+            mode: Some("plan".into()),
+            values: BTreeMap::from([("model".into(), "saved-model".into())]),
         }
     }
 
     async fn reserve(
         manager: &ConnectionManager,
         request: &PrewarmRequest,
-    ) -> tokio::sync::mpsc::Receiver<ConnectionCommand> {
+    ) -> (
+        tokio::sync::mpsc::Receiver<ConnectionCommand>,
+        tokio::sync::oneshot::Receiver<crate::acp::prewarm::SessionBinding>,
+    ) {
         let rx = manager
             .insert_test_connection_live(
                 "spare",
@@ -345,6 +366,7 @@ mod prewarm_tests {
             conn.config_fingerprint = key.fingerprint.clone();
             conn.state.write().await.prewarmed = true;
         }
+        let (bind, binding) = tokio::sync::oneshot::channel();
         manager.prewarm.lock().await.entries.insert(
             "spare".into(),
             PoolEntry {
@@ -353,9 +375,10 @@ mod prewarm_tests {
                 created: std::time::Instant::now(),
                 cancelled: CancellationToken::new(),
                 claimed: CancellationToken::new(),
+                bind: Some(bind),
             },
         );
-        rx
+        (rx, binding)
     }
 
     #[tokio::test]
@@ -410,8 +433,8 @@ mod prewarm_tests {
         let _rx = reserve(&manager, &request).await;
         assert!(manager.list_connections().await.is_empty());
         let (a, b) = tokio::join!(
-            manager.claim_prewarm(&request),
-            manager.claim_prewarm(&request)
+            manager.claim_prewarm(&request, binding()),
+            manager.claim_prewarm(&request, binding())
         );
         assert_eq!(usize::from(a.is_some()) + usize::from(b.is_some()), 1);
         assert!(
@@ -426,6 +449,66 @@ mod prewarm_tests {
     }
 
     #[tokio::test]
+    async fn claim_delivers_original_history_and_preferences_once() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let (_commands, bound) = reserve(&manager, &request).await;
+        let (id, _started) = manager.claim_prewarm(&request, binding()).await.unwrap();
+        assert_eq!(id, "spare");
+        let bound = bound.await.unwrap();
+        assert_eq!(bound.session_id.as_deref(), Some("old-history"));
+        assert_eq!(bound.mode.as_deref(), Some("plan"));
+        assert_eq!(bound.values["model"], "saved-model");
+        assert!(manager.claim_prewarm(&request, binding()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn dropped_binding_receiver_cannot_be_claimed() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let (_commands, bound) = reserve(&manager, &request).await;
+        drop(bound);
+        assert!(manager.claim_prewarm(&request, binding()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn concurrent_reopens_share_one_claimed_connection() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let (_commands, bound) = reserve(&manager, &request).await;
+        let state = manager.get_state("spare").await.unwrap();
+        let driver = tokio::spawn(async move {
+            let binding = bound.await.unwrap();
+            tokio::task::yield_now().await;
+            state.write().await.apply_event(&AcpEvent::SessionStarted {
+                session_id: binding.session_id.unwrap(),
+            });
+        });
+        let reopen = || {
+            manager.spawn_agent_seeded(
+                request.agent_type,
+                Some(request.working_dir.clone()),
+                Some("old-history".into()),
+                request.runtime_env.clone(),
+                request.owner.clone(),
+                EventEmitter::Noop,
+                None,
+                BTreeMap::new(),
+                crate::acp::connection::SpawnSeed {
+                    use_prewarm: true,
+                    ..Default::default()
+                },
+            )
+        };
+        let (first, second) = tokio::join!(reopen(), reopen());
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!(first.connection_id, "spare");
+        assert_eq!(second.connection_id, "spare");
+        assert_ne!(first.reused, second.reused);
+        driver.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn project_configuration_change_invalidates_the_key() {
         let manager = ConnectionManager::new();
         let mut request = request();
@@ -434,28 +517,26 @@ mod prewarm_tests {
         request.working_dir = dir.to_string_lossy().into_owned();
         let _rx = reserve(&manager, &request).await;
         std::fs::write(dir.join("opencode.json"), r#"{"model":"changed"}"#).unwrap();
-        assert!(manager.claim_prewarm(&request).await.is_none());
+        assert!(manager.claim_prewarm(&request, binding()).await.is_none());
         std::fs::remove_file(dir.join("opencode.json")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 
     #[tokio::test]
-    async fn mismatched_owner_cwd_env_and_selection_cannot_claim() {
+    async fn mismatched_owner_cwd_and_env_cannot_claim() {
         let manager = ConnectionManager::new();
         let request = request();
         let _rx = reserve(&manager, &request).await;
-        let mut variants = vec![request.clone(); 5];
+        let mut variants = vec![request.clone(); 3];
         variants[0].owner = "other".into();
         variants[1].working_dir.push_str("/other");
         variants[2]
             .runtime_env
             .insert("MODEL".into(), "other".into());
-        variants[3].mode = Some("plan".into());
-        variants[4].values.insert("model".into(), "other".into());
         for other in variants {
-            assert!(manager.claim_prewarm(&other).await.is_none());
+            assert!(manager.claim_prewarm(&other, binding()).await.is_none());
         }
-        assert!(manager.claim_prewarm(&request).await.is_some());
+        assert!(manager.claim_prewarm(&request, binding()).await.is_some());
     }
 
     #[tokio::test]
@@ -464,7 +545,7 @@ mod prewarm_tests {
         let request = request();
         let _rx = reserve(&manager, &request).await;
         manager.connections.lock().await["spare"].handshake.cancel();
-        assert!(manager.claim_prewarm(&request).await.is_none());
+        assert!(manager.claim_prewarm(&request, binding()).await.is_none());
     }
 
     #[tokio::test]
@@ -480,7 +561,7 @@ mod prewarm_tests {
             .get_mut("spare")
             .unwrap()
             .created -= Duration::from_secs(901);
-        assert!(manager.claim_prewarm(&request).await.is_none());
+        assert!(manager.claim_prewarm(&request, binding()).await.is_none());
         manager
             .prewarm
             .lock()
@@ -490,7 +571,7 @@ mod prewarm_tests {
             .unwrap()
             .created = std::time::Instant::now();
         drop(rx);
-        assert!(manager.claim_prewarm(&request).await.is_none());
+        assert!(manager.claim_prewarm(&request, binding()).await.is_none());
     }
 
     #[tokio::test]
@@ -517,7 +598,7 @@ mod prewarm_tests {
                 std::path::Path::new(&request.working_dir),
             )
             .await;
-        assert!(manager.claim_prewarm(&request).await.is_none());
+        assert!(manager.claim_prewarm(&request, binding()).await.is_none());
     }
 
     #[tokio::test]

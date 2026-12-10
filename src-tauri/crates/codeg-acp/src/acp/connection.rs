@@ -2834,6 +2834,9 @@ const ACP_CONNECTION_STACK_SIZE: usize = 8 * 1024 * 1024;
 pub struct SpawnSeed {
     pub prewarm_id: Option<String>,
     pub prewarm_cancel: Option<CancellationToken>,
+    pub prewarm_bind: Option<tokio::sync::oneshot::Receiver<crate::acp::prewarm::SessionBinding>>,
+    /// Only the normal UI connect opts into consuming the process pool.
+    pub use_prewarm: bool,
     /// The root of a `codeg-cli` run.
     pub cli_root: Option<crate::cli_run::RootSeed>,
     /// The personal agent's own connection.
@@ -3193,6 +3196,7 @@ pub async fn spawn_agent_connection(
             claude_projects_dir,
             mcp_env,
             stderr_tail,
+            seed.prewarm_bind,
         )
         .await;
 
@@ -9117,6 +9121,7 @@ async fn run_connection(
     // callback installed by `build_agent`. Read only when a turn ends without
     // agent output, to attach evidence to the synthesized error.
     stderr_tail: Arc<StderrTail>,
+    prewarm_bind: Option<tokio::sync::oneshot::Receiver<crate::acp::prewarm::SessionBinding>>,
 ) -> Result<(), AcpError> {
     let pending_perms: PendingPermissions =
         Arc::new(tokio::sync::Mutex::new(PermissionQueue::default()));
@@ -10041,6 +10046,19 @@ async fn run_connection(
                 },
             )
             .await;
+
+            // A spare stops before ANY session/new, session/load or session/resume.
+            // Its eventual owner supplies the history id and selector preferences.
+            let (session_id, preferred_mode_id, preferred_config_values) =
+                if let Some(binding) = prewarm_bind {
+                    state.write().await.prewarm_ready = true;
+                    let binding = unless_cancelled(&handshake, binding)
+                        .await?
+                        .map_err(|_| agent_client_protocol::util::internal_error("Prewarm binding dropped"))?;
+                    (binding.session_id, binding.mode, binding.values)
+                } else {
+                    (session_id, preferred_mode_id, preferred_config_values)
+                };
 
             // Fixed for the connection, so every session request below names
             // the same Claude settings (see `claude_raw_sdk_session_meta`).
@@ -40904,6 +40922,7 @@ mod tests {
         /// Advertise `loadSession` and answer session/load with this ACP error
         /// body, as the agent's JSON-RPC answer would carry it.
         load_error: Option<serde_json::Value>,
+        load_success: bool,
         /// Advertise `session/resume` and answer it with this ACP error body.
         resume_error: Option<serde_json::Value>,
     }
@@ -40929,9 +40948,10 @@ mod tests {
                 terminal,
                 fail_session_new,
                 load_error,
+                load_success,
                 resume_error,
             } = script;
-            let advertises_load = load_error.is_some();
+            let advertises_load = load_success || load_error.is_some();
             let advertises_resume = resume_error.is_some();
             let (seen_tx, seen) = mpsc::unbounded_channel();
             let (init_seen, new_seen, load_seen, resume_seen, prompt_seen) = (
@@ -41115,6 +41135,14 @@ mod tests {
             client_end: agent_client_protocol::Channel,
             session_id: Option<&str>,
         ) -> Self {
+            Self::start_binding(client_end, session_id, None).await
+        }
+
+        async fn start_binding(
+            client_end: agent_client_protocol::Channel,
+            session_id: Option<&str>,
+            binding: Option<oneshot::Receiver<crate::acp::prewarm::SessionBinding>>,
+        ) -> Self {
             let session_id = session_id.map(str::to_string);
             let dir = tempfile::tempdir().expect("tempdir");
             let cwd = dir.path().to_path_buf();
@@ -41129,6 +41157,7 @@ mod tests {
                 None,
             )));
             let events = state.read().await.event_stream().subscribe();
+            state.write().await.prewarmed = binding.is_some();
             let (cmd_tx, cmd_rx) = mpsc::channel(32);
             let handshake = CancellationToken::new();
             let (ended_tx, ended) = oneshot::channel();
@@ -41159,6 +41188,7 @@ mod tests {
                         cwd.join("claude-projects"),
                         crate::parsers::AgentEnv::inherited(),
                         Arc::new(StderrTail::new()),
+                        binding,
                     ));
                     let _ = ended_tx.send(ended);
                 })
@@ -41252,6 +41282,66 @@ mod tests {
             }
             (ended, emitted)
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn initialized_spare_creates_no_session_until_bound_to_new_or_old_history() {
+        for old_history in [None, Some("original-history")] {
+            let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+            let mut agent = HandshakeAgent::start(agent_end, HandshakeScript {
+                load_success: true,
+                ..Default::default()
+            });
+            let (bind, binding) = oneshot::channel();
+            let run = HandshakeRun::start_binding(client_end, None, Some(binding)).await;
+            assert_eq!(agent.seen.recv().await.as_deref(), Some("initialize"));
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !run.state.read().await.prewarm_ready {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            assert!(agent.seen.try_recv().is_err(), "no blank session before handoff");
+            assert!(run.state.read().await.external_id.is_none());
+            run.state.write().await.prewarmed = false;
+            bind.send(crate::acp::prewarm::SessionBinding {
+                session_id: old_history.map(str::to_owned),
+                mode: None,
+                values: BTreeMap::new(),
+            }).ok().unwrap();
+            agent.open_session.notify_one();
+            assert_eq!(agent.seen.recv().await.as_deref(), Some(if old_history.is_some() { "session/load" } else { "session/new" }));
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !run.state.read().await.selectors_ready {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            if let Some(sid) = old_history {
+                assert_eq!(run.state.read().await.external_id.as_deref(), Some(sid));
+            }
+            assert!(agent.seen.try_recv().is_err(), "no second initialize or blank session");
+            run.cmd_tx.send(ConnectionCommand::Disconnect).await.unwrap();
+            let _ = run.ended().await;
+            agent.task.abort();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_an_initialized_spare_never_creates_a_session() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let mut agent = HandshakeAgent::start(agent_end, HandshakeScript::default());
+        let (_bind, binding) = oneshot::channel();
+        let run = HandshakeRun::start_binding(client_end, None, Some(binding)).await;
+        assert_eq!(agent.seen.recv().await.as_deref(), Some("initialize"));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !run.state.read().await.prewarm_ready {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        run.handshake.cancel();
+        let (result, _) = run.ended().await;
+        assert!(result.is_err());
+        assert!(agent.seen.try_recv().is_err());
+        agent.closed().await;
     }
 
     /// A connection let go while its agent has not answered Initialize stops

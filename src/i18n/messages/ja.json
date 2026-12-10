@@ -2013,8 +2013,8 @@
     "actionFailed": "操作に失敗しました: {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "新規セッションの事前接続",
-    "description": "現在のプロジェクトと Agent 用に独立した空のセッションを準備します。未使用接続の保持期間は使用済みセッションの24時間保持とは別です。対象: Codex、OpenCode、CodeBuddy、DeepSeek Harness、Atlas。",
+    "title": "Agent の事前接続",
+    "description": "現在のプロジェクト用に予備の Agent プロセスを初期化します。新規・既存セッションで利用できますが、履歴の読み込みには時間がかかります。未使用接続の保持期間は使用済みセッションの24時間保持とは別です。対象: Codex、OpenCode、CodeBuddy、DeepSeek Harness、Atlas。",
     "enabled": "事前接続を有効化",
     "perKey": "プロジェクト／Agent ごとの予備数",
     "maxConnections": "予備接続の合計上限",

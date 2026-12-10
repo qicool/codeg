@@ -13308,17 +13308,15 @@ pub async fn spawn_and_bind_conversation_selection(
         client_config_values,
     )
     .await;
-    let prewarm = if use_prewarm && session_id.is_none() && conversation_id.is_none()
+    let prewarm = if use_prewarm
         && crate::acp::prewarm::supports_prewarm(agent_type) {
         working_dir.as_ref().map(|cwd| crate::acp::prewarm::PrewarmRequest {
             agent_type, working_dir: cwd.clone(), runtime_env: runtime_env.clone(),
             owner: owner_window_label.clone(), emitter: emitter.clone(),
-            mode: selection.mode_id.clone(), values: selection.config_values.clone(),
         })
     } else { None };
-    let claimed = if let Some(request) = &prewarm { manager.claim_prewarm(request).await } else { None };
-    let connection_id = if let Some(id) = claimed { id } else { manager
-        .spawn_agent(
+    let connection_id = manager
+        .spawn_agent_seeded(
             agent_type,
             working_dir,
             session_id,
@@ -13327,8 +13325,12 @@ pub async fn spawn_and_bind_conversation_selection(
             emitter,
             selection.mode_id.clone(),
             selection.config_values.clone(),
+            crate::acp::connection::SpawnSeed {
+                use_prewarm,
+                ..Default::default()
+            },
         )
-        .await? };
+        .await?.connection_id;
     if let Some(request) = prewarm { manager.ensure_prewarm(request).await; }
     // Before returning, so a setter right after connect finds the binding.
     let bound = match selection.row_id {
@@ -13352,13 +13354,13 @@ pub async fn spawn_and_bind_conversation_selection(
 pub async fn acp_prewarm_core(
     manager: &ConnectionManager, db: &AppDatabase, data_dir: &std::path::Path,
     agent_type: AgentType, working_dir: String, owner: String, emitter: EventEmitter,
-    mode: Option<String>, values: BTreeMap<String, String>,
+    _mode: Option<String>, _values: BTreeMap<String, String>,
 ) -> Result<(), AcpError> {
     if !crate::acp::prewarm::supports_prewarm(agent_type) { return Ok(()); }
     verify_agent_installed(agent_type).await?;
     let runtime_env = build_session_runtime_env(db, agent_type, None, data_dir).await?;
     manager.ensure_prewarm(crate::acp::prewarm::PrewarmRequest {
-        agent_type, working_dir, runtime_env, owner, emitter, mode, values,
+        agent_type, working_dir, runtime_env, owner, emitter,
     }).await;
     Ok(())
 }
