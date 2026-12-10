@@ -289,6 +289,15 @@ impl ConnectionManager {
         let conn = connections.get_mut(&id)?;
         {
             let mut state = conn.state.write().await;
+            if conn.handshake.is_cancelled()
+                || conn.cmd_tx.is_closed()
+                || matches!(
+                    state.status,
+                    ConnectionStatus::Error | ConnectionStatus::Disconnected
+                )
+            {
+                return None;
+            }
             state.prewarmed = false;
             state.last_activity_at = chrono::Utc::now();
         }
@@ -447,6 +456,15 @@ mod prewarm_tests {
             assert!(manager.claim_prewarm(&other).await.is_none());
         }
         assert!(manager.claim_prewarm(&request).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn cancelled_initialization_cannot_be_handed_to_a_user() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let _rx = reserve(&manager, &request).await;
+        manager.connections.lock().await["spare"].handshake.cancel();
+        assert!(manager.claim_prewarm(&request).await.is_none());
     }
 
     #[tokio::test]

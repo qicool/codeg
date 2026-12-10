@@ -9246,6 +9246,7 @@ async fn run_connection(
                 let perms = perms.clone();
                 let perm_cwd = cwd_string.clone();
                 let state_inner = Arc::clone(&state);
+                let prewarm_handshake = handshake.clone();
                 // pi routes its `ctx.ui.select` questions through this channel;
                 // diverting them needs the shared question access (and the ask
                 // feature toggle).
@@ -9255,6 +9256,7 @@ async fn run_connection(
                             responder: Responder<RequestPermissionResponse>,
                             cx: ConnectionTo<Agent>| {
                     if state_inner.read().await.prewarmed {
+                        prewarm_handshake.cancel();
                         return Err(agent_client_protocol::util::internal_error("Preconnection requires interactive approval; use a normal connection"));
                     }
                     // An approval gating codeg's OWN ask tool is a dialog asking
