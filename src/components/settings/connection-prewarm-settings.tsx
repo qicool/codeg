@@ -31,23 +31,23 @@ export function ConnectionPrewarmSettingsSection() {
   })
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const load = useCallback(async () => {
-    try {
-      const value = await getConnectionPrewarmSettings()
-      setError(null)
-      setSettings(value)
-      setFields({
-        per_key: String(value.per_key),
-        max_connections: String(value.max_connections),
-        minutes: String(value.idle_secs / 60),
-        concurrency: String(value.concurrency),
-      })
-    } catch (err) {
-      setError(toErrorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }, [])
+  const load = useCallback(
+    () =>
+      getConnectionPrewarmSettings()
+        .then((value) => {
+          setError(null)
+          setSettings(value)
+          setFields({
+            per_key: String(value.per_key),
+            max_connections: String(value.max_connections),
+            minutes: String(value.idle_secs / 60),
+            concurrency: String(value.concurrency),
+          })
+        })
+        .catch((err: unknown) => setError(toErrorMessage(err)))
+        .finally(() => setBusy(false)),
+    []
+  )
   useEffect(() => {
     void load()
   }, [load])

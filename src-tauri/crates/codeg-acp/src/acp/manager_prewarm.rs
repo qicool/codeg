@@ -350,6 +350,51 @@ mod prewarm_tests {
     }
 
     #[tokio::test]
+    async fn reservations_obey_limits_and_disabled_pool_does_not_enqueue() {
+        let manager = ConnectionManager::new();
+        {
+            let mut pool = manager.prewarm.lock().await;
+            pool.settings.max_connections = 2;
+            pool.slots = Arc::new(tokio::sync::Semaphore::new(0));
+        }
+        let request = request();
+        manager.ensure_prewarm(request.clone()).await;
+        manager.ensure_prewarm(request.clone()).await;
+        assert_eq!(manager.prewarm.lock().await.entries.len(), 1);
+        let mut other = request.clone();
+        other.owner = "other-window".into();
+        manager.ensure_prewarm(other).await;
+        let mut third = request.clone();
+        third.owner = "third-window".into();
+        manager.ensure_prewarm(third).await;
+        assert_eq!(manager.prewarm.lock().await.entries.len(), 2);
+        manager
+            .configure_prewarm(PrewarmSettings {
+                enabled: false,
+                ..Default::default()
+            })
+            .await;
+        manager.ensure_prewarm(request).await;
+        assert!(manager.prewarm.lock().await.entries.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_reservations_expire_without_starting_a_process() {
+        let manager = ConnectionManager::new();
+        {
+            let mut pool = manager.prewarm.lock().await;
+            pool.settings.idle_secs = 60;
+            pool.slots = Arc::new(tokio::sync::Semaphore::new(0));
+        }
+        manager.ensure_prewarm(request()).await;
+        assert_eq!(manager.prewarm.lock().await.entries.len(), 1);
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::task::yield_now().await;
+        assert!(manager.prewarm.lock().await.entries.is_empty());
+        assert!(manager.connections.lock().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn only_one_concurrent_claim_can_own_a_spare() {
         let manager = ConnectionManager::new();
         let request = request();
