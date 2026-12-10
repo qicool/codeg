@@ -64,6 +64,7 @@ pub(super) struct PoolKey {
     pub owner: String,
     pub fingerprint: String,
     pub launch_fingerprint: String,
+    pub companion_config: String,
     pub mode: Option<String>,
     pub values: BTreeMap<String, String>,
 }
@@ -80,6 +81,7 @@ impl PrewarmRequest {
                 &self.runtime_env,
             ),
             launch_fingerprint: launch_fingerprint(self.agent_type, &path).await,
+            companion_config: String::new(),
             mode: self.mode.clone(),
             values: self.values.clone(),
         }
@@ -184,7 +186,14 @@ impl Default for PrewarmPool {
 }
 
 pub fn supports_prewarm(agent: AgentType) -> bool {
-    crate::acp::retention::supports_retention(agent)
+    matches!(
+        agent,
+        AgentType::Codex
+            | AgentType::OpenCode
+            | AgentType::CodeBuddy
+            | AgentType::DeepSeek
+            | AgentType::Custom("atlas")
+    )
 }
 
 #[cfg(test)]

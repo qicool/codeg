@@ -1,5 +1,36 @@
 // Included by manager.rs so pool operations share the manager's lifecycle locks.
 impl ConnectionManager {
+    async fn prewarm_key(
+        &self,
+        request: &crate::acp::prewarm::PrewarmRequest,
+    ) -> crate::acp::prewarm::PoolKey {
+        let mut key = request.key().await;
+        if let Some(injection) = self.delegation_snapshot() {
+            let authoring = injection.authoring.snapshot().await;
+            key.companion_config = format!(
+                "{:?}",
+                (
+                    injection.broker.config_snapshot().await.enabled,
+                    injection.feedback.is_enabled().await,
+                    injection.ask.is_enabled().await,
+                    injection.sessions.is_enabled().await,
+                    authoring.automations_enabled,
+                    authoring.work_tasks_enabled,
+                    injection.browser.is_enabled().await,
+                    injection.browser.is_eval_enabled().await,
+                    injection.computer.is_enabled().await,
+                    injection.computer.is_launch_enabled().await,
+                    injection.computer.is_clipboard_enabled().await,
+                    injection
+                        .agent_availability
+                        .disabled_agent_wire_slugs()
+                        .await,
+                )
+            );
+        }
+        key
+    }
+
     #[codeg_macros::boxed_async]
     pub async fn configure_prewarm(&self, settings: crate::acp::prewarm::PrewarmSettings) {
         if settings.validate().is_err() {
@@ -55,7 +86,7 @@ impl ConnectionManager {
         {
             return;
         }
-        let key = request.key().await;
+        let key = self.prewarm_key(&request).await;
         let (jobs, stale) = {
             let mut pool = self.prewarm.lock().await;
             if !pool.settings.enabled {
@@ -230,7 +261,7 @@ impl ConnectionManager {
         &self,
         request: &crate::acp::prewarm::PrewarmRequest,
     ) -> Option<String> {
-        let key = request.key().await;
+        let key = self.prewarm_key(request).await;
         let mut pool = self.prewarm.lock().await;
         if !pool.settings.enabled {
             return None;
@@ -298,7 +329,7 @@ mod prewarm_tests {
                 EventEmitter::Noop,
             )
             .await;
-        let key = request.key().await;
+        let key = manager.prewarm_key(request).await;
         {
             let mut connections = manager.connections.lock().await;
             let conn = connections.get_mut("spare").unwrap();
