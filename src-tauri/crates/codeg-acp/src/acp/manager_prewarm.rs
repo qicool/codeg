@@ -102,6 +102,7 @@ impl ConnectionManager {
             pool.slots = Arc::new(tokio::sync::Semaphore::new(settings.concurrency));
             pool.settings = settings;
             pool.retry_after.clear();
+            pool.session_retry_after.clear();
             std::mem::take(&mut pool.entries)
         };
         for (_, entry) in entries {
@@ -122,6 +123,8 @@ impl ConnectionManager {
                 .collect();
             pool.retry_after
                 .retain(|key, _| key.agent != agent || key.cwd != cwd);
+            pool.session_retry_after
+                .retain(|key, _| key.agent != agent || key.cwd != cwd);
             ids.into_iter()
                 .filter_map(|id| pool.entries.remove(&id))
                 .collect::<Vec<_>>()
@@ -135,29 +138,36 @@ impl ConnectionManager {
     /// Prefill is deliberately separate from spawn_agent: task/CLI/delegation
     /// callers never consume or create ordinary UI pool entries.
     pub async fn ensure_prewarm(&self, request: crate::acp::prewarm::PrewarmRequest) {
-        use crate::acp::prewarm::{supports_prewarm, PoolEntry};
+        use crate::acp::prewarm::{supports_prewarm, PoolEntry, SpareKind};
         if !supports_prewarm(request.agent_type)
             || !std::path::Path::new(&request.working_dir).is_dir()
         {
             return;
         }
         let key = self.prewarm_key(&request).await;
-        let dead = {
+        let (dead, ready) = {
             let connections = self.connections.lock().await;
-            connections
-                .iter()
-                .filter_map(|(id, connection)| {
-                    let state = connection.state.try_read().ok()?;
-                    (state.prewarmed
-                        && (connection.cmd_tx.is_closed()
-                            || connection.handshake.is_cancelled()
-                            || matches!(
-                                state.status,
-                                ConnectionStatus::Error | ConnectionStatus::Disconnected
-                            )))
-                    .then(|| id.clone())
-                })
-                .collect::<std::collections::HashSet<_>>()
+            let mut dead = std::collections::HashSet::new();
+            let mut ready = std::collections::HashSet::new();
+            for (id, connection) in connections.iter() {
+                let Ok(state) = connection.state.try_read() else {
+                    continue;
+                };
+                if state.prewarmed {
+                    if connection.cmd_tx.is_closed()
+                        || connection.handshake.is_cancelled()
+                        || matches!(
+                            state.status,
+                            ConnectionStatus::Error | ConnectionStatus::Disconnected
+                        )
+                    {
+                        dead.insert(id.clone());
+                    } else if state.prewarm_ready {
+                        ready.insert(id.clone());
+                    }
+                }
+            }
+            (dead, ready)
         };
         let (jobs, stale) = {
             let mut pool = self.prewarm.lock().await;
@@ -166,6 +176,8 @@ impl ConnectionManager {
             }
             let now = std::time::Instant::now();
             pool.retry_after.retain(|_, deadline| *deadline > now);
+            pool.session_retry_after
+                .retain(|_, deadline| *deadline > now);
             if pool.retry_after.contains_key(&key) {
                 return;
             }
@@ -186,14 +198,42 @@ impl ConnectionManager {
                 .into_iter()
                 .filter_map(|id| pool.entries.remove(&id))
                 .collect();
-            let count = pool.entries.values().filter(|e| e.key == key).count();
+            let sessions = pool
+                .entries
+                .values()
+                .filter(|e| e.key == key && e.kind == SpareKind::Session)
+                .count();
+            let kind = if sessions < pool.settings.per_key
+                && !pool.session_retry_after.contains_key(&key)
+            {
+                SpareKind::Session
+            } else {
+                SpareKind::Process
+            };
+            let count = pool
+                .entries
+                .values()
+                .filter(|e| e.key == key && e.kind == kind)
+                .count();
             // A newly focused directory must not wait for old background
             // spares to expire when the global budget is full.
             let focused = pool.focus.get(&key.owner).is_some_and(|(cwd, touched)| {
                 *cwd == key.cwd && touched.elapsed() < Duration::from_secs(1800)
             });
-            let missing = pool.settings.per_key.saturating_sub(count).min(1);
-            if focused && missing > 0 {
+            // Fill new-session coverage first. Extra initialized-only spares
+            // for historical loads use spare budget after the blank is ready.
+            let process_can_fill = kind != SpareKind::Process
+                || pool.session_retry_after.contains_key(&key)
+                || pool
+                    .entries
+                    .values()
+                    .any(|e| e.key == key && e.kind == SpareKind::Session && ready.contains(&e.id));
+            let missing = if process_can_fill {
+                pool.settings.per_key.saturating_sub(count).min(1)
+            } else {
+                0
+            };
+            if missing > 0 && kind == SpareKind::Session {
                 let needed = missing.saturating_sub(
                     pool.settings
                         .max_connections
@@ -202,11 +242,14 @@ impl ConnectionManager {
                 let mut candidates: Vec<_> = pool
                     .entries
                     .values()
-                    .filter(|e| e.key.owner == key.owner && e.key.cwd != key.cwd)
-                    .map(|e| (e.created, e.id.clone()))
+                    .filter(|e| {
+                        e.key.owner == key.owner
+                            && (e.kind == SpareKind::Process || (focused && e.key.cwd != key.cwd))
+                    })
+                    .map(|e| (e.kind == SpareKind::Session, e.created, e.id.clone()))
                     .collect();
-                candidates.sort_by_key(|(created, _)| *created);
-                for (_, id) in candidates.into_iter().take(needed) {
+                candidates.sort_by_key(|(session, created, _)| (*session, *created));
+                for (_, _, id) in candidates.into_iter().take(needed) {
                     if let Some(entry) = pool.entries.remove(&id) {
                         stale.push(entry);
                     }
@@ -228,6 +271,7 @@ impl ConnectionManager {
                     PoolEntry {
                         id: id.clone(),
                         key: key.clone(),
+                        kind,
                         created: now,
                         cancelled: cancelled.clone(),
                         claimed: claimed.clone(),
@@ -241,6 +285,7 @@ impl ConnectionManager {
                     pool.slots.clone(),
                     now + Duration::from_secs(pool.settings.idle_secs),
                     binding,
+                    kind,
                 ));
             }
             (jobs, stale)
@@ -249,7 +294,7 @@ impl ConnectionManager {
             entry.cancelled.cancel();
             let _ = self.remove_connection(&entry.id, None).await;
         }
-        for (id, cancelled, claimed, slots, deadline, binding) in jobs {
+        for (id, cancelled, claimed, slots, deadline, binding, kind) in jobs {
             let manager = self.clone_ref();
             let request = request.clone();
             let key = key.clone();
@@ -287,14 +332,15 @@ impl ConnectionManager {
                             prewarm_id: Some(id.clone()),
                             prewarm_cancel: Some(cancelled.clone()),
                             prewarm_bind: Some(binding),
+                            prewarm_session: kind == SpareKind::Session,
                             ..Default::default()
                         },
                     ) => result,
                 };
                 let mut ready = false;
                 if result.is_ok() {
-                    // No session exists yet: readiness is initialization plus
-                    // the binding barrier, not SessionStarted/selectors_ready.
+                    // Both kinds reach a binding barrier; blank spares have
+                    // already completed session/new and catalog setup there.
                     while !cancelled.is_cancelled()
                         && std::time::Instant::now() < deadline
                         && started.elapsed() < Duration::from_secs(120)
@@ -326,7 +372,7 @@ impl ConnectionManager {
                 }
                 drop(_permit);
                 if ready {
-                    tracing::info!(target: "codeg_lib::acp::manager", "[ACP] prewarm ready connection={} elapsed_ms={}", id, started.elapsed().as_millis());
+                    tracing::info!(target: "codeg_lib::acp::manager", "[ACP] prewarm ready connection={} kind={:?} elapsed_ms={}", id, kind, started.elapsed().as_millis());
                     tokio::select! {
                         _ = claimed.cancelled() => return,
                         _ = cancelled.cancelled() => {},
@@ -341,9 +387,13 @@ impl ConnectionManager {
                         return;
                     }
                     let owns = pool.entries.remove(&id).is_some();
-                    if !ready && !cancelled.is_cancelled() && owns {
-                        pool.retry_after
-                            .insert(key, std::time::Instant::now() + Duration::from_secs(60));
+                    if !ready && owns {
+                        let retry = if kind == SpareKind::Session {
+                            &mut pool.session_retry_after
+                        } else {
+                            &mut pool.retry_after
+                        };
+                        retry.insert(key, std::time::Instant::now() + Duration::from_secs(60));
                     }
                     owns || cancelled.is_cancelled()
                 };
@@ -382,6 +432,8 @@ impl ConnectionManager {
             .values()
             .filter_map(|entry| {
                 if entry.key != key
+                    || (binding.session_id.is_some()
+                        && entry.kind != crate::acp::prewarm::SpareKind::Process)
                     || entry.cancelled.is_cancelled()
                     || entry.bind.as_ref().is_none_or(|bind| bind.is_closed())
                     || entry.created.elapsed().as_secs() >= pool.settings.idle_secs
@@ -399,7 +451,15 @@ impl ConnectionManager {
                         ConnectionStatus::Error | ConnectionStatus::Disconnected
                     )
                     && conn.config_fingerprint == key.fingerprint)
-                    .then(|| (state.prewarm_ready, entry.id.clone()))
+                    .then(|| {
+                        (
+                            (
+                                state.prewarm_ready,
+                                entry.kind == crate::acp::prewarm::SpareKind::Session,
+                            ),
+                            entry.id.clone(),
+                        )
+                    })
             })
             .max_by_key(|(ready, _)| *ready)?
             .1;

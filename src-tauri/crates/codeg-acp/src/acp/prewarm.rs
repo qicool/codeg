@@ -1,4 +1,4 @@
-//! Single-use initialized processes, bound to a session only when claimed.
+//! Single-use process and blank-session spares sharing one resource budget.
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -176,16 +176,23 @@ async fn launch_fingerprint(agent: AgentType, cwd: &std::path::Path) -> String {
     format!("{:x}", hash.finalize())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SpareKind {
+    Process,
+    Session,
+}
+
 pub(super) struct PoolEntry {
     pub id: String,
     pub key: PoolKey,
+    pub kind: SpareKind,
     pub created: Instant,
     pub cancelled: CancellationToken,
     pub claimed: CancellationToken,
     pub bind: Option<tokio::sync::oneshot::Sender<SessionBinding>>,
 }
 
-/// Session-specific data is supplied after initialization, never baked into a spare.
+/// History is bound only to process spares; blank sessions accept new drafts.
 pub struct SessionBinding {
     pub session_id: Option<String>,
     pub mode: Option<String>,
@@ -196,6 +203,7 @@ pub(super) struct PrewarmPool {
     pub settings: PrewarmSettings,
     pub entries: HashMap<String, PoolEntry>,
     pub retry_after: HashMap<PoolKey, Instant>,
+    pub session_retry_after: HashMap<PoolKey, Instant>,
     pub slots: Arc<Semaphore>,
     /// Most recently focused directory per UI owner. Startup maintenance must
     /// not displace it with a less recently used sidebar folder.
@@ -211,6 +219,7 @@ impl Default for PrewarmPool {
             entries: HashMap::new(),
             focus: HashMap::new(),
             retry_after: HashMap::new(),
+            session_retry_after: HashMap::new(),
         }
     }
 }

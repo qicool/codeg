@@ -28,7 +28,6 @@ export function ConnectionPrewarmSettingsSection() {
   const [fields, setFields] = useState({
     per_key: "1",
     max_connections: "15",
-    minutes: "15",
     concurrency: "2",
   })
   const [busy, setBusy] = useState(true)
@@ -42,7 +41,6 @@ export function ConnectionPrewarmSettingsSection() {
           setFields({
             per_key: String(value.per_key),
             max_connections: String(value.max_connections),
-            minutes: String(value.idle_secs / 60),
             concurrency: String(value.concurrency),
           })
         })
@@ -56,7 +54,6 @@ export function ConnectionPrewarmSettingsSection() {
   const perKey = Number(fields.per_key)
   const max = Number(fields.max_connections)
   const concurrency = Number(fields.concurrency)
-  const seconds = Math.round(Number(fields.minutes) * 60)
   const valid =
     Object.values(fields).every((v) => v.trim() !== "") &&
     Number.isInteger(perKey) &&
@@ -68,11 +65,7 @@ export function ConnectionPrewarmSettingsSection() {
     Number.isInteger(concurrency) &&
     concurrency >= 1 &&
     concurrency <= 4 &&
-    concurrency <= max &&
-    Number.isSafeInteger(seconds) &&
-    seconds >= 60 &&
-    seconds <= 86400 &&
-    Math.abs(Number(fields.minutes) * 60 - seconds) < 1e-6
+    concurrency <= max
   const save = async () => {
     if (!settings || !valid || busy) return
     setBusy(true)
@@ -86,7 +79,7 @@ export function ConnectionPrewarmSettingsSection() {
           per_key: perKey,
           max_connections: max,
           concurrency,
-          idle_secs: seconds,
+          idle_secs: settings.idle_secs,
         })
       )
       toast.success(t("saved"))
@@ -174,7 +167,6 @@ export function ConnectionPrewarmSettingsSection() {
             setFields({
               per_key: "1",
               max_connections: "15",
-              minutes: "15",
               concurrency: "2",
             })
           }
@@ -186,7 +178,6 @@ export function ConnectionPrewarmSettingsSection() {
             [
               ["per_key", "perKey", 1, 3],
               ["max_connections", "maxConnections", 1, 20],
-              ["minutes", "minutes", 1, 1440],
               ["concurrency", "concurrency", 1, 4],
             ] as const
           ).map(([key, label, min, maxValue]) => (
@@ -199,7 +190,7 @@ export function ConnectionPrewarmSettingsSection() {
                 type="number"
                 min={min}
                 max={maxValue}
-                step={key === "minutes" ? "any" : 1}
+                step={1}
                 value={fields[key]}
                 disabled={!settings || busy}
                 onChange={(e) =>

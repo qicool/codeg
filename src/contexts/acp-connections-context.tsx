@@ -26,6 +26,7 @@ import type {
   EventStreamSubscription,
 } from "@/lib/transport/types"
 import { randomUUID } from "@/lib/utils"
+import { PREWARM_AGENTS } from "@/lib/connection-prewarm"
 import {
   extractClaudeCodeToolName,
   inferLiveToolName,
@@ -357,6 +358,8 @@ export interface ConnectionState {
   contextKey: string
   agentType: AgentType
   workingDir: string | null
+  /** Original blank draft that owns this connection across Agent switches. */
+  draftOwnerKey?: string
   status: ConnectionStatus
   promptCapabilities: PromptCapabilitiesInfo
   supportsFork: boolean
@@ -650,6 +653,7 @@ type Action =
       connectionId: string
       agentType: AgentType
       workingDir: string | null
+      draftOwnerKey?: string
       // Set when attaching to a connection another client owns (viewer).
       // Defaults to false (owner) when omitted.
       isViewer?: boolean
@@ -2180,6 +2184,7 @@ function connectionsReducer(
         contextKey: action.contextKey,
         agentType: action.agentType,
         workingDir: action.workingDir,
+        draftOwnerKey: action.draftOwnerKey,
         status: "connecting",
         promptCapabilities: {
           image: false,
@@ -4361,10 +4366,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
 
   /** Every contextKey a visible surface is currently holding open. */
   const heldOpenKeys = useCallback((): Set<string> => {
-    if (extraLiveKeysRef.current.size === 0) return openTabKeysRef.current
     const all = new Set(openTabKeysRef.current)
     for (const keys of extraLiveKeysRef.current.values()) {
       for (const key of keys) all.add(key)
+    }
+    // Switching Agent keeps that draft's other connections alive for as long
+    // as its original surface is open. Closed drafts use the normal retention.
+    for (const [key, conn] of storeRef.current.connections) {
+      if (
+        conn.draftOwnerKey &&
+        (all.has(conn.draftOwnerKey) ||
+          storeRef.current.activeKey === conn.draftOwnerKey)
+      ) {
+        all.add(key)
+      }
     }
     return all
   }, [])
@@ -4383,6 +4398,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // at all, so the request as issued would reconnect into a FRESH session and
   // silently abandon the conversation's history.
   const lastConnectParamsRef = useRef(new Map<string, ConnectRequest>())
+  const draftOwnerKeysRef = useRef(new Set<string>())
   // Keys whose disconnect was requested while connect was still in flight
   const abandonedKeysRef = useRef(new Set<string>())
   // Resolvers waiting for an in-flight connect() on a key to settle. Only a
@@ -7904,6 +7920,38 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     ]
   )
 
+  const moveDraftConnection = useCallback(
+    (fromKey: string, toKey: string) => {
+      const conn = storeRef.current.connections.get(fromKey)
+      if (!conn || storeRef.current.connections.has(toKey)) return false
+      flushStreamingQueue(fromKey)
+      bindConnectionRoute(conn.connectionId, toKey)
+      releaseConnectionRoute(conn.connectionId, fromKey)
+      teardownAttachSubscription(fromKey)
+      rekeyGenerationRef.current.set(
+        fromKey,
+        (rekeyGenerationRef.current.get(fromKey) ?? 0) + 1
+      )
+      lastActivityRef.current.delete(fromKey)
+      lastActivityRef.current.set(toKey, Date.now())
+      lastConnectParamsRef.current.set(toKey, {
+        agentType: conn.agentType,
+        workingDir: conn.workingDir ?? undefined,
+      })
+      dispatch({ type: "REKEY_CONNECTION", fromKey, toKey })
+      setupAttachSubscription(toKey, conn.connectionId, conn.lastAppliedSeq)
+      return true
+    },
+    [
+      bindConnectionRoute,
+      dispatch,
+      flushStreamingQueue,
+      releaseConnectionRoute,
+      setupAttachSubscription,
+      teardownAttachSubscription,
+    ]
+  )
+
   const connect = useCallback(
     async (
       contextKey: string,
@@ -8019,6 +8067,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         }
 
         const nextWorkingDir = workingDir ?? null
+        const isDraft =
+          (!sessionId || draftOwnerKeysRef.current.has(contextKey)) &&
+          !(conversationId != null && conversationId > 0) &&
+          PREWARM_AGENTS.some((agent) => agent.type === agentType)
+        if (isDraft) draftOwnerKeysRef.current.add(contextKey)
         let existing = storeRef.current.connections.get(contextKey)
         // Stale-state gate. The fast path below trusts any non-terminal status
         // as "already connected", which is what makes a routing-less
@@ -8081,11 +8134,28 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             existing.agentType === agentType &&
             existing.workingDir === nextWorkingDir &&
             existing.status !== "disconnected" &&
-            existing.status !== "error"
+            existing.status !== "error" &&
+            (!isDraft || !existing.configStale)
           ) {
             return
           }
           if (
+            isDraft &&
+            existing.draftOwnerKey === contextKey &&
+            !existing.hasPrompted &&
+            !existing.isViewer &&
+            !existing.isDelegationChild &&
+            existing.workingDir === nextWorkingDir &&
+            existing.agentType !== agentType &&
+            existing.status !== "disconnected" &&
+            existing.status !== "error" &&
+            moveDraftConnection(
+              contextKey,
+              `draft-cache:${contextKey}:${existing.agentType}`
+            )
+          ) {
+            existing = undefined
+          } else if (
             existing.status !== "disconnected" &&
             existing.status !== "error"
           ) {
@@ -8107,6 +8177,57 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             // same immortal "responding" state this gate exists to prevent.
             captureIdentityBeforeRemoval(contextKey)
             dispatch({ type: "CONNECTION_REMOVED", contextKey })
+          } else if (isDraft) {
+            // A terminal entry still occupies the destination key. Retire it
+            // before restoring another Agent's live draft into that key.
+            releaseConnectionRoute(existing.connectionId, contextKey)
+            teardownAttachSubscription(contextKey)
+            lastActivityRef.current.delete(contextKey)
+            pendingUnmappedEventsRef.current.delete(existing.connectionId)
+            captureIdentityBeforeRemoval(contextKey)
+            dispatch({ type: "CONNECTION_REMOVED", contextKey })
+            existing = undefined
+          }
+        }
+
+        if (isDraft) {
+          const parkedKey = `draft-cache:${contextKey}:${agentType}`
+          const parked = storeRef.current.connections.get(parkedKey)
+          if (
+            parked?.draftOwnerKey === contextKey &&
+            parked.workingDir === nextWorkingDir &&
+            !parked.hasPrompted &&
+            !parked.configStale &&
+            parked.status !== "error" &&
+            parked.status !== "disconnected"
+          ) {
+            const live = await isConnectionLiveOnBackend(parked.connectionId)
+            if (abandonedKeysRef.current.has(contextKey)) return
+            const pending = pendingConnectRequestsRef.current.get(contextKey)
+            if (pending && !sameConnectRequest(pending, request)) return
+            const current = storeRef.current.connections.get(parkedKey)
+            if (
+              live &&
+              current?.connectionId === parked.connectionId &&
+              !current.hasPrompted &&
+              !current.configStale &&
+              current.status !== "error" &&
+              current.status !== "disconnected" &&
+              moveDraftConnection(parkedKey, contextKey)
+            ) {
+              return
+            }
+            if (!live) markConnectionGone(parkedKey, parked.connectionId)
+          }
+          // A dead, stale, or differently located cached draft must not block
+          // the next park or be restored under new launch parameters.
+          const obsolete = storeRef.current.connections.get(parkedKey)
+          if (obsolete) {
+            void acpDisconnect(obsolete.connectionId, true).catch(() => {})
+            releaseConnectionRoute(obsolete.connectionId, parkedKey)
+            teardownAttachSubscription(parkedKey)
+            lastActivityRef.current.delete(parkedKey)
+            dispatch({ type: "CONNECTION_REMOVED", contextKey: parkedKey })
           }
         }
 
@@ -8305,7 +8426,58 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         }
         const pendingRequest = pendingConnectRequestsRef.current.get(contextKey)
         if (pendingRequest && !sameConnectRequest(pendingRequest, request)) {
-          if (!isConnectionReferencedLocally(connectionId)) {
+          if (isDraft && !isConnectionReferencedLocally(connectionId)) {
+            const parkedKey = `draft-cache:${contextKey}:${agentType}`
+            dispatch({
+              type: "CONNECTION_CREATED",
+              contextKey: parkedKey,
+              connectionId,
+              agentType,
+              workingDir: nextWorkingDir,
+              draftOwnerKey: contextKey,
+            })
+            lastActivityRef.current.set(parkedKey, Date.now())
+            bindConnectionRoute(connectionId, parkedKey)
+            const attach = setupAttachSubscription(
+              parkedKey,
+              connectionId,
+              undefined
+            )
+            if (!attach) {
+              try {
+                const snapshot = await acpGetSessionSnapshot(connectionId)
+                if (
+                  storeRef.current.connections.get(parkedKey)?.connectionId !==
+                  connectionId
+                )
+                  return
+                if (snapshot) {
+                  dispatch({
+                    type: "HYDRATE_FROM_SNAPSHOT",
+                    contextKey: parkedKey,
+                    patch: presentSnapshotPatchRef.current(
+                      parkedKey,
+                      denormalizeSnapshot(snapshot)
+                    ),
+                  })
+                }
+              } catch (error: unknown) {
+                console.warn(
+                  "[acp-context] draft snapshot fetch failed for",
+                  connectionId,
+                  error
+                )
+              }
+              if (
+                storeRef.current.connections.get(parkedKey)?.connectionId !==
+                connectionId
+              )
+                return
+              for (const event of consumeBufferedEvents(connectionId)) {
+                applyMappedEnvelope(parkedKey, event)
+              }
+            }
+          } else if (!isConnectionReferencedLocally(connectionId)) {
             acpDisconnect(connectionId).catch(() => {})
           }
           return
@@ -8318,6 +8490,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           connectionId,
           agentType,
           workingDir: nextWorkingDir,
+          draftOwnerKey: isDraft ? contextKey : undefined,
         })
 
         // Subscribe-with-Snapshot path. When the active transport supports
@@ -8487,6 +8660,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       isConnectionReferencedLocally,
       localOwnerKeyOf,
       markConnectionGone,
+      moveDraftConnection,
       notifyConnectError,
       releaseConnectionRoute,
       resolveConnectBlockState,
@@ -8816,6 +8990,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     // Same reuse hazard: remembered connect params must not let a reconnect
     // resurrect the previous backend's session under a recycled key.
     lastConnectParamsRef.current.clear()
+    draftOwnerKeysRef.current.clear()
     for (const connectionId of Array.from(turnFailuresRef.current.keys())) {
       retireTurnFailures(connectionId)
     }

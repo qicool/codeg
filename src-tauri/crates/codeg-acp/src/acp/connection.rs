@@ -2835,6 +2835,8 @@ pub struct SpawnSeed {
     pub prewarm_id: Option<String>,
     pub prewarm_cancel: Option<CancellationToken>,
     pub prewarm_bind: Option<tokio::sync::oneshot::Receiver<crate::acp::prewarm::SessionBinding>>,
+    /// Prepare session/new before ownership is assigned; never used for history.
+    pub prewarm_session: bool,
     /// Only the normal UI connect opts into consuming the process pool.
     pub use_prewarm: bool,
     /// The root of a `codeg-cli` run.
@@ -3197,6 +3199,7 @@ pub async fn spawn_agent_connection(
             mcp_env,
             stderr_tail,
             seed.prewarm_bind,
+            seed.prewarm_session,
         )
         .await;
 
@@ -9122,6 +9125,7 @@ async fn run_connection(
     // agent output, to attach evidence to the synthesized error.
     stderr_tail: Arc<StderrTail>,
     prewarm_bind: Option<tokio::sync::oneshot::Receiver<crate::acp::prewarm::SessionBinding>>,
+    prewarm_session: bool,
 ) -> Result<(), AcpError> {
     let pending_perms: PendingPermissions =
         Arc::new(tokio::sync::Mutex::new(PermissionQueue::default()));
@@ -10047,10 +10051,12 @@ async fn run_connection(
             )
             .await;
 
-            // A spare stops before ANY session/new, session/load or session/resume.
-            // Its eventual owner supplies the history id and selector preferences.
+            // Process spares stop before choosing a history. Session spares
+            // prepare a blank session below, then await their draft's preferences.
+            let mut prewarm_bind = prewarm_bind;
             let (session_id, preferred_mode_id, preferred_config_values) =
-                if let Some(binding) = prewarm_bind {
+                if !prewarm_session && prewarm_bind.is_some() {
+                    let binding = prewarm_bind.take().expect("process binding");
                     state.write().await.prewarm_ready = true;
                     let binding = unless_cancelled(&handshake, binding)
                         .await?
@@ -10799,6 +10805,31 @@ async fn run_connection(
                 state.write().await.pi_startup_banner =
                     pi_startup_banner(agent_type, new_resp.meta.as_ref());
                 let mut session = AgentSession::attach(&cx, new_resp)?;
+                let (preferred_mode_id, preferred_config_values) =
+                    if let Some(binding) = prewarm_bind.take() {
+                        // MCP initialization is completed by session/new. Prepare
+                        // the catalog too, but publish neither the session id nor
+                        // selectors-ready until the single consumer claims it.
+                        emit_session_modes(&state, &emitter_clone, session.modes()).await;
+                        unless_cancelled(
+                            &handshake,
+                            apply_and_emit_session_config_options(
+                                &cx, &mut session, &state, &emitter_clone, agent_type,
+                                grok_meta.as_ref(), grok_model_specs.as_ref(),
+                                models_raw.as_ref(), None, &BTreeMap::new(),
+                                initial_config_options.clone().unwrap_or_default(),
+                            ),
+                        ).await?;
+                        state.write().await.prewarm_ready = true;
+                        let binding = unless_cancelled(&handshake, binding).await?
+                            .map_err(|_| agent_client_protocol::util::internal_error("Prewarm binding dropped"))?;
+                        if binding.session_id.is_some() {
+                            return Err(agent_client_protocol::util::internal_error("Blank spare cannot load history"));
+                        }
+                        (binding.mode, binding.values)
+                    } else {
+                        (preferred_mode_id, preferred_config_values)
+                    };
                 let (initial_config_options, preferred_config_values) = configure_new_zcode_session(
                     agent_type, &cx, &session, &handshake, preferred_mode_id.as_deref(),
                     &preferred_config_values, initial_config_options,
