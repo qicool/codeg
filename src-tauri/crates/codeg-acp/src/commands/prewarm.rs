@@ -131,3 +131,100 @@ pub async fn common_workspace_prewarm_task(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::entities::folder::FolderKind;
+    use crate::db::test_helpers::fresh_in_memory_db;
+
+    fn folder(id: i32, path: &std::path::Path) -> FolderDetail {
+        FolderDetail {
+            id,
+            name: id.to_string(),
+            path: path.to_string_lossy().into_owned(),
+            git_branch: None,
+            default_agent_type: Some(AgentType::Codex),
+            last_opened_at: chrono::Utc::now() - chrono::Duration::seconds(i64::from(id)),
+            sort_order: id,
+            color: "inherit".into(),
+            parent_id: None,
+            kind: FolderKind::Regular,
+            alias: None,
+            group_id: None,
+        }
+    }
+
+    #[test]
+    fn startup_prefers_focus_then_recent_valid_unique_workspaces() {
+        let root = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..5).map(|i| root.path().join(i.to_string())).collect();
+        for path in &paths {
+            std::fs::create_dir(path).unwrap();
+        }
+        let mut folders: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| folder(i as i32, path))
+            .collect();
+        folders.push(folder(-1, &root.path().join("missing")));
+        folders.push(folder(-2, &paths[0].join(".")));
+        let selected = select_workspaces(folders, Some(paths[4].clone()), true);
+        assert_eq!(
+            selected.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+            vec![
+                std::fs::canonicalize(&paths[4]).unwrap(),
+                std::fs::canonicalize(&paths[0]).unwrap(),
+                std::fs::canonicalize(&paths[1]).unwrap(),
+            ]
+        );
+        assert_eq!(selected[0].1, Some(AgentType::Codex));
+    }
+
+    #[test]
+    fn startup_toggle_leaves_only_an_active_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = vec![folder(1, root.path())];
+        assert!(select_workspaces(folders.clone(), None, false).is_empty());
+        assert_eq!(
+            select_workspaces(folders, Some(root.path().into()), false).len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_query_excludes_closed_deleted_and_hidden_folders() {
+        let db = fresh_in_memory_db().await;
+        let root = tempfile::tempdir().unwrap();
+        let mut expected = Vec::new();
+        for name in ["open", "closed", "deleted", "chat"] {
+            let path = root.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            let path = path.to_string_lossy().into_owned();
+            if name == "chat" {
+                folder_service::add_chat_folder(&db.conn, &path)
+                    .await
+                    .unwrap();
+            } else {
+                let entry = folder_service::add_folder(&db.conn, &path).await.unwrap();
+                match name {
+                    "closed" => folder_service::set_folder_open(&db.conn, entry.id, false)
+                        .await
+                        .unwrap(),
+                    "deleted" => folder_service::remove_folder(&db.conn, &path)
+                        .await
+                        .unwrap(),
+                    _ => expected.push(std::fs::canonicalize(path).unwrap()),
+                }
+            }
+        }
+        let folders = folder_service::list_open_folder_details(&db.conn)
+            .await
+            .unwrap();
+        let selected = select_workspaces(folders, None, true);
+        assert_eq!(
+            selected.into_iter().map(|(cwd, _)| cwd).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}

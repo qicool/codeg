@@ -1,5 +1,5 @@
-import { render, waitFor } from "@testing-library/react"
-import { beforeEach, expect, it, vi } from "vitest"
+import { act, render, waitFor } from "@testing-library/react"
+import { beforeEach, afterEach, expect, it, vi } from "vitest"
 import { acpPrewarm } from "@/lib/api"
 import { ConnectionPrewarm } from "./connection-prewarm"
 
@@ -18,7 +18,13 @@ vi.mock("@/stores/tab-store", () => ({
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: () => ({
     fresh: true,
-    agents: [{ agent_type: "codex", available: true, enabled: true }],
+    agents: [
+      { agent_type: "codex", available: true, enabled: true },
+      { agent_type: "custom:atlas", available: true, enabled: true },
+      { agent_type: "deepseek", available: true, enabled: false },
+      { agent_type: "codebuddy", available: false, enabled: true },
+      { agent_type: "claude", available: true, enabled: true },
+    ],
   }),
 }))
 vi.mock("@/lib/selector-prefs-storage", () => ({
@@ -27,22 +33,49 @@ vi.mock("@/lib/selector-prefs-storage", () => ({
     configValues: { model: "m" },
   }),
 }))
-beforeEach(() => vi.clearAllMocks())
-it("prefills only the selected agent in its actual worktree", async () => {
+beforeEach(() => {
+  vi.clearAllMocks()
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: "visible",
+  })
+})
+afterEach(() => vi.useRealTimers())
+it("prefills eligible Agents in the actual worktree with the selected Agent first", async () => {
   render(<ConnectionPrewarm />)
   await waitFor(() =>
-    expect(acpPrewarm).toHaveBeenCalledWith(
-      "custom:atlas",
-      "D:/worktree",
-      "plan",
-      { model: "m" }
-    )
+    expect(acpPrewarm).toHaveBeenCalledWith("custom:atlas", "D:/worktree")
   )
-  expect(acpPrewarm).toHaveBeenCalledTimes(1)
+  expect(acpPrewarm).toHaveBeenNthCalledWith(1, "custom:atlas", "D:/worktree")
+  expect(acpPrewarm).toHaveBeenNthCalledWith(2, "codex", "D:/worktree")
+  expect(acpPrewarm).toHaveBeenCalledTimes(2)
 })
 it("refreshes after settings are saved", async () => {
   render(<ConnectionPrewarm />)
-  await waitFor(() => expect(acpPrewarm).toHaveBeenCalledTimes(1))
-  window.dispatchEvent(new Event("codeg:prewarm-settings-changed"))
   await waitFor(() => expect(acpPrewarm).toHaveBeenCalledTimes(2))
+  window.dispatchEvent(new Event("codeg:prewarm-settings-changed"))
+  await waitFor(() => expect(acpPrewarm).toHaveBeenCalledTimes(4))
+})
+
+it("replenishes periodically and clears timers on unmount", async () => {
+  vi.useFakeTimers()
+  const view = render(<ConnectionPrewarm />)
+  await act(() => vi.advanceTimersByTimeAsync(250))
+  expect(acpPrewarm).toHaveBeenCalledTimes(2)
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
+  expect(acpPrewarm).toHaveBeenCalledTimes(4)
+  view.unmount()
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
+  expect(acpPrewarm).toHaveBeenCalledTimes(4)
+})
+
+it("does not let a hidden browser tab override the active directory", async () => {
+  vi.useFakeTimers()
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: "hidden",
+  })
+  render(<ConnectionPrewarm />)
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
+  expect(acpPrewarm).not.toHaveBeenCalled()
 })

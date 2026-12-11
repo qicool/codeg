@@ -15,10 +15,18 @@ vi.mock("@/lib/api", () => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }))
 const defaults = {
   enabled: true,
+  startup_workspaces: true,
+  agents: [
+    "codex",
+    "opencode",
+    "codebuddy",
+    "deepseek",
+    "custom:atlas",
+  ] as import("@/lib/types").AgentType[],
   per_key: 1,
-  max_connections: 5,
+  max_connections: 15,
   idle_secs: 900,
-  concurrency: 1,
+  concurrency: 2,
 }
 beforeEach(() => {
   vi.resetAllMocks()
@@ -40,7 +48,9 @@ it("loads defaults and saves all pool limits in seconds", async () => {
   await waitFor(() => expect(minutes).toBeEnabled())
   expect(minutes).toHaveValue(15)
   fireEvent.change(minutes, { target: { value: "30" } })
-  fireEvent.click(screen.getByRole("switch"))
+  fireEvent.click(
+    screen.getByRole("switch", { name: "Prepare Agent connections in advance" })
+  )
   fireEvent.click(screen.getByRole("button", { name: "Save" }))
   await waitFor(() =>
     expect(updateConnectionPrewarmSettings).toHaveBeenCalledWith({
@@ -69,5 +79,67 @@ it("does not overwrite persisted settings when loading fails", async () => {
   await screen.findByText("offline")
   expect(updateConnectionPrewarmSettings).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
-  await waitFor(() => expect(screen.getByRole("switch")).toBeEnabled())
+  await waitFor(() =>
+    expect(
+      screen.getByRole("switch", {
+        name: "Prepare Agent connections in advance",
+      })
+    ).toBeEnabled()
+  )
+})
+
+it("saves startup and Agent choices without changing resource limits", async () => {
+  show()
+  const startup = await screen.findByRole("switch", {
+    name: "Prewarm common workspaces when Server starts",
+  })
+  await waitFor(() => expect(startup).toBeEnabled())
+  fireEvent.click(startup)
+  fireEvent.click(screen.getByRole("checkbox", { name: "Atlas" }))
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() =>
+    expect(updateConnectionPrewarmSettings).toHaveBeenCalledWith({
+      ...defaults,
+      startup_workspaces: false,
+      agents: defaults.agents.filter((agent) => agent !== "custom:atlas"),
+    })
+  )
+})
+
+it("keeps resource limits collapsed by default", async () => {
+  show()
+  await screen.findByRole("checkbox", { name: "Codex" })
+  const advanced = screen
+    .getByText("Advanced: resource usage")
+    .closest("details")
+  expect(advanced).not.toHaveAttribute("open")
+})
+
+it("restores recommended limits while preserving Agent and startup choices", async () => {
+  vi.mocked(getConnectionPrewarmSettings).mockResolvedValueOnce({
+    ...defaults,
+    startup_workspaces: false,
+    agents: ["codex"],
+    per_key: 3,
+    max_connections: 10,
+    concurrency: 1,
+  })
+  show()
+  const advanced = screen
+    .getByText("Advanced: resource usage")
+    .closest("details")!
+  fireEvent.click(advanced.querySelector("summary")!)
+  const reset = await screen.findByRole("button", {
+    name: "Use recommended resource limits",
+  })
+  await waitFor(() => expect(reset).toBeEnabled())
+  fireEvent.click(reset)
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() =>
+    expect(updateConnectionPrewarmSettings).toHaveBeenCalledWith({
+      ...defaults,
+      startup_workspaces: false,
+      agents: ["codex"],
+    })
+  )
 })

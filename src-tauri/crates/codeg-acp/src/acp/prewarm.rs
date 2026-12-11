@@ -234,7 +234,9 @@ mod tests {
     fn defaults_and_limits() {
         let defaults = PrewarmSettings::default();
         assert_eq!(defaults.idle_secs, 900);
-        assert_eq!(defaults.max_connections, 5);
+        assert_eq!(defaults.max_connections, 15);
+        assert_eq!(defaults.concurrency, 2);
+        assert!(defaults.startup_workspaces);
         assert!(defaults.validate().is_ok());
         for bad in [
             PrewarmSettings {
@@ -266,6 +268,36 @@ mod tests {
         ] {
             assert!(bad.validate().is_err());
         }
+    }
+
+    #[test]
+    fn legacy_settings_get_agent_and_startup_defaults() {
+        let settings: PrewarmSettings = serde_json::from_str(
+            r#"{"enabled":true,"per_key":2,"max_connections":10,"idle_secs":1800,"concurrency":1}"#,
+        )
+        .unwrap();
+        assert!(settings.startup_workspaces);
+        assert_eq!(settings.agents, PrewarmSettings::default().agents);
+        assert_eq!(settings.per_key, 2);
+        assert_eq!(settings.concurrency, 1);
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn agent_selection_is_validated_and_enforced() {
+        let mut settings = PrewarmSettings {
+            agents: vec![AgentType::Codex],
+            ..Default::default()
+        };
+        assert!(settings.allows(AgentType::Codex));
+        assert!(!settings.allows(AgentType::DeepSeek));
+        settings.agents.push(AgentType::Codex);
+        assert!(settings.validate().is_err());
+        settings.agents = vec![AgentType::ClaudeCode];
+        assert!(settings.validate().is_err());
+        settings.agents.clear();
+        assert!(settings.validate().is_ok());
+        assert!(!settings.allows(AgentType::Codex));
     }
 
     #[test]

@@ -32,6 +32,8 @@ const shellOptions = vi.hoisted(() => [
 vi.mock("@/lib/api", () => ({
   getConnectionPrewarmSettings: vi.fn(async () => ({
     enabled: true,
+    startup_workspaces: true,
+    agents: ["codex", "opencode", "codebuddy", "deepseek", "custom:atlas"],
     per_key: 1,
     max_connections: 5,
     idle_secs: 900,

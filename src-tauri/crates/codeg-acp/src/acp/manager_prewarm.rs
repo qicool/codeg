@@ -523,6 +523,34 @@ mod prewarm_tests {
         assert!(manager.prewarm.lock().await.entries.is_empty());
     }
 
+    #[tokio::test]
+    async fn each_fill_pass_reserves_one_spare_before_extra_capacity() {
+        let manager = ConnectionManager::new();
+        {
+            let mut pool = manager.prewarm.lock().await;
+            pool.settings.per_key = 3;
+            pool.settings.max_connections = 3;
+            pool.slots = Arc::new(tokio::sync::Semaphore::new(0));
+        }
+        for owner in ["first", "second", "third"] {
+            let mut request = request();
+            request.owner = owner.into();
+            manager.ensure_prewarm(request).await;
+        }
+        let pool = manager.prewarm.lock().await;
+        assert_eq!(pool.entries.len(), 3);
+        assert_eq!(
+            pool.entries
+                .values()
+                .map(|entry| &entry.key.owner)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            3
+        );
+        drop(pool);
+        manager.disconnect_all().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn queued_reservations_expire_without_starting_a_process() {
         let manager = ConnectionManager::new();
@@ -537,6 +565,137 @@ mod prewarm_tests {
         tokio::task::yield_now().await;
         assert!(manager.prewarm.lock().await.entries.is_empty());
         assert!(manager.connections.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn focused_directory_displaces_only_background_spares() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let _rx = reserve(&manager, &request).await;
+        let cancel = manager.prewarm.lock().await.entries["spare"]
+            .cancelled
+            .clone();
+        let directory = tempfile::tempdir().unwrap();
+        let mut foreground = request.clone();
+        foreground.working_dir = directory.path().to_string_lossy().into_owned();
+        {
+            let mut pool = manager.prewarm.lock().await;
+            pool.settings.max_connections = 1;
+            pool.slots = Arc::new(tokio::sync::Semaphore::new(0));
+        }
+        // A background pass may not evict the already prepared directory.
+        manager.ensure_prewarm(foreground.clone()).await;
+        assert!(!cancel.is_cancelled());
+        manager
+            .focus_prewarm_workspace(&request.owner, directory.path())
+            .await;
+        manager.ensure_prewarm(foreground.clone()).await;
+        assert!(cancel.is_cancelled());
+        assert!(manager.get_state("spare").await.is_none());
+        let key = manager.prewarm_key(&foreground).await;
+        assert_eq!(
+            manager
+                .prewarm
+                .lock()
+                .await
+                .entries
+                .values()
+                .next()
+                .unwrap()
+                .key,
+            key
+        );
+        manager.disconnect_all().await;
+    }
+
+    #[tokio::test]
+    async fn maintenance_preserves_new_focus_and_claimed_sessions() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let _rx = reserve(&manager, &request).await;
+        let cwd = std::path::Path::new(&request.working_dir);
+        manager.focus_prewarm_workspace(&request.owner, cwd).await;
+        manager.retain_prewarm_workspaces(&request.owner, &[]).await;
+        assert!(manager.prewarm.lock().await.entries.contains_key("spare"));
+        assert!(manager.claim_prewarm(&request, binding()).await.is_some());
+        manager.prewarm.lock().await.focus.clear();
+        manager.retain_prewarm_workspaces(&request.owner, &[]).await;
+        assert!(manager.get_state("spare").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn deselected_agents_do_not_reserve_or_claim() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        manager.prewarm.lock().await.settings.agents.clear();
+        manager.ensure_prewarm(request.clone()).await;
+        assert!(manager.prewarm.lock().await.entries.is_empty());
+        let _rx = reserve(&manager, &request).await;
+        assert!(manager.claim_prewarm(&request, binding()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn startup_canonical_paths_match_ui_paths() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let _rx = reserve(&manager, &request).await;
+        let mut canonical = request.clone();
+        canonical.working_dir = std::fs::canonicalize(&request.working_dir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            manager.prewarm_key(&request).await,
+            manager.prewarm_key(&canonical).await
+        );
+        assert!(manager.claim_prewarm(&canonical, binding()).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn claim_prefers_a_ready_spare_over_an_initializing_one() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let _first = reserve(&manager, &request).await;
+        {
+            let mut connections = manager.connections.lock().await;
+            let connection = connections.remove("spare").unwrap();
+            connections.insert("initializing".into(), connection);
+            let mut pool = manager.prewarm.lock().await;
+            let mut entry = pool.entries.remove("spare").unwrap();
+            entry.id = "initializing".into();
+            pool.entries.insert("initializing".into(), entry);
+        }
+        let _second = reserve(&manager, &request).await;
+        manager
+            .get_state("spare")
+            .await
+            .unwrap()
+            .write()
+            .await
+            .prewarm_ready = true;
+        assert_eq!(
+            manager.claim_prewarm(&request, binding()).await.unwrap().0,
+            "spare"
+        );
+    }
+
+    #[tokio::test]
+    async fn maintenance_replaces_an_exited_spare_before_its_ttl() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let (commands, _binding) = reserve(&manager, &request).await;
+        let cancel = manager.prewarm.lock().await.entries["spare"]
+            .cancelled
+            .clone();
+        drop(commands);
+        manager.prewarm.lock().await.slots = Arc::new(tokio::sync::Semaphore::new(0));
+        manager.ensure_prewarm(request).await;
+        assert!(cancel.is_cancelled());
+        let pool = manager.prewarm.lock().await;
+        assert_eq!(pool.entries.len(), 1);
+        assert!(!pool.entries.contains_key("spare"));
+        drop(pool);
+        manager.disconnect_all().await;
     }
 
     #[tokio::test]
