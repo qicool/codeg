@@ -9,6 +9,7 @@ import {
   SettingsSection,
 } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import {
@@ -17,6 +18,7 @@ import {
   type ConnectionPrewarmSettings,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { PREWARM_AGENTS } from "@/lib/connection-prewarm"
 
 export function ConnectionPrewarmSettingsSection() {
   const t = useTranslations("ConnectionPrewarmSettings")
@@ -25,9 +27,9 @@ export function ConnectionPrewarmSettingsSection() {
   )
   const [fields, setFields] = useState({
     per_key: "1",
-    max_connections: "5",
+    max_connections: "15",
     minutes: "15",
-    concurrency: "1",
+    concurrency: "2",
   })
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -79,6 +81,8 @@ export function ConnectionPrewarmSettingsSection() {
       setSettings(
         await updateConnectionPrewarmSettings({
           enabled: settings.enabled,
+          agents: settings.agents,
+          startup_workspaces: settings.startup_workspaces,
           per_key: perKey,
           max_connections: max,
           concurrency,
@@ -112,35 +116,101 @@ export function ConnectionPrewarmSettingsSection() {
           }
         />
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {(
-          [
-            ["per_key", "perKey", 1, 3],
-            ["max_connections", "maxConnections", 1, 20],
-            ["minutes", "minutes", 1, 1440],
-            ["concurrency", "concurrency", 1, 4],
-          ] as const
-        ).map(([key, label, min, maxValue]) => (
-          <div key={key} className="flex items-center justify-between gap-3">
-            <label htmlFor={`prewarm-${key}`} className="text-xs">
-              {t(label)}
-            </label>
-            <Input
-              id={`prewarm-${key}`}
-              type="number"
-              min={min}
-              max={maxValue}
-              step={key === "minutes" ? "any" : 1}
-              value={fields[key]}
-              disabled={!settings || busy}
-              onChange={(e) =>
-                setFields((value) => ({ ...value, [key]: e.target.value }))
-              }
-              className="w-24"
-            />
-          </div>
-        ))}
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor="connection-prewarm-startup" className="text-xs">
+          {t("startup")}
+        </label>
+        <Switch
+          id="connection-prewarm-startup"
+          checked={settings?.startup_workspaces ?? true}
+          disabled={!settings || busy || !settings.enabled}
+          onCheckedChange={(startup_workspaces) =>
+            setSettings((value) => value && { ...value, startup_workspaces })
+          }
+        />
       </div>
+      <p className="text-xs text-muted-foreground">{t("startupHelp")}</p>
+      <fieldset
+        disabled={!settings || busy || !settings.enabled}
+        className="space-y-2"
+      >
+        <legend className="mb-2 text-xs font-medium">{t("agents")}</legend>
+        <div className="flex flex-wrap gap-x-5 gap-y-3">
+          {PREWARM_AGENTS.map((agent) => (
+            <label key={agent.type} className="flex items-center gap-2 text-xs">
+              <Checkbox
+                checked={settings?.agents.includes(agent.type) ?? false}
+                onCheckedChange={(checked) =>
+                  setSettings(
+                    (value) =>
+                      value && {
+                        ...value,
+                        agents:
+                          checked === true
+                            ? [...value.agents, agent.type]
+                            : value.agents.filter(
+                                (type) => type !== agent.type
+                              ),
+                      }
+                  )
+                }
+              />
+              {agent.label}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <p className="text-xs text-muted-foreground">{t("agentsHelp")}</p>
+      <details className="space-y-3">
+        <summary className="cursor-pointer text-xs font-medium">
+          {t("advanced")}
+        </summary>
+        <p className="text-xs text-muted-foreground">{t("advancedHelp")}</p>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!settings || busy}
+          onClick={() =>
+            setFields({
+              per_key: "1",
+              max_connections: "15",
+              minutes: "15",
+              concurrency: "2",
+            })
+          }
+        >
+          {t("restoreDefaults")}
+        </Button>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {(
+            [
+              ["per_key", "perKey", 1, 3],
+              ["max_connections", "maxConnections", 1, 20],
+              ["minutes", "minutes", 1, 1440],
+              ["concurrency", "concurrency", 1, 4],
+            ] as const
+          ).map(([key, label, min, maxValue]) => (
+            <div key={key} className="flex items-center justify-between gap-3">
+              <label htmlFor={`prewarm-${key}`} className="text-xs">
+                {t(label)}
+              </label>
+              <Input
+                id={`prewarm-${key}`}
+                type="number"
+                min={min}
+                max={maxValue}
+                step={key === "minutes" ? "any" : 1}
+                value={fields[key]}
+                disabled={!settings || busy}
+                onChange={(e) =>
+                  setFields((value) => ({ ...value, [key]: e.target.value }))
+                }
+                className="w-24"
+              />
+            </div>
+          ))}
+        </div>
+      </details>
       {settings && !valid && (
         <p role="alert" className="text-xs text-destructive">
           {t("invalid")}

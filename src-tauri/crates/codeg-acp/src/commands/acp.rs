@@ -13315,6 +13315,9 @@ pub async fn spawn_and_bind_conversation_selection(
             owner: owner_window_label.clone(), emitter: emitter.clone(),
         })
     } else { None };
+    if let Some(request) = &prewarm {
+        manager.focus_prewarm_workspace(&request.owner, std::path::Path::new(&request.working_dir)).await;
+    }
     let connection_id = manager
         .spawn_agent_seeded(
             agent_type,
@@ -13331,7 +13334,12 @@ pub async fn spawn_and_bind_conversation_selection(
             },
         )
         .await?.connection_id;
-    if let Some(request) = prewarm { manager.ensure_prewarm(request).await; }
+    if let Some(request) = prewarm {
+        let manager = manager.clone_ref();
+        tokio::spawn(async move {
+            manager.ensure_prewarm(request).await;
+        });
+    }
     // Before returning, so a setter right after connect finds the binding.
     let bound = match selection.row_id {
         Some(row_id) => {
@@ -13356,7 +13364,9 @@ pub async fn acp_prewarm_core(
     agent_type: AgentType, working_dir: String, owner: String, emitter: EventEmitter,
     _mode: Option<String>, _values: BTreeMap<String, String>,
 ) -> Result<(), AcpError> {
-    if !crate::acp::prewarm::supports_prewarm(agent_type) { return Ok(()); }
+    if !crate::acp::prewarm::supports_prewarm(agent_type) || !manager.prewarm_settings().await.allows(agent_type) { return Ok(()); }
+    if !std::path::Path::new(&working_dir).is_dir() { return Ok(()); }
+    manager.focus_prewarm_workspace(&owner, std::path::Path::new(&working_dir)).await;
     verify_agent_installed(agent_type).await?;
     let runtime_env = build_session_runtime_env(db, agent_type, None, data_dir).await?;
     manager.ensure_prewarm(crate::acp::prewarm::PrewarmRequest {

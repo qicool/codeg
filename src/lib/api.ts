@@ -318,6 +318,8 @@ export async function getSidebarData(): Promise<SidebarData> {
 // ACP commands
 export interface ConnectionPrewarmSettings {
   enabled: boolean
+  agents: AgentType[]
+  startup_workspaces: boolean
   per_key: number
   max_connections: number
   idle_secs: number

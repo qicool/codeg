@@ -2013,9 +2013,9 @@
     "actionFailed": "Falha na ação: {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "Pré-conexões de Agent",
-    "description": "Inicializa processos de reserva para o projeto ativo. Sessões novas e reabertas podem utilizá-los; carregar o histórico ainda leva tempo. A expiração das reservas é separada da retenção de 24 horas. Suporta Codex, OpenCode, CodeBuddy, DeepSeek Harness e Atlas.",
-    "enabled": "Ativar pré-conexões",
+    "title": "Início de sessão mais rápido",
+    "description": "Preparar conexões de Agent para sessões novas e reabertas. As reservas usadas são repostas automaticamente; restaurar o histórico ainda leva tempo.",
+    "enabled": "Preparar conexões de Agent com antecedência",
     "perKey": "Reservas por projeto / Agent",
     "maxConnections": "Limite total de reservas",
     "minutes": "Retenção de reservas (minutos)",
@@ -2023,7 +2023,14 @@
     "save": "Salvar",
     "retry": "Tentar novamente",
     "saved": "Salvo",
-    "invalid": "Por grupo 1–3, total 1–20, retenção 1–1440 minutos, simultaneidade 1–4. Os limites por grupo e de simultaneidade não podem exceder o total."
+    "invalid": "Por grupo 1–3, total 1–20, retenção 1–1440 minutos, simultaneidade 1–4. Os limites por grupo e de simultaneidade não podem exceder o total.",
+    "startup": "Preparar espaços frequentes ao iniciar o Server",
+    "startupHelp": "Sem abrir o navegador: preparar os 3 espaços válidos abertos mais recentemente na barra lateral, incluindo worktrees. O diretório ativo tem prioridade ao trocar de projeto.",
+    "agents": "Agents a preparar",
+    "agentsHelp": "Somente Agents instalados e habilitados são iniciados. Os não selecionados continuam disponíveis para uso normal.",
+    "advanced": "Avançado: uso de recursos",
+    "advancedHelp": "Padrões recomendados: 1 reserva por diretório / Agent, 15 no total e 2 inicializações simultâneas. Reservas não usadas são renovadas após 15 minutos. A retenção de sessões abertas é configurada separadamente.",
+    "restoreDefaults": "Usar limites de recursos recomendados"
   },
   "ConnectionRetentionSettings": {
     "title": "Retenção de conexões",

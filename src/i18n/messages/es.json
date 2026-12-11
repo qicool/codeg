@@ -2013,9 +2013,9 @@
     "actionFailed": "La acción falló: {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "Preconexiones de Agent",
-    "description": "Inicializa procesos de reserva para el proyecto activo. Las sesiones nuevas y reabiertas pueden utilizarlos; cargar el historial sigue requiriendo tiempo. La caducidad de las reservas es independiente de la retención de 24 horas. Admite Codex, OpenCode, CodeBuddy, DeepSeek Harness y Atlas.",
-    "enabled": "Activar preconexiones",
+    "title": "Inicio de sesión más rápido",
+    "description": "Preparar conexiones de Agent para sesiones nuevas y reabiertas. Las reservas usadas se reponen automáticamente; restaurar el historial aún lleva tiempo.",
+    "enabled": "Preparar conexiones de Agent con antelación",
     "perKey": "Reservas por proyecto / Agent",
     "maxConnections": "Límite total de reservas",
     "minutes": "Retención de reservas (minutos)",
@@ -2023,7 +2023,14 @@
     "save": "Guardar",
     "retry": "Reintentar",
     "saved": "Guardado",
-    "invalid": "Por grupo 1–3, total 1–20, retención 1–1440 minutos, concurrencia 1–4. Los límites por grupo y de concurrencia no deben superar el total."
+    "invalid": "Por grupo 1–3, total 1–20, retención 1–1440 minutos, concurrencia 1–4. Los límites por grupo y de concurrencia no deben superar el total.",
+    "startup": "Preparar espacios habituales al iniciar Server",
+    "startupHelp": "Sin abrir el navegador: preparar los 3 espacios válidos abiertos más recientemente en la barra lateral, incluidos worktrees. El directorio activo tiene prioridad al cambiar de proyecto.",
+    "agents": "Agents que se prepararán",
+    "agentsHelp": "Solo se inician Agents instalados y habilitados. Los no seleccionados siguen disponibles para uso normal.",
+    "advanced": "Avanzado: uso de recursos",
+    "advancedHelp": "Valores recomendados: 1 reserva por directorio / Agent, 15 en total y 2 inicializaciones simultáneas. Las reservas sin usar se renuevan tras 15 minutos. La retención de sesiones abiertas se configura aparte.",
+    "restoreDefaults": "Usar límites de recursos recomendados"
   },
   "ConnectionRetentionSettings": {
     "title": "Retención de conexiones",

@@ -2013,9 +2013,9 @@
     "actionFailed": "Échec de l'action : {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "Préconnexions Agent",
-    "description": "Initialise des processus de réserve pour le projet actif. Les sessions nouvelles et rouvertes peuvent les utiliser ; le chargement de l’historique prend encore du temps. Leur expiration est distincte de la conservation de 24 heures des sessions utilisées. Prend en charge Codex, OpenCode, CodeBuddy, DeepSeek Harness et Atlas.",
-    "enabled": "Activer les préconnexions",
+    "title": "Démarrage des sessions plus rapide",
+    "description": "Préparer les connexions Agent pour les sessions nouvelles et rouvertes. Les réserves utilisées sont remplacées automatiquement ; restaurer l’historique prend encore du temps.",
+    "enabled": "Préparer les connexions Agent à l’avance",
     "perKey": "Réserves par projet / Agent",
     "maxConnections": "Limite totale de réserves",
     "minutes": "Conservation des réserves (minutes)",
@@ -2023,7 +2023,14 @@
     "save": "Enregistrer",
     "retry": "Réessayer",
     "saved": "Enregistré",
-    "invalid": "Par groupe 1–3, total 1–20, conservation 1–1440 minutes, simultanéité 1–4. Les limites par groupe et de simultanéité ne doivent pas dépasser le total."
+    "invalid": "Par groupe 1–3, total 1–20, conservation 1–1440 minutes, simultanéité 1–4. Les limites par groupe et de simultanéité ne doivent pas dépasser le total.",
+    "startup": "Préparer les espaces habituels au démarrage du Server",
+    "startupHelp": "Sans ouvrir le navigateur : préparer les 3 derniers espaces valides ouverts dans la barre latérale, worktrees compris. Le répertoire actif est prioritaire lors d’un changement de projet.",
+    "agents": "Agents à préparer",
+    "agentsHelp": "Seuls les Agents installés et activés sont démarrés. Les autres restent utilisables normalement.",
+    "advanced": "Avancé : utilisation des ressources",
+    "advancedHelp": "Valeurs conseillées : 1 réserve par répertoire / Agent, 15 au total, 2 initialisations simultanées. Les réserves inutilisées sont renouvelées après 15 minutes. La rétention des sessions ouvertes se règle séparément.",
+    "restoreDefaults": "Utiliser les limites de ressources conseillées"
   },
   "ConnectionRetentionSettings": {
     "title": "Conservation des connexions",

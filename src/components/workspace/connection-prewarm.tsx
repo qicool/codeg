@@ -4,11 +4,11 @@ import { useEffect } from "react"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { acpPrewarm } from "@/lib/api"
+import { PREWARM_AGENTS } from "@/lib/connection-prewarm"
 import { resolveDefaultAgent } from "@/lib/resolve-default-agent"
-import { getSavedPrefsForConnect } from "@/lib/selector-prefs-storage"
 import { useTabStore } from "@/stores/tab-store"
 
-/** One active project only; the backend owns limits, expiry and deduplication. */
+/** Active directory gets priority; the backend owns eligibility and pool limits. */
 export function ConnectionPrewarm() {
   const { activeFolder } = useActiveFolder()
   const tab = useTabStore((s) => s.tabs.find((t) => t.id === s.activeTabId))
@@ -29,20 +29,38 @@ export function ConnectionPrewarm() {
   useEffect(() => {
     if (!fresh || !cwd || isChat) return
     const prefill = () => {
-      const prefs = getSavedPrefsForConnect(agentType)
-      void acpPrewarm(agentType, cwd, prefs.modeId, prefs.configValues).catch(
-        () => {
+      if (document.visibilityState === "hidden") return
+      const eligible = agents
+        .filter(
+          (agent) =>
+            agent.enabled &&
+            agent.available &&
+            PREWARM_AGENTS.some(
+              (supported) => supported.type === agent.agent_type
+            )
+        )
+        .sort(
+          (a, b) =>
+            Number(b.agent_type === agentType) -
+            Number(a.agent_type === agentType)
+        )
+      for (const agent of eligible) {
+        void acpPrewarm(agent.agent_type, cwd).catch(() => {
           // Background prefill must never interrupt normal connection/auth flows.
-        }
-      )
+        })
+      }
     }
     const timer = window.setTimeout(prefill, 250)
+    const interval = window.setInterval(prefill, 30_000)
     window.addEventListener("codeg:prewarm-settings-changed", prefill)
     window.addEventListener("focus", prefill)
+    document.addEventListener("visibilitychange", prefill)
     return () => {
       window.clearTimeout(timer)
+      window.clearInterval(interval)
       window.removeEventListener("codeg:prewarm-settings-changed", prefill)
       window.removeEventListener("focus", prefill)
+      document.removeEventListener("visibilitychange", prefill)
     }
   }, [agentType, cwd, fresh, isChat, agents])
   return null

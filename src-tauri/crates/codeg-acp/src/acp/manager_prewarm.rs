@@ -1,5 +1,60 @@
 // Included by manager.rs so pool operations share the manager's lifecycle locks.
 impl ConnectionManager {
+    #[codeg_macros::boxed_async]
+    pub async fn prewarm_settings(&self) -> crate::acp::prewarm::PrewarmSettings {
+        self.prewarm.lock().await.settings.clone()
+    }
+
+    pub async fn focus_prewarm_workspace(&self, owner: &str, cwd: &std::path::Path) {
+        let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        self.prewarm
+            .lock()
+            .await
+            .focus
+            .insert(owner.to_string(), (cwd, std::time::Instant::now()));
+    }
+
+    #[codeg_macros::boxed_async]
+    pub async fn focused_prewarm_workspace(&self, owner: &str) -> Option<PathBuf> {
+        self.prewarm
+            .lock()
+            .await
+            .focus
+            .get(owner)
+            .filter(|(_, touched)| touched.elapsed() < Duration::from_secs(1800))
+            .map(|(cwd, _)| cwd.clone())
+    }
+
+    /// Reconcile background directories without touching a claimed connection.
+    #[codeg_macros::boxed_async]
+    pub async fn retain_prewarm_workspaces(&self, owner: &str, directories: &[PathBuf]) {
+        let entries = {
+            let mut pool = self.prewarm.lock().await;
+            let focus = pool
+                .focus
+                .get(owner)
+                .filter(|(_, touched)| touched.elapsed() < Duration::from_secs(1800))
+                .map(|(cwd, _)| cwd.clone());
+            let ids: Vec<_> = pool
+                .entries
+                .values()
+                .filter(|e| {
+                    e.key.owner == owner
+                        && !directories.contains(&e.key.cwd)
+                        && focus.as_ref() != Some(&e.key.cwd)
+                })
+                .map(|e| e.id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| pool.entries.remove(&id))
+                .collect::<Vec<_>>()
+        };
+        for entry in entries {
+            entry.cancelled.cancel();
+            let _ = self.remove_connection(&entry.id, None).await;
+        }
+    }
+
     async fn prewarm_key(
         &self,
         request: &crate::acp::prewarm::PrewarmRequest,
@@ -87,9 +142,26 @@ impl ConnectionManager {
             return;
         }
         let key = self.prewarm_key(&request).await;
+        let dead = {
+            let connections = self.connections.lock().await;
+            connections
+                .iter()
+                .filter_map(|(id, connection)| {
+                    let state = connection.state.try_read().ok()?;
+                    (state.prewarmed
+                        && (connection.cmd_tx.is_closed()
+                            || connection.handshake.is_cancelled()
+                            || matches!(
+                                state.status,
+                                ConnectionStatus::Error | ConnectionStatus::Disconnected
+                            )))
+                    .then(|| id.clone())
+                })
+                .collect::<std::collections::HashSet<_>>()
+        };
         let (jobs, stale) = {
             let mut pool = self.prewarm.lock().await;
-            if !pool.settings.enabled {
+            if !pool.settings.allows(request.agent_type) {
                 return;
             }
             let now = std::time::Instant::now();
@@ -101,7 +173,8 @@ impl ConnectionManager {
                 .entries
                 .values()
                 .filter(|entry| {
-                    entry.created.elapsed().as_secs() >= pool.settings.idle_secs
+                    dead.contains(&entry.id)
+                        || entry.created.elapsed().as_secs() >= pool.settings.idle_secs
                         || (entry.key.agent == key.agent
                             && entry.key.cwd == key.cwd
                             && entry.key.owner == key.owner
@@ -109,12 +182,37 @@ impl ConnectionManager {
                 })
                 .map(|entry| entry.id.clone())
                 .collect();
-            let stale: Vec<_> = stale_ids
+            let mut stale: Vec<_> = stale_ids
                 .into_iter()
                 .filter_map(|id| pool.entries.remove(&id))
                 .collect();
             let count = pool.entries.values().filter(|e| e.key == key).count();
-            let wanted = pool.settings.per_key.saturating_sub(count).min(
+            // A newly focused directory must not wait for old background
+            // spares to expire when the global budget is full.
+            let focused = pool.focus.get(&key.owner).is_some_and(|(cwd, touched)| {
+                *cwd == key.cwd && touched.elapsed() < Duration::from_secs(1800)
+            });
+            let missing = pool.settings.per_key.saturating_sub(count).min(1);
+            if focused && missing > 0 {
+                let needed = missing.saturating_sub(
+                    pool.settings
+                        .max_connections
+                        .saturating_sub(pool.entries.len()),
+                );
+                let mut candidates: Vec<_> = pool
+                    .entries
+                    .values()
+                    .filter(|e| e.key.owner == key.owner && e.key.cwd != key.cwd)
+                    .map(|e| (e.created, e.id.clone()))
+                    .collect();
+                candidates.sort_by_key(|(created, _)| *created);
+                for (_, id) in candidates.into_iter().take(needed) {
+                    if let Some(entry) = pool.entries.remove(&id) {
+                        stale.push(entry);
+                    }
+                }
+            }
+            let wanted = missing.min(
                 pool.settings
                     .max_connections
                     .saturating_sub(pool.entries.len()),
@@ -263,33 +361,48 @@ impl ConnectionManager {
         request: &crate::acp::prewarm::PrewarmRequest,
         binding: crate::acp::prewarm::SessionBinding,
     ) -> Option<(String, tokio::sync::oneshot::Receiver<()>)> {
-        let key = self.prewarm_key(request).await;
-        let mut pool = self.prewarm.lock().await;
-        if !pool.settings.enabled {
-            return None;
-        }
-        let mut connections = self.connections.lock().await;
-        let id = pool.entries.values().find_map(|entry| {
-            if entry.key != key
-                || entry.cancelled.is_cancelled()
-                || entry.bind.as_ref().is_none_or(|bind| bind.is_closed())
-                || entry.created.elapsed().as_secs() >= pool.settings.idle_secs
+        {
+            let pool = self.prewarm.lock().await;
+            if !pool.settings.allows(request.agent_type)
+                || !pool.entries.values().any(|entry| {
+                    entry.key.agent == request.agent_type && entry.key.owner == request.owner
+                })
             {
                 return None;
             }
-            let conn = connections.get(&entry.id)?;
-            let state = conn.state.try_read().ok()?;
-            (state.prewarmed
-                && state.external_id.is_none()
-                && !conn.cmd_tx.is_closed()
-                && !conn.handshake.is_cancelled()
-                && !matches!(
-                    state.status,
-                    ConnectionStatus::Error | ConnectionStatus::Disconnected
-                )
-                && conn.config_fingerprint == key.fingerprint)
-                .then(|| entry.id.clone())
-        })?;
+        }
+        let key = self.prewarm_key(request).await;
+        let mut pool = self.prewarm.lock().await;
+        if !pool.settings.allows(request.agent_type) {
+            return None;
+        }
+        let mut connections = self.connections.lock().await;
+        let id = pool
+            .entries
+            .values()
+            .filter_map(|entry| {
+                if entry.key != key
+                    || entry.cancelled.is_cancelled()
+                    || entry.bind.as_ref().is_none_or(|bind| bind.is_closed())
+                    || entry.created.elapsed().as_secs() >= pool.settings.idle_secs
+                {
+                    return None;
+                }
+                let conn = connections.get(&entry.id)?;
+                let state = conn.state.try_read().ok()?;
+                (state.prewarmed
+                    && state.external_id.is_none()
+                    && !conn.cmd_tx.is_closed()
+                    && !conn.handshake.is_cancelled()
+                    && !matches!(
+                        state.status,
+                        ConnectionStatus::Error | ConnectionStatus::Disconnected
+                    )
+                    && conn.config_fingerprint == key.fingerprint)
+                    .then(|| (state.prewarm_ready, entry.id.clone()))
+            })
+            .max_by_key(|(ready, _)| *ready)?
+            .1;
         let conn = connections.get_mut(&id)?;
         let session_started = {
             let mut state = conn.state.write().await;

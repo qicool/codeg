@@ -615,6 +615,15 @@ async fn async_main(
         Some(state.delegation_broker.clone()),
     ));
 
+    // Prepare common workspace directories immediately, even before a browser
+    // opens, and replenish claimed/expired spares in the background.
+    tokio::spawn(codeg_lib::commands::connection_prewarm::common_workspace_prewarm_task(
+        state.connection_manager.clone_ref(),
+        codeg_lib::db::AppDatabase { conn: state.db.conn.clone() },
+        state.data_dir.clone(),
+        state.emitter.clone(),
+    ));
+
     // Spawn the desktop pet state mapper so server-mode browsers viewing
     // /pet receive `pet://state` and `pet://oneshot` over the WebSocket
     // bridge, just like the Tauri webview does in desktop mode. ACP events

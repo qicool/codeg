@@ -2013,9 +2013,9 @@
     "actionFailed": "操作に失敗しました: {message}"
   },
   "ConnectionPrewarmSettings": {
-    "title": "Agent の事前接続",
-    "description": "現在のプロジェクト用に予備の Agent プロセスを初期化します。新規・既存セッションで利用できますが、履歴の読み込みには時間がかかります。未使用接続の保持期間は使用済みセッションの24時間保持とは別です。対象: Codex、OpenCode、CodeBuddy、DeepSeek Harness、Atlas。",
-    "enabled": "事前接続を有効化",
+    "title": "セッション開始の高速化",
+    "description": "新規・再開セッション用の Agent 接続を事前に準備します。使用後は自動補充されます。履歴の復元には時間がかかります。",
+    "enabled": "Agent 接続を事前に準備",
     "perKey": "プロジェクト／Agent ごとの予備数",
     "maxConnections": "予備接続の合計上限",
     "minutes": "未使用接続の保持時間（分）",
@@ -2023,7 +2023,14 @@
     "save": "保存",
     "retry": "再試行",
     "saved": "保存しました",
-    "invalid": "予備数1–3、合計1–20、保持1–1440分、並列数1–4。予備数と並列数は合計以下にしてください。"
+    "invalid": "予備数1–3、合計1–20、保持1–1440分、並列数1–4。予備数と並列数は合計以下にしてください。",
+    "startup": "Server 起動時によく使うワークスペースを準備",
+    "startupHelp": "ブラウザーを開かずに、サイドバーで最近開いた有効なワークスペースを 3 件準備します（ワークツリーを含む）。切り替え先のディレクトリが優先されます。",
+    "agents": "準備する Agent",
+    "agentsHelp": "インストール済みで有効な Agent のみ起動します。未選択の Agent も通常どおり使用できます。",
+    "advanced": "詳細：リソース使用量",
+    "advancedHelp": "推奨値：ディレクトリ・Agent ごとに 1 接続、合計 15、同時初期化 2。未使用の予備接続は 15 分後に入れ替えて補充します。開いたセッションの保持期間は別途設定します。",
+    "restoreDefaults": "推奨リソース設定に戻す"
   },
   "ConnectionRetentionSettings": {
     "title": "Agent 接続の保持",

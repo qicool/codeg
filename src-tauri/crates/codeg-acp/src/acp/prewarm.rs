@@ -13,6 +13,8 @@ use crate::web::event_bridge::EventEmitter;
 #[serde(default)]
 pub struct PrewarmSettings {
     pub enabled: bool,
+    pub agents: Vec<AgentType>,
+    pub startup_workspaces: bool,
     pub per_key: usize,
     pub max_connections: usize,
     pub idle_secs: u64,
@@ -23,16 +25,32 @@ impl Default for PrewarmSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            agents: vec![
+                AgentType::Codex,
+                AgentType::OpenCode,
+                AgentType::CodeBuddy,
+                AgentType::DeepSeek,
+                AgentType::Custom("atlas"),
+            ],
+            startup_workspaces: true,
             per_key: 1,
-            max_connections: 5,
+            max_connections: 15,
             idle_secs: 900,
-            concurrency: 1,
+            concurrency: 2,
         }
     }
 }
 
 impl PrewarmSettings {
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self
+            .agents
+            .iter()
+            .enumerate()
+            .any(|(i, agent)| !supports_prewarm(*agent) || self.agents[..i].contains(agent))
+        {
+            return Err("Select distinct supported preconnection Agents");
+        }
         if !(1..=3).contains(&self.per_key)
             || !(1..=20).contains(&self.max_connections)
             || self.per_key > self.max_connections
@@ -43,6 +61,10 @@ impl PrewarmSettings {
             return Err("Invalid preconnection limits (per key 1–3, total 1–20, idle 60–86400 seconds, concurrency 1–4)");
         }
         Ok(())
+    }
+
+    pub fn allows(&self, agent: AgentType) -> bool {
+        self.enabled && self.agents.contains(&agent)
     }
 }
 
@@ -68,15 +90,17 @@ pub(super) struct PoolKey {
 impl PrewarmRequest {
     pub(super) async fn key(&self) -> PoolKey {
         let path = std::path::PathBuf::from(&self.working_dir);
+        let cwd = std::fs::canonicalize(&path).unwrap_or(path);
+        let launch_fingerprint = launch_fingerprint(self.agent_type, &cwd).await;
         PoolKey {
             agent: self.agent_type,
-            cwd: std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()),
+            cwd,
             owner: self.owner.clone(),
             fingerprint: crate::commands::acp::fingerprint_config(
                 self.agent_type,
                 &self.runtime_env,
             ),
-            launch_fingerprint: launch_fingerprint(self.agent_type, &path).await,
+            launch_fingerprint,
             companion_config: String::new(),
         }
     }
@@ -173,6 +197,9 @@ pub(super) struct PrewarmPool {
     pub entries: HashMap<String, PoolEntry>,
     pub retry_after: HashMap<PoolKey, Instant>,
     pub slots: Arc<Semaphore>,
+    /// Most recently focused directory per UI owner. Startup maintenance must
+    /// not displace it with a less recently used sidebar folder.
+    pub focus: HashMap<String, (std::path::PathBuf, Instant)>,
 }
 
 impl Default for PrewarmPool {
@@ -182,6 +209,7 @@ impl Default for PrewarmPool {
             slots: Arc::new(Semaphore::new(settings.concurrency)),
             settings,
             entries: HashMap::new(),
+            focus: HashMap::new(),
             retry_after: HashMap::new(),
         }
     }
