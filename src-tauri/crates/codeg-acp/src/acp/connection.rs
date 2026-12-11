@@ -40956,6 +40956,22 @@ mod tests {
         load_success: bool,
         /// Advertise `session/resume` and answer it with this ACP error body.
         resume_error: Option<serde_json::Value>,
+        selectors: bool,
+        request_approval: bool,
+    }
+
+    fn handshake_session_response(model: &str) -> NewSessionResponse {
+        serde_json::from_value(serde_json::json!({
+            "sessionId": "s1",
+            "modes": {"currentModeId": "ask", "availableModes": [
+                {"id": "ask", "name": "Ask"}, {"id": "plan", "name": "Plan"}
+            ]},
+            "configOptions": [{"id": "model", "name": "Model", "category": "model",
+                "type": "select", "currentValue": model, "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "chosen", "name": "Chosen"}
+                ]}]
+        })).expect("handshake selector response")
     }
 
     /// An in-process agent for `run_connection`'s handshake. It reports each
@@ -40972,7 +40988,10 @@ mod tests {
 
     impl HandshakeAgent {
         fn start(agent_end: agent_client_protocol::Channel, script: HandshakeScript) -> Self {
-            use agent_client_protocol::schema::v1::{InitializeResponse, PromptResponse};
+            use agent_client_protocol::schema::v1::{
+                InitializeResponse, PromptResponse, SetSessionConfigOptionResponse,
+                SetSessionModeResponse,
+            };
 
             let HandshakeScript {
                 stall_initialize,
@@ -40981,11 +41000,15 @@ mod tests {
                 load_error,
                 load_success,
                 resume_error,
+                selectors,
+                request_approval,
             } = script;
             let advertises_load = load_success || load_error.is_some();
             let advertises_resume = resume_error.is_some();
             let (seen_tx, seen) = mpsc::unbounded_channel();
-            let (init_seen, new_seen, load_seen, resume_seen, prompt_seen) = (
+            let (init_seen, new_seen, load_seen, resume_seen, mode_seen, config_seen, prompt_seen) = (
+                seen_tx.clone(),
+                seen_tx.clone(),
                 seen_tx.clone(),
                 seen_tx.clone(),
                 seen_tx.clone(),
@@ -41066,6 +41089,17 @@ mod tests {
                             // Off the handler, so the held answer doesn't hold
                             // up the agent's other incoming messages.
                             tokio::spawn(async move {
+                                if request_approval {
+                                    use agent_client_protocol::schema::v1::{
+                                        PermissionOption, ToolCallUpdate, ToolCallUpdateFields,
+                                    };
+                                    let _ = seen.send("permission requested".to_string());
+                                    cx.send_request_to(Client, RequestPermissionRequest::new(
+                                        SessionId::new("s1"),
+                                        ToolCallUpdate::new("startup", ToolCallUpdateFields::new().title("Startup approval")),
+                                        vec![PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce)],
+                                    )).block_task().await?;
+                                }
                                 if let Some(command) = terminal {
                                     cx.send_request_to(
                                         Client,
@@ -41082,9 +41116,35 @@ mod tests {
                                             .data("scripted session/new failure"),
                                     );
                                 }
-                                responder.respond(NewSessionResponse::new(SessionId::new("s1")))
+                                responder.respond(if selectors {
+                                    handshake_session_response("default")
+                                } else {
+                                    NewSessionResponse::new(SessionId::new("s1"))
+                                })
                             });
                             Ok(())
+                        },
+                        on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |req: SetSessionModeRequest,
+                                    responder: Responder<SetSessionModeResponse>,
+                                    _cx: ConnectionTo<Client>| {
+                            let _ = mode_seen.send(format!("session/set_mode:{}", req.mode_id));
+                            responder.respond(SetSessionModeResponse::new())
+                        },
+                        on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |req: SetSessionConfigOptionRequest,
+                                    responder: Responder<SetSessionConfigOptionResponse>,
+                                    _cx: ConnectionTo<Client>| {
+                            let wire = serde_json::to_value(&req).expect("config request");
+                            let value = wire["value"].as_str().unwrap();
+                            let _ = config_seen.send(format!("session/set_config_option:{}:{value}", wire["configId"].as_str().unwrap()));
+                            responder.respond(SetSessionConfigOptionResponse::new(
+                                handshake_session_response(value).config_options.unwrap(),
+                            ))
                         },
                         on_receive_request!(),
                     )
@@ -41174,6 +41234,15 @@ mod tests {
             session_id: Option<&str>,
             binding: Option<oneshot::Receiver<crate::acp::prewarm::SessionBinding>>,
         ) -> Self {
+            Self::start_prewarm(client_end, session_id, binding, false).await
+        }
+
+        async fn start_prewarm(
+            client_end: agent_client_protocol::Channel,
+            session_id: Option<&str>,
+            binding: Option<oneshot::Receiver<crate::acp::prewarm::SessionBinding>>,
+            blank: bool,
+        ) -> Self {
             let session_id = session_id.map(str::to_string);
             let dir = tempfile::tempdir().expect("tempdir");
             let cwd = dir.path().to_path_buf();
@@ -41220,6 +41289,7 @@ mod tests {
                         crate::parsers::AgentEnv::inherited(),
                         Arc::new(StderrTail::new()),
                         binding,
+                        blank,
                     ));
                     let _ = ended_tx.send(ended);
                 })
@@ -41313,6 +41383,102 @@ mod tests {
             }
             (ended, emitted)
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blank_spare_finishes_session_new_before_claim_without_publishing_or_recreating_it() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let mut agent = HandshakeAgent::start(agent_end, HandshakeScript {
+            selectors: true, ..Default::default()
+        });
+        let (bind, binding) = oneshot::channel();
+        let mut run = HandshakeRun::start_prewarm(client_end, None, Some(binding), true).await;
+        assert_eq!(agent.next_request().await, "initialize");
+        assert_eq!(agent.next_request().await, "session/new");
+        agent.open_session.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !run.state.read().await.prewarm_ready {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert!(run.state.read().await.external_id.is_none());
+        assert!(!run.state.read().await.selectors_ready);
+        assert!(run.events.try_recv().is_err(), "unclaimed events stay hidden");
+        assert!(agent.seen.try_recv().is_err(), "no prompts or selector mutations before claim");
+        run.state.write().await.prewarmed = false;
+        bind.send(crate::acp::prewarm::SessionBinding {
+            session_id: None, mode: Some("plan".into()), values: BTreeMap::from([("model".into(), "chosen".into())]),
+        }).ok().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !run.state.read().await.selectors_ready {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert_eq!(run.state.read().await.external_id.as_deref(), Some("s1"));
+        let mut applied = [agent.next_request().await, agent.next_request().await];
+        applied.sort();
+        assert_eq!(applied, ["session/set_config_option:model:chosen", "session/set_mode:plan"]);
+        assert!(agent.seen.try_recv().is_err(), "claim does not initialize or create twice");
+        run.prompt("ready blank").await;
+        assert_eq!(agent.next_request().await, "session/prompt: ready blank");
+        run.turn_completed().await;
+        run.cmd_tx.send(ConnectionCommand::Disconnect).await.unwrap();
+        let _ = run.ended().await;
+        agent.task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_blank_spare_never_publishes_a_session() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let mut agent = HandshakeAgent::start(agent_end, HandshakeScript::default());
+        let (_bind, binding) = oneshot::channel();
+        let run = HandshakeRun::start_prewarm(client_end, None, Some(binding), true).await;
+        assert_eq!(agent.next_request().await, "initialize");
+        assert_eq!(agent.next_request().await, "session/new");
+        run.handshake.cancel();
+        let (ended, events) = run.ended().await;
+        assert!(ended.is_ok(), "cancelled session setup ends cleanly: {ended:?}");
+        assert!(!events.iter().any(|e| matches!(e, AcpEvent::SessionStarted { .. })));
+        agent.task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_ready_blank_spare_does_not_publish_or_prompt() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let mut agent = HandshakeAgent::start(agent_end, HandshakeScript::default());
+        let (_bind, binding) = oneshot::channel();
+        let run = HandshakeRun::start_prewarm(client_end, None, Some(binding), true).await;
+        assert_eq!(agent.next_request().await, "initialize");
+        assert_eq!(agent.next_request().await, "session/new");
+        agent.open_session.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !run.state.read().await.prewarm_ready {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        run.handshake.cancel();
+        let (ended, events) = run.ended().await;
+        assert!(ended.is_ok());
+        assert!(events.is_empty());
+        assert!(agent.seen.try_recv().is_err());
+        agent.task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blank_spare_requiring_approval_stops_without_publishing_an_interactive_dialog() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let mut agent = HandshakeAgent::start(agent_end, HandshakeScript {
+            request_approval: true, ..Default::default()
+        });
+        let (_bind, binding) = oneshot::channel();
+        let run = HandshakeRun::start_prewarm(client_end, None, Some(binding), true).await;
+        assert_eq!(agent.next_request().await, "initialize");
+        assert_eq!(agent.next_request().await, "session/new");
+        assert_eq!(agent.next_request().await, "permission requested");
+        let (ended, events) = run.ended().await;
+        assert!(ended.is_ok());
+        assert!(events.is_empty());
+        agent.task.abort();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

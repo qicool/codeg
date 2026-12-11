@@ -545,6 +545,7 @@ mod prewarm_tests {
             PoolEntry {
                 id: "spare".into(),
                 key,
+                kind: crate::acp::prewarm::SpareKind::Process,
                 created: std::time::Instant::now(),
                 cancelled: CancellationToken::new(),
                 claimed: CancellationToken::new(),
@@ -552,6 +553,62 @@ mod prewarm_tests {
             },
         );
         (rx, binding)
+    }
+
+    #[tokio::test]
+    async fn blank_spares_are_new_only_and_single_use() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let (_commands, receiver) = reserve(&manager, &request).await;
+        manager
+            .prewarm
+            .lock()
+            .await
+            .entries
+            .get_mut("spare")
+            .unwrap()
+            .kind = crate::acp::prewarm::SpareKind::Session;
+        assert!(
+            manager.claim_prewarm(&request, binding()).await.is_none(),
+            "history never takes a blank session"
+        );
+        let new = || crate::acp::prewarm::SessionBinding {
+            session_id: None,
+            mode: Some("plan".into()),
+            values: BTreeMap::new(),
+        };
+        assert!(manager.claim_prewarm(&request, new()).await.is_some());
+        let bound = receiver.await.unwrap();
+        assert!(bound.session_id.is_none());
+        assert_eq!(bound.mode.as_deref(), Some("plan"));
+        assert!(manager.claim_prewarm(&request, new()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_blank_preparation_falls_back_to_process_spares() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let key = manager.prewarm_key(&request).await;
+        {
+            let mut pool = manager.prewarm.lock().await;
+            pool.slots = Arc::new(tokio::sync::Semaphore::new(0));
+            pool.session_retry_after
+                .insert(key, std::time::Instant::now() + Duration::from_secs(60));
+        }
+        manager.ensure_prewarm(request).await;
+        assert_eq!(
+            manager
+                .prewarm
+                .lock()
+                .await
+                .entries
+                .values()
+                .next()
+                .unwrap()
+                .kind,
+            crate::acp::prewarm::SpareKind::Process
+        );
+        manager.disconnect_all().await;
     }
 
     #[tokio::test]
@@ -632,6 +689,14 @@ mod prewarm_tests {
         let manager = ConnectionManager::new();
         let request = request();
         let _rx = reserve(&manager, &request).await;
+        manager
+            .prewarm
+            .lock()
+            .await
+            .entries
+            .get_mut("spare")
+            .unwrap()
+            .kind = crate::acp::prewarm::SpareKind::Session;
         let cancel = manager.prewarm.lock().await.entries["spare"]
             .cancelled
             .clone();
@@ -665,6 +730,32 @@ mod prewarm_tests {
                 .key,
             key
         );
+        manager.disconnect_all().await;
+    }
+
+    #[tokio::test]
+    async fn blank_coverage_displaces_extra_process_spares_within_the_shared_budget() {
+        let manager = ConnectionManager::new();
+        let request = request();
+        let _rx = reserve(&manager, &request).await;
+        let cancel = manager.prewarm.lock().await.entries["spare"]
+            .cancelled
+            .clone();
+        let mut other = request.clone();
+        other.agent_type = AgentType::DeepSeek;
+        {
+            let mut pool = manager.prewarm.lock().await;
+            pool.settings.max_connections = 1;
+            pool.slots = Arc::new(tokio::sync::Semaphore::new(0));
+        }
+        manager.ensure_prewarm(other).await;
+        let pool = manager.prewarm.lock().await;
+        assert!(cancel.is_cancelled());
+        assert_eq!(pool.entries.len(), 1);
+        let entry = pool.entries.values().next().unwrap();
+        assert_eq!(entry.kind, crate::acp::prewarm::SpareKind::Session);
+        assert_eq!(entry.key.agent, AgentType::DeepSeek);
+        drop(pool);
         manager.disconnect_all().await;
     }
 

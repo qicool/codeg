@@ -40,17 +40,22 @@ function show() {
     </NextIntlClientProvider>
   )
 }
-it("loads defaults and saves all pool limits in seconds", async () => {
+it("omits spare retention and preserves the backend value on save", async () => {
+  vi.mocked(getConnectionPrewarmSettings).mockResolvedValueOnce({
+    ...defaults,
+    idle_secs: 1800,
+  })
   show()
-  const minutes = await screen.findByLabelText(
-    "Unused connection retention (minutes)"
-  )
-  await waitFor(() => expect(minutes).toBeEnabled())
-  expect(minutes).toHaveValue(15)
-  fireEvent.change(minutes, { target: { value: "30" } })
-  fireEvent.click(
-    screen.getByRole("switch", { name: "Prepare Agent connections in advance" })
-  )
+  const enabled = await screen.findByRole("switch", {
+    name: "Prepare Agent connections in advance",
+  })
+  await waitFor(() => expect(enabled).toBeEnabled())
+  fireEvent.click(screen.getByText("Advanced: resource usage"))
+  expect(
+    screen.queryByLabelText("Unused connection retention (minutes)")
+  ).not.toBeInTheDocument()
+  expect(screen.getAllByRole("spinbutton")).toHaveLength(3)
+  fireEvent.click(enabled)
   fireEvent.click(screen.getByRole("button", { name: "Save" }))
   await waitFor(() =>
     expect(updateConnectionPrewarmSettings).toHaveBeenCalledWith({
@@ -66,7 +71,7 @@ it("rejects per-key capacity above the total", async () => {
   await waitFor(() => expect(total).toBeEnabled())
   fireEvent.change(total, { target: { value: "1" } })
   fireEvent.change(
-    screen.getByLabelText("Spare connections per project / Agent"),
+    screen.getByLabelText("Spare blank sessions per project / Agent"),
     { target: { value: "2" } }
   )
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
