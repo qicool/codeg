@@ -14,17 +14,6 @@ use crate::models::*;
 use crate::network::proxy;
 use settings_commands::ConnectionRetentionSettings;
 
-pub async fn get_connection_prewarm_settings(Extension(state): Extension<Arc<AppState>>) -> Result<Json<settings_commands::PrewarmSettings>, AppCommandError> {
-    Ok(Json(settings_commands::load_prewarm_settings(&state.db.conn).await?))
-}
-
-#[derive(Deserialize)]
-pub struct UpdatePrewarmSettingsParams { pub settings: settings_commands::PrewarmSettings }
-
-pub async fn update_connection_prewarm_settings(Extension(state): Extension<Arc<AppState>>, Json(params): Json<UpdatePrewarmSettingsParams>) -> Result<Json<settings_commands::PrewarmSettings>, AppCommandError> {
-    Ok(Json(settings_commands::set_prewarm_settings_core(&state.db.conn, &state.connection_manager, params.settings).await?))
-}
-
 #[derive(Deserialize)]
 pub struct UpdateConnectionRetentionSettingsParams {
     pub settings: ConnectionRetentionSettings,

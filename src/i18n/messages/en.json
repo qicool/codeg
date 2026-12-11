@@ -2012,25 +2012,6 @@
     "exit": "Exit codeg",
     "actionFailed": "Action failed: {message}"
   },
-  "ConnectionPrewarmSettings": {
-    "title": "Faster session startup",
-    "description": "Prepare Agent connections ahead of time for new and reopened sessions. Used spares refill automatically; restoring history still takes some time.",
-    "enabled": "Prepare Agent connections in advance",
-    "perKey": "Spare blank sessions per project / Agent",
-    "maxConnections": "Total spare connection limit",
-    "concurrency": "Concurrent background initializations",
-    "save": "Save",
-    "retry": "Retry",
-    "saved": "Saved",
-    "invalid": "Use 1–3 per project, total 1–20 and concurrency 1–4. Per-project and concurrency limits must not exceed the total.",
-    "startup": "Prewarm common workspaces when Server starts",
-    "startupHelp": "No browser required: prepare the 3 most recently opened valid sidebar workspaces, including worktrees. The active directory takes priority when you switch projects.",
-    "agents": "Agents to prepare",
-    "agentsHelp": "Only installed, enabled Agents are started. Unchecked Agents remain available for normal use.",
-    "advanced": "Advanced: resource usage",
-    "advancedHelp": "Defaults: 1 blank session per directory / Agent; spare connections for history use remaining capacity. Both kinds share a limit of 15, with 2 initializations at once, and are reclaimed and replenished automatically. Set retention after closing a tab under Agent connection retention; the default is 24 hours.",
-    "restoreDefaults": "Use recommended resource limits"
-  },
   "ConnectionRetentionSettings": {
     "title": "Agent connection retention",
     "description": "Keep idle Codex, OpenCode, CodeBuddy, DeepSeek and Atlas (custom:atlas) connections after closing tabs. Default: 24 hours; 0 releases immediately. Running tasks are preserved. Reconnect bypasses retention. Backend must stay running.",

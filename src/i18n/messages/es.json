@@ -2012,25 +2012,6 @@
     "exit": "Salir de codeg",
     "actionFailed": "La acción falló: {message}"
   },
-  "ConnectionPrewarmSettings": {
-    "title": "Inicio de sesión más rápido",
-    "description": "Preparar conexiones de Agent para sesiones nuevas y reabiertas. Las reservas usadas se reponen automáticamente; restaurar el historial aún lleva tiempo.",
-    "enabled": "Preparar conexiones de Agent con antelación",
-    "perKey": "Sesiones vacías de reserva por proyecto / Agent",
-    "maxConnections": "Límite total de reservas",
-    "concurrency": "Inicializaciones simultáneas",
-    "save": "Guardar",
-    "retry": "Reintentar",
-    "saved": "Guardado",
-    "invalid": "Por grupo 1–3, total 1–20, concurrencia 1–4. Los límites por grupo y de concurrencia no deben superar el total.",
-    "startup": "Preparar espacios habituales al iniciar Server",
-    "startupHelp": "Sin abrir el navegador: preparar los 3 espacios válidos abiertos más recientemente en la barra lateral, incluidos worktrees. El directorio activo tiene prioridad al cambiar de proyecto.",
-    "agents": "Agents que se prepararán",
-    "agentsHelp": "Solo se inician Agents instalados y habilitados. Los no seleccionados siguen disponibles para uso normal.",
-    "advanced": "Avanzado: uso de recursos",
-    "advancedHelp": "Por defecto: 1 sesión vacía por directorio / Agent; las conexiones para el historial usan la capacidad restante. Ambos tipos comparten un límite de 15 y 2 inicializaciones simultáneas, con liberación y reposición automáticas. La retención tras cerrar una pestaña se configura en Retención de conexiones de Agent; el valor predeterminado es 24 horas.",
-    "restoreDefaults": "Usar límites de recursos recomendados"
-  },
   "ConnectionRetentionSettings": {
     "title": "Retención de conexiones",
     "description": "Conserva conexiones inactivas de Codex, OpenCode, CodeBuddy, DeepSeek y Atlas (custom:atlas) tras cerrar pestañas. Predeterminado: 24 horas; 0 libera inmediatamente. Conserva tareas activas. Reconectar omite la retención. Requiere el backend activo.",

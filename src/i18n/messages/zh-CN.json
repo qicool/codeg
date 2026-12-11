@@ -2012,25 +2012,6 @@
     "exit": "退出 codeg",
     "actionFailed": "操作失败：{message}"
   },
-  "ConnectionPrewarmSettings": {
-    "title": "会话启动加速",
-    "description": "提前准备 Agent 连接，缩短新建和重新打开会话的等待。领取后自动补充；恢复历史仍需要少量时间。",
-    "enabled": "提前准备 Agent 连接",
-    "perKey": "每个项目／Agent 的备用空白会话数",
-    "maxConnections": "备用连接总数上限",
-    "concurrency": "后台同时初始化数量",
-    "save": "保存",
-    "retry": "重试",
-    "saved": "已保存",
-    "invalid": "每组备用数 1–3，总数 1–20，并发 1–4；每组数量和并发不能超过总数。",
-    "startup": "Server 启动时预热常用工作区",
-    "startupHelp": "无需先打开浏览器：默认准备侧栏中最近打开的 3 个有效工作区（含工作树）。进入其他目录时优先为当前目录准备。",
-    "agents": "预热哪些 Agent",
-    "agentsHelp": "仅对已安装且已启用的 Agent 生效。取消勾选不影响正常使用。",
-    "advanced": "高级：资源占用",
-    "advancedHelp": "默认每目录每 Agent 准备 1 个空白会话；有剩余容量时补充用于恢复历史的备用连接。两类合计最多 15 个，同时初始化 2 个，自动回收和补充。关闭标签页后的保留时间在「Agent 连接保留」中设置，默认 24 小时。",
-    "restoreDefaults": "恢复推荐资源设置"
-  },
   "ConnectionRetentionSettings": {
     "title": "Agent 连接保留",
     "description": "关闭标签页后保留空闲的 Codex、OpenCode、CodeBuddy、DeepSeek 和 Atlas（custom:atlas）连接，默认 24 小时，0 表示立即释放。执行中的任务仍会保留；手动重连立即生效。仅在后端运行期间有效。",

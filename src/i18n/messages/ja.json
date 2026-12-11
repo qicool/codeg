@@ -2012,25 +2012,6 @@
     "exit": "codeg を終了",
     "actionFailed": "操作に失敗しました: {message}"
   },
-  "ConnectionPrewarmSettings": {
-    "title": "セッション開始の高速化",
-    "description": "新規・再開セッション用の Agent 接続を事前に準備します。使用後は自動補充されます。履歴の復元には時間がかかります。",
-    "enabled": "Agent 接続を事前に準備",
-    "perKey": "プロジェクト／Agent ごとの空の予備セッション数",
-    "maxConnections": "予備接続の合計上限",
-    "concurrency": "バックグラウンド初期化の並列数",
-    "save": "保存",
-    "retry": "再試行",
-    "saved": "保存しました",
-    "invalid": "予備数1–3、合計1–20、並列数1–4。予備数と並列数は合計以下にしてください。",
-    "startup": "Server 起動時によく使うワークスペースを準備",
-    "startupHelp": "ブラウザーを開かずに、サイドバーで最近開いた有効なワークスペースを 3 件準備します（ワークツリーを含む）。切り替え先のディレクトリが優先されます。",
-    "agents": "準備する Agent",
-    "agentsHelp": "インストール済みで有効な Agent のみ起動します。未選択の Agent も通常どおり使用できます。",
-    "advanced": "詳細：リソース使用量",
-    "advancedHelp": "既定ではディレクトリ・Agent ごとに空のセッションを 1 つ準備し、余裕があれば履歴復元用の予備接続も準備します。合計上限 15、同時初期化 2 で、自動回収・補充します。タブを閉じた後の保持期間は「Agent 接続の保持」で設定します。既定は 24 時間です。",
-    "restoreDefaults": "推奨リソース設定に戻す"
-  },
   "ConnectionRetentionSettings": {
     "title": "Agent 接続の保持",
     "description": "タブを閉じた後、Codex、OpenCode、CodeBuddy、DeepSeek、Atlas（custom:atlas）の待機接続を保持します。既定24時間、0で即時解放。実行中の作業は保持し、再接続は即時実行します。バックエンド稼働中のみ有効。",

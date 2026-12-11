@@ -2012,25 +2012,6 @@
     "exit": "Quitter codeg",
     "actionFailed": "Échec de l'action : {message}"
   },
-  "ConnectionPrewarmSettings": {
-    "title": "Démarrage des sessions plus rapide",
-    "description": "Préparer les connexions Agent pour les sessions nouvelles et rouvertes. Les réserves utilisées sont remplacées automatiquement ; restaurer l’historique prend encore du temps.",
-    "enabled": "Préparer les connexions Agent à l’avance",
-    "perKey": "Sessions vides de réserve par projet / Agent",
-    "maxConnections": "Limite totale de réserves",
-    "concurrency": "Initialisations simultanées",
-    "save": "Enregistrer",
-    "retry": "Réessayer",
-    "saved": "Enregistré",
-    "invalid": "Par groupe 1–3, total 1–20, simultanéité 1–4. Les limites par groupe et de simultanéité ne doivent pas dépasser le total.",
-    "startup": "Préparer les espaces habituels au démarrage du Server",
-    "startupHelp": "Sans ouvrir le navigateur : préparer les 3 derniers espaces valides ouverts dans la barre latérale, worktrees compris. Le répertoire actif est prioritaire lors d’un changement de projet.",
-    "agents": "Agents à préparer",
-    "agentsHelp": "Seuls les Agents installés et activés sont démarrés. Les autres restent utilisables normalement.",
-    "advanced": "Avancé : utilisation des ressources",
-    "advancedHelp": "Par défaut : 1 session vide par répertoire / Agent ; les connexions pour l’historique utilisent la capacité restante. Les deux types partagent une limite de 15 et 2 initialisations simultanées, avec libération et renouvellement automatiques. La conservation après fermeture d’un onglet se règle dans Conservation des connexions Agent ; la valeur par défaut est de 24 heures.",
-    "restoreDefaults": "Utiliser les limites de ressources conseillées"
-  },
   "ConnectionRetentionSettings": {
     "title": "Conservation des connexions",
     "description": "Conserve les connexions inactives Codex, OpenCode, CodeBuddy, DeepSeek et Atlas (custom:atlas) après fermeture des onglets. Par défaut : 24 heures ; 0 libère immédiatement. Préserve les tâches actives. Reconnexion immédiate. Backend en marche requis.",

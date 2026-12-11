@@ -55,7 +55,6 @@ pub mod pa_bridge;
 pub use codeg_core::acp::pending_permission;
 pub use codeg_core::acp::plan_approval;
 pub mod preflight;
-pub mod prewarm;
 pub mod prompt_hydration;
 pub mod prompt_receipt;
 pub mod provider_binding;

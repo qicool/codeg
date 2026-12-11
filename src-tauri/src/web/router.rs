@@ -1436,14 +1436,6 @@ pub fn build_router_with_srn(
         )
         // ─── System settings ───
         .route(
-            "/get_connection_prewarm_settings",
-            post(handlers::system_settings::get_connection_prewarm_settings),
-        )
-        .route(
-            "/update_connection_prewarm_settings",
-            post(handlers::system_settings::update_connection_prewarm_settings),
-        )
-        .route(
             "/get_connection_retention_settings",
             post(handlers::system_settings::get_connection_retention_settings),
         )
@@ -1502,7 +1494,6 @@ pub fn build_router_with_srn(
             post(handlers::acp::acp_env_diagnostics),
         )
         .route("/acp_connect", post(handlers::acp::acp_connect))
-        .route("/acp_prewarm", post(handlers::acp::acp_prewarm))
         .route("/acp_disconnect", post(handlers::acp::acp_disconnect))
         .route(
             "/acp_touch_connection",

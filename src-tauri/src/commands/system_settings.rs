@@ -25,46 +25,6 @@ use crate::terminal::manager::resolve_shell;
 pub(crate) use super::system_settings_store::*;
 
 pub(crate) const SYSTEM_TERMINAL_SETTINGS_KEY: &str = "system_terminal_settings";
-pub use crate::acp::prewarm::PrewarmSettings;
-const PREWARM_SETTINGS_KEY: &str = "connection_prewarm_settings";
-
-pub(crate) async fn load_prewarm_settings(conn: &DatabaseConnection) -> Result<PrewarmSettings, AppCommandError> {
-    let raw = app_metadata_service::get_value(conn, PREWARM_SETTINGS_KEY).await.map_err(AppCommandError::from)?;
-    let settings: PrewarmSettings = match raw {
-        Some(raw) => serde_json::from_str(&raw).map_err(|err| AppCommandError::configuration_invalid(err.to_string()))?,
-        None => PrewarmSettings::default(),
-    };
-    settings.validate().map_err(AppCommandError::invalid_input)?;
-    Ok(settings)
-}
-
-pub async fn apply_persisted_prewarm(conn: &DatabaseConnection, manager: &crate::acp::manager::ConnectionManager) {
-    match load_prewarm_settings(conn).await {
-        Ok(settings) => manager.configure_prewarm(settings).await,
-        Err(err) => tracing::warn!("[settings] failed to load preconnection settings: {err}"),
-    }
-}
-
-pub(crate) async fn set_prewarm_settings_core(conn: &DatabaseConnection, manager: &crate::acp::manager::ConnectionManager, settings: PrewarmSettings) -> Result<PrewarmSettings, AppCommandError> {
-    settings.validate().map_err(AppCommandError::invalid_input)?;
-    let raw = serde_json::to_string(&settings).map_err(|err| AppCommandError::invalid_input(err.to_string()))?;
-    app_metadata_service::upsert_value(conn, PREWARM_SETTINGS_KEY, &raw).await.map_err(AppCommandError::from)?;
-    manager.configure_prewarm(settings.clone()).await;
-    Ok(settings)
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[tauri::command]
-pub async fn get_connection_prewarm_settings(db: State<'_, AppDatabase>) -> Result<PrewarmSettings, AppCommandError> {
-    load_prewarm_settings(&db.conn).await
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[tauri::command]
-pub async fn update_connection_prewarm_settings(settings: PrewarmSettings, db: State<'_, AppDatabase>, manager: State<'_, ConnectionManager>) -> Result<PrewarmSettings, AppCommandError> {
-    set_prewarm_settings_core(&db.conn, &manager, settings).await
-}
-
 const CONNECTION_RETENTION_SETTINGS_KEY: &str = "connection_retention_settings";
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -1097,19 +1057,6 @@ mod tests {
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::web::event_bridge::EventEmitter;
     use std::collections::BTreeMap;
-
-    #[tokio::test]
-    async fn prewarm_defaults_validates_and_persists() {
-        let db = fresh_in_memory_db().await;
-        let manager = crate::acp::manager::ConnectionManager::new();
-        assert_eq!(load_prewarm_settings(&db.conn).await.unwrap(), PrewarmSettings::default());
-        let invalid = PrewarmSettings { per_key: 0, ..Default::default() };
-        assert!(set_prewarm_settings_core(&db.conn, &manager, invalid).await.is_err());
-        assert_eq!(load_prewarm_settings(&db.conn).await.unwrap(), PrewarmSettings::default());
-        let settings = PrewarmSettings { enabled: false, idle_secs: 1800, ..Default::default() };
-        set_prewarm_settings_core(&db.conn, &manager, settings.clone()).await.unwrap();
-        assert_eq!(load_prewarm_settings(&db.conn).await.unwrap(), settings);
-    }
 
     #[tokio::test]
     async fn connection_retention_defaults_validates_and_persists() {

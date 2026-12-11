@@ -100,7 +100,6 @@ import {
 } from "@/components/workspace/deep-link-bootstrap"
 import { HarnessLinkBootstrap } from "@/components/workspace/harness-link-bootstrap"
 import { WorkspaceOpenFolderListener } from "@/components/workspace/workspace-open-folder-listener"
-import { ConnectionPrewarm } from "@/components/workspace/connection-prewarm"
 import { WorkbenchRouteConversationSync } from "@/components/workspace/workbench-route-conversation-sync"
 import { PersonalAgentOpenBridge } from "@/components/personal-agent/open-bridge"
 import { WorkspaceRestoreNotices } from "@/components/workspace/workspace-restore-notices"
@@ -1578,7 +1577,6 @@ function WorkspaceLayoutInner({ children }: { children: React.ReactNode }) {
                                               listener calls openConversations() to
                                               surface a launcher-opened folder. */}
                                           <WorkspaceOpenFolderListener />
-                                          <ConnectionPrewarm />
                                           {/* Another window's "open the
                                               assistants page's settings". */}
                                           <PersonalAgentOpenBridge />

@@ -1024,9 +1024,7 @@ mod tauri_app {
                 {
                     let db_for_shell = app.state::<db::AppDatabase>().conn.clone();
                     let shell_config = app.state::<ConnectionManager>().terminal_shell_config();
-                    let prewarm_manager = app.state::<ConnectionManager>().clone_ref();
                     tauri::async_runtime::block_on(async move {
-                        crate::commands::system_settings::apply_persisted_prewarm(&db_for_shell, &prewarm_manager).await;
                         crate::commands::system_settings::apply_persisted_connection_retention(&db_for_shell).await;
                         crate::commands::system_settings::apply_persisted_terminal_settings(
                             &db_for_shell,

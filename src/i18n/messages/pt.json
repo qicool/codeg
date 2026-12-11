@@ -2012,25 +2012,6 @@
     "exit": "Sair do codeg",
     "actionFailed": "Falha na ação: {message}"
   },
-  "ConnectionPrewarmSettings": {
-    "title": "Início de sessão mais rápido",
-    "description": "Preparar conexões de Agent para sessões novas e reabertas. As reservas usadas são repostas automaticamente; restaurar o histórico ainda leva tempo.",
-    "enabled": "Preparar conexões de Agent com antecedência",
-    "perKey": "Sessões vazias de reserva por projeto / Agent",
-    "maxConnections": "Limite total de reservas",
-    "concurrency": "Inicializações simultâneas",
-    "save": "Salvar",
-    "retry": "Tentar novamente",
-    "saved": "Salvo",
-    "invalid": "Por grupo 1–3, total 1–20, simultaneidade 1–4. Os limites por grupo e de simultaneidade não podem exceder o total.",
-    "startup": "Preparar espaços frequentes ao iniciar o Server",
-    "startupHelp": "Sem abrir o navegador: preparar os 3 espaços válidos abertos mais recentemente na barra lateral, incluindo worktrees. O diretório ativo tem prioridade ao trocar de projeto.",
-    "agents": "Agents a preparar",
-    "agentsHelp": "Somente Agents instalados e habilitados são iniciados. Os não selecionados continuam disponíveis para uso normal.",
-    "advanced": "Avançado: uso de recursos",
-    "advancedHelp": "Padrão: 1 sessão vazia por diretório / Agent; as conexões para o histórico usam a capacidade restante. Os dois tipos compartilham o limite de 15 e 2 inicializações simultâneas, com liberação e reposição automáticas. A retenção após fechar uma aba é configurada em Retenção de conexões de Agent; o padrão é 24 horas.",
-    "restoreDefaults": "Usar limites de recursos recomendados"
-  },
   "ConnectionRetentionSettings": {
     "title": "Retenção de conexões",
     "description": "Mantém conexões ociosas de Codex, OpenCode, CodeBuddy, DeepSeek e Atlas (custom:atlas) após fechar abas. Padrão: 24 horas; 0 libera imediatamente. Preserva tarefas ativas. Reconexão imediata. Requer backend em execução.",

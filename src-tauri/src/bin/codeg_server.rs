@@ -514,7 +514,6 @@ async fn async_main(
     // seed the command-color opt-in that every launch env is built from.
     let terminal_shell_config = state.connection_manager.terminal_shell_config();
     codeg_lib::commands::system_settings::apply_persisted_connection_retention(&state.db.conn).await;
-    codeg_lib::commands::system_settings::apply_persisted_prewarm(&state.db.conn, &state.connection_manager).await;
     codeg_lib::commands::system_settings::apply_persisted_terminal_settings(
         &state.db.conn,
         &terminal_shell_config,
@@ -613,15 +612,6 @@ async fn async_main(
         state.connection_manager.clone_ref(),
         state.acp_event_bus.clone(),
         Some(state.delegation_broker.clone()),
-    ));
-
-    // Prepare common workspace directories immediately, even before a browser
-    // opens, and replenish claimed/expired spares in the background.
-    tokio::spawn(codeg_lib::commands::connection_prewarm::common_workspace_prewarm_task(
-        state.connection_manager.clone_ref(),
-        codeg_lib::db::AppDatabase { conn: state.db.conn.clone() },
-        state.data_dir.clone(),
-        state.emitter.clone(),
     ));
 
     // Spawn the desktop pet state mapper so server-mode browsers viewing

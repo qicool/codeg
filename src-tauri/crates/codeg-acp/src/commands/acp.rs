@@ -13246,7 +13246,6 @@ pub async fn spawn_with_conversation_selection(
     conversation_id: Option<i32>,
     client_mode_id: Option<String>,
     client_config_values: BTreeMap<String, String>,
-    use_prewarm: bool,
 ) -> Result<String, AcpError> {
     let spawned = spawn_and_bind_conversation_selection(
         manager,
@@ -13260,7 +13259,6 @@ pub async fn spawn_with_conversation_selection(
         conversation_id,
         client_mode_id,
         client_config_values,
-        use_prewarm,
     )
     .await?;
     spawned.bound?;
@@ -13296,7 +13294,6 @@ pub async fn spawn_and_bind_conversation_selection(
     conversation_id: Option<i32>,
     client_mode_id: Option<String>,
     client_config_values: BTreeMap<String, String>,
-    use_prewarm: bool,
 ) -> Result<SpawnedConversationConnection, AcpError> {
     let selection = resolve_connect_selection(
         db,
@@ -13308,18 +13305,8 @@ pub async fn spawn_and_bind_conversation_selection(
         client_config_values,
     )
     .await;
-    let prewarm = if use_prewarm
-        && crate::acp::prewarm::supports_prewarm(agent_type) {
-        working_dir.as_ref().map(|cwd| crate::acp::prewarm::PrewarmRequest {
-            agent_type, working_dir: cwd.clone(), runtime_env: runtime_env.clone(),
-            owner: owner_window_label.clone(), emitter: emitter.clone(),
-        })
-    } else { None };
-    if let Some(request) = &prewarm {
-        manager.focus_prewarm_workspace(&request.owner, std::path::Path::new(&request.working_dir)).await;
-    }
     let connection_id = manager
-        .spawn_agent_seeded(
+        .spawn_agent(
             agent_type,
             working_dir,
             session_id,
@@ -13328,18 +13315,8 @@ pub async fn spawn_and_bind_conversation_selection(
             emitter,
             selection.mode_id.clone(),
             selection.config_values.clone(),
-            crate::acp::connection::SpawnSeed {
-                use_prewarm,
-                ..Default::default()
-            },
         )
-        .await?.connection_id;
-    if let Some(request) = prewarm {
-        let manager = manager.clone_ref();
-        tokio::spawn(async move {
-            manager.ensure_prewarm(request).await;
-        });
-    }
+        .await?;
     // Before returning, so a setter right after connect finds the binding.
     let bound = match selection.row_id {
         Some(row_id) => {
@@ -13353,40 +13330,6 @@ pub async fn spawn_and_bind_conversation_selection(
         connection_id,
         bound,
     })
-}
-
-/// Only the ordinary user-facing endpoint calls this. No downloads, prompts,
-/// conversation rows or user-visible events are produced by background prefill.
-#[allow(clippy::too_many_arguments)]
-#[codeg_macros::boxed_async]
-pub async fn acp_prewarm_core(
-    manager: &ConnectionManager, db: &AppDatabase, data_dir: &std::path::Path,
-    agent_type: AgentType, working_dir: String, owner: String, emitter: EventEmitter,
-    _mode: Option<String>, _values: BTreeMap<String, String>,
-) -> Result<(), AcpError> {
-    if !crate::acp::prewarm::supports_prewarm(agent_type) || !manager.prewarm_settings().await.allows(agent_type) { return Ok(()); }
-    if !std::path::Path::new(&working_dir).is_dir() { return Ok(()); }
-    manager.focus_prewarm_workspace(&owner, std::path::Path::new(&working_dir)).await;
-    verify_agent_installed(agent_type).await?;
-    let runtime_env = build_session_runtime_env(db, agent_type, None, data_dir).await?;
-    manager.ensure_prewarm(crate::acp::prewarm::PrewarmRequest {
-        agent_type, working_dir, runtime_env, owner, emitter,
-    }).await;
-    Ok(())
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn acp_prewarm(
-    agent_type: AgentType, working_dir: String, preferred_mode_id: Option<String>,
-    preferred_config_values: Option<BTreeMap<String, String>>, manager: State<'_, ConnectionManager>,
-    db: State<'_, AppDatabase>, app_handle: tauri::AppHandle, window: tauri::WebviewWindow,
-) -> Result<(), AcpError> {
-    let data_dir = app_handle.path().app_data_dir().map(|p| crate::paths::resolve_effective_data_dir(&p))
-        .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    acp_prewarm_core(&manager, &db, &data_dir, agent_type, working_dir, window.label().to_string(),
-        EventEmitter::from_app(&app_handle), preferred_mode_id, preferred_config_values.unwrap_or_default()).await
 }
 
 #[cfg(test)]
@@ -13570,7 +13513,6 @@ pub async fn acp_connect(
         conversation_id,
         preferred_mode_id,
         preferred_config_values.unwrap_or_default(),
-        true,
     )
     .await?;
     if let Err(e) = spawned.bound {
