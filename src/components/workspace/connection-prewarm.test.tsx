@@ -6,6 +6,7 @@ import { ConnectionPrewarm } from "./connection-prewarm"
 const state = vi.hoisted(() => ({
   folder: { path: "D:/project", default_agent_type: "codex" },
   tab: { agentType: "custom:atlas", workingDir: "D:/worktree" },
+  extraAgents: [] as string[],
 }))
 vi.mock("@/lib/api", () => ({ acpPrewarm: vi.fn(async () => {}) }))
 vi.mock("@/contexts/active-folder-context", () => ({
@@ -22,8 +23,12 @@ vi.mock("@/hooks/use-acp-agents", () => ({
       { agent_type: "codex", available: true, enabled: true },
       { agent_type: "custom:atlas", available: true, enabled: true },
       { agent_type: "deepseek", available: true, enabled: false },
-      { agent_type: "codebuddy", available: false, enabled: true },
-      { agent_type: "claude", available: true, enabled: true },
+      ...["open_code", "code_buddy"].map((agent_type) => ({
+        agent_type,
+        available: state.extraAgents.includes(agent_type),
+        enabled: true,
+      })),
+      { agent_type: "claude_code", available: true, enabled: true },
     ],
   }),
 }))
@@ -35,12 +40,24 @@ vi.mock("@/lib/selector-prefs-storage", () => ({
 }))
 beforeEach(() => {
   vi.clearAllMocks()
+  state.extraAgents = []
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
     value: "visible",
   })
 })
 afterEach(() => vi.useRealTimers())
+it.each(["open_code", "code_buddy"])(
+  "prewarms an available %s using its wire identifier",
+  async (agentType) => {
+    state.extraAgents = [agentType]
+    render(<ConnectionPrewarm />)
+    await waitFor(() =>
+      expect(acpPrewarm).toHaveBeenCalledWith(agentType, "D:/worktree")
+    )
+    expect(acpPrewarm).toHaveBeenCalledTimes(3)
+  }
+)
 it("prefills eligible Agents in the actual worktree with the selected Agent first", async () => {
   render(<ConnectionPrewarm />)
   await waitFor(() =>

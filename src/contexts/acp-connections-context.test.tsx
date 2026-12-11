@@ -1901,8 +1901,8 @@ describe("AcpConnectionsProvider draft Agent cache", () => {
   it("restores all five supported Agents with their session and selector state", async () => {
     const agents: AgentType[] = [
       "codex",
-      "opencode",
-      "codebuddy",
+      "open_code",
+      "code_buddy",
       "deepseek",
       "custom:atlas",
     ]

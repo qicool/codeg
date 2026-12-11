@@ -18,8 +18,8 @@ const defaults = {
   startup_workspaces: true,
   agents: [
     "codex",
-    "opencode",
-    "codebuddy",
+    "open_code",
+    "code_buddy",
     "deepseek",
     "custom:atlas",
   ] as import("@/lib/types").AgentType[],
@@ -40,6 +40,38 @@ function show() {
     </NextIntlClientProvider>
   )
 }
+it.each([
+  ["Codex", "codex"],
+  ["OpenCode", "open_code"],
+  ["CodeBuddy", "code_buddy"],
+  ["DeepSeek Harness", "deepseek"],
+  ["Atlas", "custom:atlas"],
+])("loads and saves %s using its wire identifier", async (label, agentType) => {
+  show()
+  const checkbox = await screen.findByRole("checkbox", { name: label })
+  await waitFor(() => expect(checkbox).toBeEnabled())
+  expect(checkbox).toBeChecked()
+  fireEvent.click(checkbox)
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() =>
+    expect(updateConnectionPrewarmSettings).toHaveBeenLastCalledWith({
+      ...defaults,
+      agents: defaults.agents.filter((agent) => agent !== agentType),
+    })
+  )
+  await waitFor(() => expect(checkbox).toBeEnabled())
+  fireEvent.click(checkbox)
+  fireEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() =>
+    expect(updateConnectionPrewarmSettings).toHaveBeenLastCalledWith({
+      ...defaults,
+      agents: [
+        ...defaults.agents.filter((agent) => agent !== agentType),
+        agentType,
+      ],
+    })
+  )
+})
 it("omits spare retention and preserves the backend value on save", async () => {
   vi.mocked(getConnectionPrewarmSettings).mockResolvedValueOnce({
     ...defaults,
