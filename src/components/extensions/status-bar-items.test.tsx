@@ -11,6 +11,9 @@ const h = vi.hoisted(() => ({ mobile: false, toastError: vi.fn() }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => h.mobile }))
 // The built-in items, as the status bar's own test stands them in.
+vi.mock("@/components/chat/composer-connection-status", () => ({
+  StatusBarAgentReconnect: () => <button data-testid="agent-reconnect" />,
+}))
 vi.mock("@/components/layout/status-bar-stats", () => ({
   StatusBarStats: () => <span data-testid="stats" />,
 }))
@@ -157,9 +160,9 @@ describe("StatusBarExtensions", () => {
     const update = screen.getByTestId("update")
     expect(zone?.parentElement).toBe(update.parentElement)
     expect(zone?.nextElementSibling).toBe(update)
-    expect(zone?.parentElement?.lastElementChild).toBe(
-      screen.getByTestId("alerts")
-    )
+    const reconnect = screen.getByTestId("agent-reconnect")
+    expect(screen.getByTestId("alerts").nextElementSibling).toBe(reconnect)
+    expect(zone?.parentElement?.lastElementChild).toBe(reconnect)
   })
 
   it("runs the item's command on click", async () => {
