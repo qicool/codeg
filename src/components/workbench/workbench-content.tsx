@@ -10,6 +10,11 @@ import {
   AutomationsPageTitle,
 } from "@/components/automations/automations-page"
 import { CanvasPage, CanvasPageTitle } from "@/components/canvas/canvas-page"
+import {
+  ExtensionPage,
+  ExtensionPageTitle,
+} from "@/components/extensions/extension-page"
+import { ExtensionChromeActions } from "@/components/extensions/page-actions"
 import { ForgeChromeActions } from "@/components/forge/forge-chrome-actions"
 import { ForgePage, ForgePageTitle } from "@/components/forge/forge-page"
 import {
@@ -51,6 +56,7 @@ const WORKBENCH_ROUTES: Partial<Record<WorkbenchRouteId, ComponentType>> = {
   usageLimits: UsageLimitsPage,
   canvas: CanvasPage,
   harness: HarnessPage,
+  extension: ExtensionPage,
 }
 
 /** Optional per-route content for the window-chrome strip above the page
@@ -65,6 +71,7 @@ const WORKBENCH_ROUTE_STRIPS: Partial<Record<WorkbenchRouteId, ComponentType>> =
     usageLimits: UsageLimitsPageTitle,
     canvas: CanvasPageTitle,
     harness: HarnessPageTitle,
+    extension: ExtensionPageTitle,
   }
 
 /** What a chrome cluster hands its route's buttons: the host's own button
@@ -88,6 +95,7 @@ const WORKBENCH_ROUTE_CHROME_ACTIONS: Partial<
   harness: HarnessChromeActions,
   tokenUsage: TokenUsageChromeActions,
   usageLimits: UsageLimitsChromeActions,
+  extension: ExtensionChromeActions,
 }
 
 /**

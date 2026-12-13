@@ -175,7 +175,8 @@ pub async fn create_with_delegation(
 /// ask hangs off the ask it was asked from, the one conversation the user can
 /// still see it under.
 ///
-/// A retired hidden chat folder is revived rather than refused (see the body).
+/// A retired hidden chat folder is revived rather than refused (see
+/// [`prepare_ask`]).
 #[codeg_macros::boxed_async]
 pub async fn create_ask(
     conn: &DatabaseConnection,
@@ -185,6 +186,31 @@ pub async fn create_ask(
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
+    let placement = prepare_ask(conn, parent_conversation_id, folder_id).await?;
+    insert_ask(conn, placement, agent_type, title, git_branch).await
+}
+
+/// Where an ask conversation goes, as [`create_ask`] settles it before the
+/// insert: [`prepare_ask`] then [`insert_ask`], for a caller with something
+/// to settle right before the row is written (extensions' title, read at
+/// the insert).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskPlacement {
+    folder_id: i32,
+    // The conversation the ask hangs off.
+    root_id: i32,
+    in_chat_folder: bool,
+}
+
+/// The first half of [`create_ask`]: checks the parent and the folder,
+/// picks the conversation the ask hangs off, and revives a retired hidden
+/// chat folder. Writes no conversation row.
+#[codeg_macros::boxed_async]
+pub async fn prepare_ask(
+    conn: &DatabaseConnection,
+    parent_conversation_id: i32,
+    folder_id: i32,
+) -> Result<AskPlacement, DbError> {
     let parent = conversation::Entity::find_by_id(parent_conversation_id)
         .filter(conversation::Column::DeletedAt.is_null())
         .one(conn)
@@ -220,6 +246,28 @@ pub async fn create_ask(
         }
         crate::db::service::folder_service::revive_chat_folder(conn, folder_id).await?;
     }
+    Ok(AskPlacement {
+        folder_id,
+        root_id,
+        in_chat_folder,
+    })
+}
+
+/// The second half of [`create_ask`]: writes the ask row where
+/// [`prepare_ask`] placed it. The row's first statement is the insert.
+#[codeg_macros::boxed_async]
+pub async fn insert_ask(
+    conn: &DatabaseConnection,
+    placement: AskPlacement,
+    agent_type: AgentType,
+    title: Option<String>,
+    git_branch: Option<String>,
+) -> Result<conversation::Model, DbError> {
+    let AskPlacement {
+        folder_id,
+        root_id,
+        in_chat_folder,
+    } = placement;
     let row = create_inner(
         conn,
         folder_id,
@@ -232,10 +280,10 @@ pub async fn create_ask(
     )
     .await?;
     // The same race against the chat folder's retirement: a retirement that
-    // ran between the revive above and the insert found the folder empty. One
-    // that runs after the insert sees this row and leaves the folder alone
-    // (`retire_folder_if_unused` is a single conditional statement), so one
-    // more revive settles it.
+    // ran between the revive in `prepare_ask` and the insert found the folder
+    // empty. One that runs after the insert sees this row and leaves the
+    // folder alone (`retire_folder_if_unused` is a single conditional
+    // statement), so one more revive settles it.
     if in_chat_folder {
         crate::db::service::folder_service::revive_chat_folder(conn, folder_id).await?;
     }
@@ -1561,6 +1609,45 @@ pub async fn soft_delete(conn: &DatabaseConnection, conversation_id: i32) -> Res
     Ok(())
 }
 
+/// Soft-delete `conversation_id` only while it is live and holds no message:
+/// no agent session was ever bound to it (`external_id` unset), or only
+/// `own_session` — the fresh session of the caller's own connection, which
+/// never got a prompt — was. A row its caller created for a first prompt that
+/// an extension then refused. One conditional UPDATE, so a row another session
+/// was bound to meanwhile is kept. Returns the row's folder and parent when
+/// this call is the one that dropped it, `None` otherwise (missing, already
+/// deleted, or bound to another session).
+pub async fn discard_unbound(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    own_session: Option<&str>,
+) -> Result<Option<(i32, Option<i32>)>, DbError> {
+    use sea_orm::sea_query::Expr;
+    let unbound = || {
+        let mut unbound = sea_orm::Condition::any().add(conversation::Column::ExternalId.is_null());
+        if let Some(session) = own_session {
+            unbound = unbound.add(conversation::Column::ExternalId.eq(session));
+        }
+        unbound
+    };
+    let Some(row) = conversation::Entity::find_by_id(conversation_id)
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(unbound())
+        .one(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let result = conversation::Entity::update_many()
+        .col_expr(conversation::Column::DeletedAt, Expr::value(Utc::now()))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(unbound())
+        .exec(conn)
+        .await?;
+    Ok((result.rows_affected > 0).then_some((row.folder_id, row.parent_id)))
+}
+
 /// Undo [`soft_delete`] for a conversation the user re-selected in the
 /// import picker. Returns `true` when this call is the one that brought the row
 /// back, `false` when it was already live (or is a delegation child, which is
@@ -2039,6 +2126,79 @@ pub async fn list_all(
     };
 
     let rows = query.all(conn).await?;
+    let mut summaries: Vec<DbConversationSummary> = rows.into_iter().map(conv_to_summary).collect();
+    fill_summary_extras(conn, &mut summaries).await?;
+    Ok(summaries)
+}
+
+/// `updated_at` in whole milliseconds since the epoch, as SQL: the key
+/// `chrono::DateTime::timestamp_millis` gives the decoded row. SQLite's own
+/// millisecond functions round the fraction (`.1236` → 124) where chrono
+/// truncates it, so only the whole seconds come from `strftime` (exact: its
+/// rounding never crosses a second) and the milliseconds are read off the
+/// text — `YYYY-MM-DD?HH:MM:SS` then an optional `.fraction` at offset 20,
+/// as sqlx writes it — rounded to three digits after cutting the fraction to
+/// three, so a shorter fraction (`.5`) counts too.
+const UPDATED_MS_SQL: &str = "(CAST(strftime('%s', \"conversation\".\"updated_at\") AS INTEGER) * 1000 \
+     + CASE WHEN substr(\"conversation\".\"updated_at\", 20, 1) = '.' \
+     THEN CAST(ROUND(CAST(substr(\"conversation\".\"updated_at\", 20, 4) AS REAL) * 1000) AS INTEGER) \
+     ELSE 0 END)";
+
+/// One page of conversations, newest activity first: ordered by (`updated_at`
+/// in whole milliseconds, id), both descending, only the rows after `after`
+/// in that order (exclusive), at most `limit` of them. With `folder_id` the
+/// rows [`list_by_folder`] gives for that folder (every kind, children
+/// too); without, the rows [`list_all`] gives with no filters and no
+/// children (live folders only, no loop or personal rows).
+///
+/// The extension gateway's `conversations/list` pages with this: the cursor,
+/// the order and the `LIMIT` are in the query, and only the page's rows get
+/// their child counts and tags, where filling and sorting the whole table
+/// per page held one of the caller's few database permits for as long.
+#[codeg_macros::boxed_async]
+pub async fn list_page_by_activity(
+    conn: &DatabaseConnection,
+    folder_id: Option<i32>,
+    after: Option<(i64, i32)>,
+    limit: u64,
+) -> Result<Vec<DbConversationSummary>, DbError> {
+    use sea_orm::sea_query::{Expr, Query};
+
+    let mut query = conversation::Entity::find().filter(conversation::Column::DeletedAt.is_null());
+    query = match folder_id {
+        Some(folder_id) => query.filter(conversation::Column::FolderId.eq(folder_id)),
+        None => query
+            .filter(conversation::Column::Kind.ne(ConversationKind::Loop))
+            .filter(conversation::Column::Kind.ne(ConversationKind::Personal))
+            .filter(conversation::Column::ParentId.is_null())
+            .filter(
+                conversation::Column::FolderId.in_subquery(
+                    Query::select()
+                        .column(folder::Column::Id)
+                        .from(folder::Entity)
+                        .and_where(folder::Column::DeletedAt.is_null())
+                        .to_owned(),
+                ),
+            ),
+    };
+    if let Some((updated_ms, id)) = after {
+        query = query.filter(Expr::cust_with_values(
+            format!(
+                "({UPDATED_MS_SQL} < ? OR ({UPDATED_MS_SQL} = ? AND \"conversation\".\"id\" < ?))"
+            ),
+            [
+                sea_orm::Value::from(updated_ms),
+                sea_orm::Value::from(updated_ms),
+                sea_orm::Value::from(id),
+            ],
+        ));
+    }
+    let rows = query
+        .order_by_desc(Expr::cust(UPDATED_MS_SQL))
+        .order_by_desc(conversation::Column::Id)
+        .limit(limit)
+        .all(conn)
+        .await?;
     let mut summaries: Vec<DbConversationSummary> = rows.into_iter().map(conv_to_summary).collect();
     fill_summary_extras(conn, &mut summaries).await?;
     Ok(summaries)
@@ -4484,6 +4644,110 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn list_page_by_activity_pages_the_lists_in_millisecond_order() {
+        use chrono::TimeZone;
+        use sea_orm::sea_query::Expr;
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-page-a").await;
+        let other = seed_folder(&db, "/tmp/codeg-page-b").await;
+        let gone = seed_folder(&db, "/tmp/codeg-page-gone").await;
+        let set_updated = |id: i32, at: chrono::DateTime<Utc>| {
+            conversation::Entity::update_many()
+                .col_expr(conversation::Column::UpdatedAt, Expr::value(at))
+                .filter(conversation::Column::Id.eq(id))
+                .exec(&db.conn)
+        };
+        let second = Utc
+            .with_ymd_and_hms(2026, 12, 11, 10, 0, 0)
+            .single()
+            .expect("a time");
+        // Rows sharing a millisecond (one of them SQLite would round up into
+        // the next), whole seconds, and every offset twice so ids break ties.
+        let offsets_ns: [i64; 8] = [
+            0,
+            123_000_000,
+            123_456_789,
+            123_999_999,
+            124_000_000,
+            500_000_000,
+            999_999_999,
+            1_000_000_000,
+        ];
+        for (i, offset) in offsets_ns.iter().chain(offsets_ns.iter()).enumerate() {
+            let in_folder = if i % 3 == 0 { other } else { folder };
+            let row = create(&db.conn, in_folder, AgentType::ClaudeCode, None, None)
+                .await
+                .expect("row");
+            set_updated(row.id, second + chrono::Duration::nanoseconds(*offset))
+                .await
+                .expect("updated_at");
+        }
+        // Rows only one of the two lists shows, or neither.
+        let (parent, _child) = seed_parent_with_child(&db.conn, folder).await;
+        create_personal(&db.conn, folder, AgentType::ClaudeCode, None)
+            .await
+            .expect("personal");
+        let looped = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("loop");
+        let mut looped: conversation::ActiveModel = looped.into();
+        looped.kind = Set(ConversationKind::Loop);
+        looped.update(&db.conn).await.expect("loop kind");
+        let deleted = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("deleted");
+        soft_delete(&db.conn, deleted.id).await.expect("delete");
+        create(&db.conn, gone, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("in a deleted folder");
+        folder::Entity::update_many()
+            .col_expr(folder::Column::DeletedAt, Expr::value(Utc::now()))
+            .filter(folder::Column::Id.eq(gone))
+            .exec(&db.conn)
+            .await
+            .expect("delete the folder");
+
+        let key = |s: &DbConversationSummary| (s.updated_at.timestamp_millis(), s.id);
+        let sorted = |mut rows: Vec<DbConversationSummary>| {
+            rows.sort_by_key(|s| std::cmp::Reverse(key(s)));
+            rows.into_iter().map(|s| s.id).collect::<Vec<_>>()
+        };
+        for scope in [None, Some(folder)] {
+            let expected = match scope {
+                Some(folder) => sorted(
+                    list_by_folder(&db.conn, folder, None, None, None, None)
+                        .await
+                        .expect("list_by_folder"),
+                ),
+                None => sorted(
+                    list_all(&db.conn, None, None, None, None, None, false)
+                        .await
+                        .expect("list_all"),
+                ),
+            };
+            let mut paged = Vec::new();
+            let mut after = None;
+            loop {
+                let mut page = list_page_by_activity(&db.conn, scope, after, 4)
+                    .await
+                    .expect("page");
+                let more = page.len() > 3;
+                page.truncate(3);
+                if let Some(row) = page.iter().find(|s| s.id == parent) {
+                    assert_eq!(row.child_count, 1, "the page's extras are filled");
+                }
+                after = page.last().map(key);
+                paged.extend(page.into_iter().map(|s| s.id));
+                if !more {
+                    break;
+                }
+            }
+            assert_eq!(paged, expected, "scope {scope:?}");
+        }
+    }
+
     // -- relocation (move to project / worktree re-parent) -------------------
 
     async fn raw(conn: &DatabaseConnection, id: i32) -> conversation::Model {
@@ -4786,6 +5050,64 @@ mod tests {
         assert_eq!(
             list_live_origin_cwds(&db.conn).await.unwrap(),
             vec!["/tmp/codeg-origins-x".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn discard_unbound_drops_only_a_live_row_no_session_was_bound_to() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-discard-unbound").await;
+        let main = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("main");
+        let check = create_check(&db.conn, main.id, folder, AgentType::Codex, None, None)
+            .await
+            .expect("check");
+        // A fresh row: dropped once, with its folder and parent.
+        assert_eq!(
+            discard_unbound(&db.conn, check.id, None)
+                .await
+                .expect("discard"),
+            Some((folder, Some(main.id)))
+        );
+        assert!(get_by_id(&db.conn, check.id).await.is_err(), "soft-deleted");
+        assert_eq!(
+            discard_unbound(&db.conn, check.id, None)
+                .await
+                .expect("again"),
+            None,
+            "already gone"
+        );
+        // A row a session was bound to holds messages: kept.
+        bind_external_id(&db.conn, main.id, "session-1", &[])
+            .await
+            .expect("bind");
+        assert_eq!(
+            discard_unbound(&db.conn, main.id, None)
+                .await
+                .expect("bound"),
+            None
+        );
+        assert_eq!(
+            discard_unbound(&db.conn, main.id, Some("session-2"))
+                .await
+                .expect("another session"),
+            None
+        );
+        assert!(get_by_id(&db.conn, main.id).await.is_ok());
+        // Bound only to the caller's own fresh session: still empty, dropped.
+        assert_eq!(
+            discard_unbound(&db.conn, main.id, Some("session-1"))
+                .await
+                .expect("own session"),
+            Some((folder, None))
+        );
+        // An unknown id is not an error.
+        assert_eq!(
+            discard_unbound(&db.conn, 9_999, None)
+                .await
+                .expect("unknown"),
+            None
         );
     }
 }

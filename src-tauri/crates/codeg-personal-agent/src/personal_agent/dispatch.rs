@@ -1318,6 +1318,8 @@ impl PersonalAgentEngine {
             executor_name: Some(work.name.clone()),
             // The assistant's work tuple, as it is now, is the task's own.
             agent_config_frozen: true,
+            branch_hint: None,
+            branch_suffix: None,
         };
         let draft = WorkTaskDraft {
             folder_id,
@@ -1851,6 +1853,7 @@ impl PersonalAgentEngine {
         let conn_id = self
             .manager
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(cwd),
                 None,
@@ -1901,10 +1904,28 @@ impl PersonalAgentEngine {
                 suffix,
                 message_id,
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.state.lock().await.dispatch_conns.remove(&conn_id);
             let _ = self.manager.disconnect(&conn_id).await;
+            if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                // An extension refused the work before anything changed (plan
+                // §7.3): the row made for it above holds nothing, so it goes
+                // rather than staying behind empty, and the dispatch stops
+                // naming it. The dispatch fails with the reason.
+                if crate::commands::conversation_ops::discard_refused_conversation(
+                    &self.emitter,
+                    &self.db.conn,
+                    conversation_id,
+                    None,
+                )
+                .await
+                {
+                    let _ = svc::detach_dispatch_conversation(&self.db.conn, d.id, conversation_id)
+                        .await;
+                }
+            }
             return Err(e.to_string());
         }
         // A stop that came between the check above and the send found an
@@ -4181,6 +4202,7 @@ impl PersonalAgentEngine {
                 no_real_agent_in_tests()?;
                 self.manager
                     .spawn_agent(
+                        crate::acp::ext_launch::LaunchPurpose::Session,
                         work.agent_type,
                         Some(folder.path.clone()),
                         Some(session_id),
@@ -4240,8 +4262,10 @@ impl PersonalAgentEngine {
                 Some(op_id.to_string()),
                 vec![PromptInputBlock::Text { text: frame }],
                 receipt,
+                crate::acp::prompt_admission::PromptSource::assistant(),
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.state.lock().await.dispatch_conns.remove(&conn_id);
             // Never handed to the connection: certainly not sent.

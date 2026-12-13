@@ -34,8 +34,10 @@ export type Tolerant<T> = T extends string
       ? { [K in keyof T]: Tolerant<T[K]> }
       : T
 
-/** The kinds this build knows by name. */
-export type HarnessKnownKind = Schemas["Kind"]
+/** The kinds this build knows by name. `extension` is spelled out until
+ *  `api-schema.ts` is generated from a catalog that has it (plan deltas
+ *  D34); then the union is the same either way. */
+export type HarnessKnownKind = Schemas["Kind"] | "extension"
 export type HarnessKind = Tolerant<Schemas["Kind"]>
 export type HarnessKnownRisk = Schemas["Risk"]
 export type HarnessRisk = Tolerant<Schemas["Risk"]>
@@ -85,13 +87,16 @@ export interface HarnessStatus {
 }
 
 /** The kinds `harness_list` can be narrowed to. Connectors are not offered
- *  yet, so there is nothing to ask for them with. */
+ *  yet, so there is nothing to ask for them with. Extensions only where the
+ *  catalog's configuration lists them (`discoverKindsOffered`): an SRN with
+ *  its extension switch off, or one from before extensions, has none. */
 export const HARNESS_LIST_KINDS = [
   "skill",
   "mcp",
   "prompt",
   "assistant",
   "plugin",
+  "extension",
 ] as const
 
 export type HarnessListKind = (typeof HARNESS_LIST_KINDS)[number]

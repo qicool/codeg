@@ -1730,6 +1730,8 @@ pub async fn create_forge_task(
         // Frozen by the service create path (an explicit agent verbatim, else
         // the folder's task settings as they are now).
         agent_config_frozen: false,
+        branch_hint: None,
+        branch_suffix: None,
     };
     let task_draft = WorkTaskDraft {
         folder_id: draft.folder_id,
@@ -1767,6 +1769,15 @@ pub async fn create_forge_task(
     .await?
     {
         ForgeCreateOutcome::Created(task) => {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::TaskChanged {
+                    task_id: task.id,
+                    folder_id: None,
+                    status: None,
+                    previous_status: None,
+                    deleted: false,
+                },
+            );
             emit_event(
                 emitter,
                 WORK_TASK_CHANGED_EVENT,
@@ -2040,6 +2051,8 @@ pub async fn create_forge_issues_task(
         // Frozen by the service create path (an explicit agent verbatim, else
         // the folder's task settings as they are now).
         agent_config_frozen: false,
+        branch_hint: None,
+        branch_suffix: None,
     };
     let numbers: Vec<i64> = listed.iter().map(|item| item.number).collect();
     let task_draft = WorkTaskDraft {
@@ -2062,6 +2075,15 @@ pub async fn create_forge_issues_task(
         .await?
     {
         ForgeCreateOutcome::Created(task) => {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::TaskChanged {
+                    task_id: task.id,
+                    folder_id: None,
+                    status: None,
+                    previous_status: None,
+                    deleted: false,
+                },
+            );
             emit_event(
                 emitter,
                 WORK_TASK_CHANGED_EVENT,

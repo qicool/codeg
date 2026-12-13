@@ -91,6 +91,20 @@ pub async fn get_folder_by_id(
     Ok(row.map(to_detail))
 }
 
+/// The id of the live (not deleted) folder whose stored path is exactly
+/// `path`, if any. Paths are unique, so there is at most one.
+pub async fn live_folder_id_by_path(
+    conn: &DatabaseConnection,
+    path: &str,
+) -> Result<Option<i32>, DbError> {
+    let row = folder::Entity::find()
+        .filter(folder::Column::Path.eq(path))
+        .filter(folder::Column::DeletedAt.is_null())
+        .one(conn)
+        .await?;
+    Ok(row.map(|row| row.id))
+}
+
 /// How [`add_folder_inner`] writes the `parent_id` column. The two callers want
 /// different semantics on reopen of an existing path, which a bare `Option<i32>`
 /// could not express (it conflates "no parent" with "don't touch the parent").
@@ -592,20 +606,35 @@ pub async fn list_folders(conn: &DatabaseConnection) -> Result<Vec<FolderHistory
 }
 
 pub async fn remove_folder(conn: &DatabaseConnection, path: &str) -> Result<(), DbError> {
+    remove_folder_reporting(conn, path).await.map(|_| ())
+}
+
+/// [`remove_folder`], saying which row it removed: the id of the live folder
+/// at `path` that this call soft-deleted, `None` when there was none. The
+/// write only touches a row that is still live, so of two removals racing
+/// for the same folder exactly one reports it.
+pub async fn remove_folder_reporting(
+    conn: &DatabaseConnection,
+    path: &str,
+) -> Result<Option<i32>, DbError> {
+    use sea_orm::sea_query::Expr;
     let now = Utc::now();
-    let row = folder::Entity::find()
+    let Some(row) = folder::Entity::find()
         .filter(folder::Column::Path.eq(path))
         .filter(folder::Column::DeletedAt.is_null())
         .one(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let res = folder::Entity::update_many()
+        .col_expr(folder::Column::DeletedAt, Expr::value(Some(now)))
+        .col_expr(folder::Column::UpdatedAt, Expr::value(now))
+        .filter(folder::Column::Id.eq(row.id))
+        .filter(folder::Column::DeletedAt.is_null())
+        .exec(conn)
         .await?;
-
-    if let Some(row) = row {
-        let mut active = row.into_active_model();
-        active.deleted_at = Set(Some(now));
-        active.updated_at = Set(now);
-        active.update(conn).await?;
-    }
-    Ok(())
+    Ok((res.rows_affected > 0).then_some(row.id))
 }
 
 /// Soft-delete folder `folder_id` only while no live conversation is filed in

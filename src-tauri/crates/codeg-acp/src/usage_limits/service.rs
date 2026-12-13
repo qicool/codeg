@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
+use codeg_extension::mounts::ExtensionUsageSourceRef;
 use serde_json::Value;
 
 use crate::acp::provider_binding::{accepts_provider, ResolvedBinding};
@@ -22,16 +23,17 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 
 use super::backoff::Gate;
 use super::model::{
-    AgentUsageRow, AgentUsageStatus, LimitHit, NotApplicable, RefreshMode, UsageFigures,
-    UsageLimitsSettings, UsageLimitsSnapshot, UsageProblem, UsageReport, UsageSource, UsageState,
+    AgentUsageRow, AgentUsageStatus, ExtensionUsageOrigin, LimitHit, NotApplicable, RefreshMode,
+    UsageFigures, UsageLimitsSettings, UsageLimitsSnapshot, UsageProblem, UsageReport, UsageSource,
+    UsageState,
 };
 use super::ownership::{self, BindingView, DiskFacts, EffectiveEnv, Ownership, ProviderTarget};
 use super::passive::{merge_window, PassiveBinding, REJECTIONS_KEPT};
 use super::settings;
 use super::sources::{
     self, antigravity::AntigravityLocation, claude::ClaudeLocation, codex::CodexLocation,
-    cursor::CursorLocation, gemini::GeminiLocation, grok::GrokLocation, kimi::KimiLocation,
-    opencode::OpenCodeLocation, pi::PiLocation, Attempt,
+    cursor::CursorLocation, extensions::ExtensionAccount, gemini::GeminiLocation,
+    grok::GrokLocation, kimi::KimiLocation, opencode::OpenCodeLocation, pi::PiLocation, Attempt,
 };
 
 pub const UPDATED_EVENT: &str = "usage-limits://updated";
@@ -56,6 +58,22 @@ enum Target {
     /// intervals too.
     Pi(PiLocation),
     Provider(ProviderTarget),
+    /// An extension's usage source (`sources::extensions`).
+    Extension(ExtensionTarget),
+}
+
+/// An extension's usage source as a read target. Two are the same target
+/// when they name the same extension instance and source id: the title is
+/// only carried along (the read is asked with the whole reference), so a
+/// title that changes — an update, another wording — does not count as
+/// another credential and does not clear the figures (`sync_entries`).
+#[derive(Debug, Clone)]
+struct ExtensionTarget(ExtensionUsageSourceRef);
+
+impl PartialEq for ExtensionTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.instance == other.0.instance && self.0.id == other.0.id
+    }
 }
 
 impl Target {
@@ -66,7 +84,7 @@ impl Target {
 }
 
 #[derive(Debug, Clone)]
-struct Discovered {
+pub(in crate::usage_limits) struct Discovered {
     id: String,
     source: UsageSource,
     target: Target,
@@ -76,7 +94,7 @@ struct Discovered {
 }
 
 #[derive(Debug)]
-struct Entry {
+pub(in crate::usage_limits) struct Entry {
     report: UsageReport,
     /// The credential the figures belong to (plan §5.3); never leaves here.
     fingerprint: Option<String>,
@@ -88,15 +106,29 @@ struct Entry {
     listed: bool,
     /// When the running read started.
     fetch_started: Option<DateTime<Utc>>,
-    /// When a session of this login last reported, changed figures or not.
-    passive_at: Option<DateTime<Utc>>,
+    /// When a session of this login last reported each window, changed
+    /// figures or not, by window id: a read that was out meanwhile folds back
+    /// only those (`apply_attempt`), not every window it would otherwise
+    /// replace.
+    passive_windows: HashMap<String, DateTime<Utc>>,
     /// Rises each time the location comes back from Off: a read started
     /// before that is not applied after it.
     listing: u64,
+    /// An extension's source: the accounts of its last successful answer,
+    /// each shown as its own report (`snapshot_of`). Empty for every
+    /// built-in location.
+    extension_accounts: Vec<ExtensionAccount>,
 }
 
 impl Entry {
     fn new(found: Discovered) -> Self {
+        let extension = match &found.target {
+            Target::Extension(ExtensionTarget(source)) => Some(ExtensionUsageOrigin {
+                instance: source.instance.to_string(),
+                source: source.id.clone(),
+            }),
+            _ => None,
+        };
         Self {
             report: UsageReport {
                 id: found.id,
@@ -114,14 +146,16 @@ impl Entry {
                 next_read_at: None,
                 fetching: false,
                 rejections: Vec::new(),
+                extension,
             },
             fingerprint: None,
             gate: Gate::default(),
             target: found.target,
             listed: true,
             fetch_started: None,
-            passive_at: None,
+            passive_windows: HashMap::new(),
             listing: 0,
+            extension_accounts: Vec::new(),
         }
     }
 
@@ -134,18 +168,28 @@ impl Entry {
         self.report.account_label = None;
         self.report.plan_label = None;
         self.report.rejections.clear();
-        self.passive_at = None;
+        self.passive_windows.clear();
         self.fingerprint = None;
+        self.extension_accounts.clear();
+    }
+
+    /// What the page shows of this entry: its report, or — for an
+    /// extension's source that has answered — one report per account.
+    fn reports(&self) -> Vec<UsageReport> {
+        if self.extension_accounts.is_empty() {
+            return vec![self.report.clone()];
+        }
+        sources::extensions::account_reports(&self.report, &self.extension_accounts)
     }
 }
 
 #[derive(Default)]
-struct State {
+pub(in crate::usage_limits) struct State {
     revision: u64,
     /// Bumped by every settings save: a discovery that began before one
     /// does not publish what it found.
     settings_epoch: u64,
-    entries: BTreeMap<String, Entry>,
+    pub(in crate::usage_limits) entries: BTreeMap<String, Entry>,
     agents: Vec<AgentUsageRow>,
     /// As last loaded; `None` until the page first asks.
     settings: Option<UsageLimitsSettings>,
@@ -171,7 +215,7 @@ static GENERATION: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-fn snapshot_of(state: &mut State) -> UsageLimitsSnapshot {
+pub(in crate::usage_limits) fn snapshot_of(state: &mut State) -> UsageLimitsSnapshot {
     state.revision += 1;
     UsageLimitsSnapshot {
         generation: GENERATION.clone(),
@@ -181,13 +225,16 @@ fn snapshot_of(state: &mut State) -> UsageLimitsSnapshot {
             .entries
             .values()
             .filter(|entry| entry.listed)
-            .map(|entry| {
-                let mut report = entry.report.clone();
-                report.next_read_at = entry
+            .flat_map(|entry| {
+                let next_read_at = entry
                     .gate
                     .last_attempt
                     .map(|last| last + min_interval(&entry.target));
-                report
+                let mut reports = entry.reports();
+                for report in &mut reports {
+                    report.next_read_at = next_read_at;
+                }
+                reports
             })
             .collect(),
         agents: state.agents.clone(),
@@ -264,6 +311,26 @@ async fn discover(
         });
     }
     (found, rows)
+}
+
+/// One location per usage source of the active extensions (extensions plan
+/// §8.5), after the built-in ones. They belong to no agent, so switching
+/// agents off never stops their reads; the master switch does, as for the
+/// built-in ones (`snapshot` does not discover while it is off).
+pub(in crate::usage_limits) fn extension_discovered(
+    refs: Vec<ExtensionUsageSourceRef>,
+) -> Vec<Discovered> {
+    refs.into_iter()
+        .map(|source| Discovered {
+            id: sources::extensions::source_report_id(&source.instance, &source.id),
+            source: UsageSource::Extension,
+            // The fallback name; the page shows the title in its language.
+            provider_name: Some(source.title.resolve("en").to_owned()),
+            target: Target::Extension(ExtensionTarget(source)),
+            refresh: RefreshMode::Auto,
+            agents: Vec::new(),
+        })
+        .collect()
 }
 
 /// A custom agent that is the official claude-agent-acp
@@ -486,7 +553,7 @@ fn min_interval(target: &Target) -> Duration {
 
 /// Bring the entries in line with what discovery found. Locations no
 /// longer found stay, unlisted (see [`Entry::listed`]).
-fn sync_entries(state: &mut State, found: Vec<Discovered>) {
+pub(in crate::usage_limits) fn sync_entries(state: &mut State, found: Vec<Discovered>) {
     let mut was_listed: HashMap<String, bool> = HashMap::new();
     for (id, entry) in state.entries.iter_mut() {
         was_listed.insert(id.clone(), entry.listed);
@@ -564,17 +631,43 @@ fn apply_attempt(
     }
     match attempt.result {
         Ok(mut fetched) => {
-            // A session reported while the read was out: its figures are
-            // newer than the answer's. Fold them back in — same period only
-            // rises, a later period wins — rather than let the answer erase
-            // them.
-            let reported_since = match (entry.passive_at, started) {
-                (Some(live), Some(started)) => live >= started,
-                _ => false,
-            };
-            if reported_since {
+            // A session reported while the read was out: the windows it
+            // named are newer than the answer's. Fold those back in — same
+            // period only rises, a later period wins — rather than let the
+            // answer erase them. Only those: every other window of the
+            // previous figures is older than the answer (a spend figure with
+            // no reset would otherwise replace the fresh one). A model's
+            // weekly window takes the answer's id for that model, which the
+            // session may have named differently (`quota_window_for_report`).
+            if let Some(started) = started {
                 if let Some(previous) = entry.report.state.figures() {
-                    for window in previous.windows.clone() {
+                    for mut window in previous.windows.clone() {
+                        let reported = entry
+                            .passive_windows
+                            .get(&window.id)
+                            .is_some_and(|at| *at >= started);
+                        if !reported {
+                            continue;
+                        }
+                        if !window.model_scope.is_empty() {
+                            if let Some(known) = fetched.figures.windows.iter().find(|known| {
+                                known.id.starts_with("weekly_model:")
+                                    && known.model_scope == window.model_scope
+                            }) {
+                                window.id = known.id.clone();
+                                window.label = known.label.clone();
+                                window.scope_label = known.scope_label.clone();
+                            }
+                        }
+                        // Checked against the answer's own row, once the id
+                        // is resolved: a reading with no reset does not undo
+                        // a fresher dated one.
+                        let answered = fetched.figures.windows.iter().find(|w| w.id == window.id);
+                        if answered
+                            .is_some_and(|known| undated_reading_sets_back(known, &window, now))
+                        {
+                            continue;
+                        }
                         merge_window(&mut fetched.figures, window, now);
                     }
                 }
@@ -615,6 +708,25 @@ fn apply_attempt(
             };
             entry.report.retry_at = Some(until);
             entry.report.state = UsageState::Unavailable { problem, last };
+        }
+    }
+}
+
+/// Fold one read into its entry: the attempt, then — after an extension
+/// source's successful answer — the accounts it listed. A failure keeps the
+/// accounts the kept figures belong to (unless the attempt forgot them).
+pub(in crate::usage_limits) fn apply_read(
+    entry: &mut Entry,
+    attempt: Attempt,
+    accounts: Option<Vec<ExtensionAccount>>,
+    settings: &UsageLimitsSettings,
+    now: DateTime<Utc>,
+) {
+    let succeeded = attempt.result.is_ok();
+    apply_attempt(entry, attempt, settings, now);
+    if succeeded {
+        if let Some(accounts) = accounts {
+            entry.extension_accounts = accounts;
         }
     }
 }
@@ -691,7 +803,7 @@ fn apply_passive(
         (Some(known), Some(session)) if known == session => {}
         _ => return rejected,
     }
-    entry.passive_at = Some(now);
+    entry.passive_windows.insert(window.id.clone(), now);
     let changed = match &mut entry.report.state {
         UsageState::Available(figures) => merge_window(figures, window, now),
         UsageState::Unavailable { last, .. } => {
@@ -728,7 +840,13 @@ pub async fn snapshot(db: &AppDatabase, data_dir: &Path) -> UsageLimitsSnapshot 
     let epoch = lock().settings_epoch;
     let settings = settings::load(&db.conn).await;
     let (found, rows) = if settings.enabled {
-        discover(db, data_dir, &settings).await
+        let (mut found, rows) = discover(db, data_dir, &settings).await;
+        // The extensions' sources (none while extensions are off). A change
+        // to them shows on the next snapshot; nothing pushes one.
+        found.extend(extension_discovered(
+            sources::extensions::extension_sources(),
+        ));
+        (found, rows)
     } else {
         (Vec::new(), Vec::new())
     };
@@ -765,7 +883,12 @@ pub async fn refresh(
         }
         let mut started = Vec::new();
         for (id, entry) in state.entries.iter_mut() {
-            if ids.as_ref().is_some_and(|ids| !ids.contains(id)) {
+            // An extension account's report is read through its source's
+            // entry.
+            if ids.as_ref().is_some_and(|ids| {
+                !ids.iter()
+                    .any(|wanted| sources::extensions::entry_id_of(wanted) == id.as_str())
+            }) {
                 continue;
             }
             if !due(entry, &settings, now, manual) || all_off(&entry.report.agents, &settings) {
@@ -785,22 +908,24 @@ pub async fn refresh(
         let emitter = emitter.clone();
         let settings = settings.clone();
         tokio::spawn(async move {
-            let attempt = read(&target).await;
-            {
-                let mut state = lock();
-                // A location whose target changed while it was read (another
-                // provider key) keeps nothing of the read.
-                if let Some(entry) = state.entries.get_mut(&id) {
-                    if entry.target == target && entry.listed && entry.listing == listing {
-                        apply_attempt(entry, attempt, &settings, Utc::now());
-                    } else {
-                        // Not this listing's to show — but a wait the
-                        // endpoint asked for still holds for the location.
-                        entry.report.fetching = false;
-                        entry.fetch_started = None;
-                        keep_wait(entry, &attempt, &settings, Utc::now());
-                    }
+            // An extension's answer counts only while the activation asked
+            // is still current (extensions plan §8.5): taken now, checked
+            // where the answer is folded in.
+            let ticket = ticket_for(&target);
+            let outcome = read(&target).await;
+            let fold = |outcome: ReadOutcome| fold_read(&id, &target, listing, outcome, &settings);
+            let folded = match &ticket {
+                None => {
+                    fold(outcome);
+                    true
                 }
+                Some(ticket) => {
+                    sources::extensions::commit_read(ticket, Box::new(move || fold(outcome)))
+                }
+            };
+            if !folded {
+                // Stale: it only ends the read.
+                fold(None);
             }
             emit(&emitter);
         });
@@ -811,9 +936,70 @@ pub async fn refresh(
     snapshot_of(&mut lock())
 }
 
-async fn read(target: &Target) -> Attempt {
-    let now = Utc::now();
+/// What a read produced: the attempt and an extension source's accounts, or
+/// `None` for an answer that came back stale.
+type ReadOutcome = Option<(Attempt, Option<Vec<ExtensionAccount>>)>;
+
+/// The ticket of a read of an extension's source starting now; `None` for
+/// a built-in location.
+fn ticket_for(target: &Target) -> Option<sources::extensions::ReadTicket> {
     match target {
+        Target::Extension(ExtensionTarget(source)) => {
+            Some(sources::extensions::read_ticket(&source.instance))
+        }
+        _ => None,
+    }
+}
+
+/// Fold a finished read of `target` into the entry `id`. A location whose
+/// target changed while it was read (another provider key), that was
+/// unlisted or listed again meanwhile keeps nothing of the read.
+fn fold_read(
+    id: &str,
+    target: &Target,
+    listing: u64,
+    outcome: ReadOutcome,
+    settings: &UsageLimitsSettings,
+) {
+    let mut state = lock();
+    if let Some(entry) = state.entries.get_mut(id) {
+        let current = entry.target == *target && entry.listed && entry.listing == listing;
+        finish_read(entry, outcome, current, settings, Utc::now());
+    }
+}
+
+/// Fold a finished read into its entry. `current`: the entry is still the
+/// one the read was for (same target, listed, same listing).
+/// Otherwise nothing of the read is shown — but a wait the endpoint asked
+/// for still holds for the location. A stale answer (`None`) only ends the
+/// read.
+fn finish_read(
+    entry: &mut Entry,
+    outcome: ReadOutcome,
+    current: bool,
+    settings: &UsageLimitsSettings,
+    now: DateTime<Utc>,
+) {
+    match outcome {
+        Some((attempt, accounts)) if current => apply_read(entry, attempt, accounts, settings, now),
+        Some((attempt, _)) => {
+            entry.report.fetching = false;
+            entry.fetch_started = None;
+            keep_wait(entry, &attempt, settings, now);
+        }
+        None => {
+            entry.report.fetching = false;
+            entry.fetch_started = None;
+        }
+    }
+}
+
+/// One read of `target`, and — for an extension's source — the accounts
+/// its answer listed; `None` for an extension's answer that came back stale
+/// (`sources::extensions::read_of`).
+async fn read(target: &Target) -> ReadOutcome {
+    let now = Utc::now();
+    let attempt = match target {
         Target::Claude(location) => sources::claude::fetch(location, now).await,
         Target::Codex(location) => sources::codex::fetch(location, now).await,
         Target::Antigravity(location) => sources::antigravity::fetch(location).await,
@@ -824,7 +1010,12 @@ async fn read(target: &Target) -> Attempt {
         Target::OpenCode(location) => sources::opencode::fetch(location, now).await,
         Target::Pi(location) => sources::pi::fetch(location, now).await,
         Target::Provider(target) => sources::providers::fetch(target, now).await,
-    }
+        Target::Extension(ExtensionTarget(source)) => {
+            let result = sources::extensions::fetch(source).await;
+            return sources::extensions::read_of(source, result);
+        }
+    };
+    Some((attempt, None))
 }
 
 /// Load the saved settings at startup, so a switch saved Off holds from the
@@ -914,6 +1105,124 @@ pub fn observe_claude(
     };
     if changed {
         emit(emitter);
+    }
+}
+
+/// A session's `quota/status_update` (claude-agent-acp 0.117.0+): every
+/// window the adapter knows, read after each `rate_limit_event`, folded in
+/// like [`observe_claude`]'s single window. No rejection is kept from it: a
+/// spent window there is a state, not a turn that was turned away, which the
+/// failed prompt reports on its own.
+pub fn observe_claude_quota(binding: &PassiveBinding, status: &Value, emitter: &EventEmitter) {
+    let windows = sources::claude::quota_windows(status);
+    if windows.is_empty() {
+        return;
+    }
+    let changed = {
+        let mut state = lock();
+        if !state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.enabled && !s.disabled_agents.contains(&binding.agent))
+        {
+            return;
+        }
+        let now = Utc::now();
+        let mut changed = false;
+        for window in windows {
+            let Some(window) = quota_window_for_report(&state, binding, window, now) else {
+                continue;
+            };
+            changed |= apply_passive(&mut state, binding, window, None, now);
+        }
+        changed
+    };
+    if changed {
+        emit(emitter);
+    }
+}
+
+/// A `quota/status_update` window as the report should take it, or `None`
+/// when it would only set the report back.
+///
+/// * The snapshot names a model's weekly window by its display name only. The
+///   usage endpoint can name the same window by an id
+///   (`limits[].scope.model.id`), which [`sources::claude::parse_usage`]
+///   prefers, so a window the report already holds for that model keeps its
+///   id and label instead of a second row appearing beside it.
+/// * The adapter re-sends its last good usage read with every changed
+///   snapshot, so a window can come back older than the report's own read. A
+///   window with no reset names no period to compare (`merge_window` takes it
+///   as it is): it is skipped while the report's window has a reset still
+///   ahead, or neither has one and the report's shows more.
+fn quota_window_for_report(
+    state: &State,
+    binding: &PassiveBinding,
+    mut window: super::model::UsageWindow,
+    now: DateTime<Utc>,
+) -> Option<super::model::UsageWindow> {
+    let figures = state
+        .entries
+        .get(&binding.report_id)
+        .and_then(|entry| entry.report.state.figures());
+    if !window.model_scope.is_empty() {
+        let known = figures.and_then(|figures| {
+            figures.windows.iter().find(|known| {
+                known.id.starts_with("weekly_model:") && known.model_scope == window.model_scope
+            })
+        });
+        if let Some(known) = known {
+            window.id = known.id.clone();
+            window.label = known.label.clone();
+            window.scope_label = known.scope_label.clone();
+        }
+    }
+    // Stricter than the fold-back's rule: the adapter keeps an undated
+    // reading (a rejection with no reset included) and resends it with every
+    // changed snapshot, so here it may not even rise over a window whose
+    // period is still running. A live rejection reaches the report through
+    // `observe_claude`, not here.
+    let known = figures.and_then(|figures| figures.windows.iter().find(|w| w.id == window.id));
+    if window.resets_at.is_none()
+        && known.is_some_and(|known| match known.resets_at {
+            Some(reset) => reset > now,
+            None => known.used_percent > window.used_percent,
+        })
+    {
+        return None;
+    }
+    Some(window)
+}
+
+/// For `apply_attempt`'s fold-back: whether `incoming`, a session's reading
+/// with no reset, would only set the answer's `known` row back: it shows less
+/// while `known`'s period is still running, or while neither names one. A reading with a reset is left to `merge_window`, and so is one
+/// that shows as much or more (a session turned away with no reset reads
+/// 100 %, which must stand) or whose known period is over.
+fn undated_reading_sets_back(
+    known: &super::model::UsageWindow,
+    incoming: &super::model::UsageWindow,
+    now: DateTime<Utc>,
+) -> bool {
+    incoming.resets_at.is_none()
+        && incoming.used_percent < known.used_percent
+        && known.resets_at.is_none_or(|reset| reset > now)
+}
+
+/// A Codex location as discovery finds it, for the tests of other modules
+/// (`sources::extensions`) that put a built-in report beside theirs.
+#[cfg(test)]
+pub(in crate::usage_limits) fn test_codex_found() -> Discovered {
+    Discovered {
+        id: "codex:1".into(),
+        source: UsageSource::Codex,
+        target: Target::Codex(CodexLocation {
+            home: std::path::PathBuf::from("/h/.codex"),
+            overrides: BTreeMap::new(),
+        }),
+        refresh: RefreshMode::Auto,
+        provider_name: None,
+        agents: vec![AgentType::Codex],
     }
 }
 
@@ -1292,6 +1601,264 @@ mod tests {
         assert!(windows.iter().any(|w| w.id == "weekly"));
     }
 
+    /// A `quota/status_update` names a model's weekly window by its display
+    /// name; a window the usage endpoint gave an id keeps that id, so the
+    /// snapshot updates it rather than adding a second Fable row.
+    #[test]
+    fn a_quota_snapshot_updates_the_model_window_the_report_already_has() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        if let UsageState::Available(figures) = &mut entry.report.state {
+            figures.windows.push(UsageWindow {
+                id: "weekly_model:claude_fable_5".into(),
+                kind: WindowKind::Weekly,
+                label: "Weekly · Fable 5".into(),
+                scope_label: Some("Fable 5".into()),
+                used_percent: 20.0,
+                resets_at: Some(at(7200)),
+                duration_mins: Some(10_080),
+                model_scope: vec!["fable".into()],
+            });
+        }
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let snapshot = serde_json::json!({"pools": [
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 35.5,
+                         "resetsAt": at(7200).to_rfc3339()}]},
+            {"poolId": "seven_day_haiku", "label": "Haiku weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 5}]}
+        ]});
+        for window in sources::claude::quota_windows(&snapshot) {
+            let window = quota_window_for_report(&state, &binding, window, at(100)).unwrap();
+            assert!(apply_passive(&mut state, &binding, window, None, at(100)));
+        }
+        let entry = &state.entries["claude:1"];
+        assert!(entry.report.rejections.is_empty());
+        let windows = &entry.report.state.figures().unwrap().windows;
+        let fable: Vec<_> = windows
+            .iter()
+            .filter(|w| w.model_scope == ["fable"])
+            .collect();
+        assert_eq!(fable.len(), 1);
+        assert_eq!(fable[0].id, "weekly_model:claude_fable_5");
+        assert_eq!(fable[0].label, "Weekly · Fable 5");
+        assert_eq!(fable[0].used_percent, 35.5);
+        // A model the report had no window for is added under its own id.
+        assert!(windows.iter().any(|w| w.id == "weekly_model:haiku"));
+    }
+
+    /// The adapter re-sends its last good usage read with every changed
+    /// snapshot. A window there with no reset (a model's 0 % before its week
+    /// starts) must not wipe the report's newer figure and reset.
+    #[test]
+    fn a_resent_quota_window_without_a_reset_does_not_set_the_report_back() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        if let UsageState::Available(figures) = &mut entry.report.state {
+            figures.windows.push(UsageWindow {
+                id: "weekly_model:fable".into(),
+                kind: WindowKind::Weekly,
+                label: "Weekly · Fable".into(),
+                scope_label: Some("Fable".into()),
+                used_percent: 62.0,
+                resets_at: Some(at(7200)),
+                duration_mins: Some(10_080),
+                model_scope: vec!["fable".into()],
+            });
+        }
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let stale = sources::claude::quota_windows(&serde_json::json!({"pools": [
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 0}]}
+        ]}));
+        assert_eq!(stale.len(), 1);
+        assert!(quota_window_for_report(&state, &binding, stale[0].clone(), at(100)).is_none());
+        // Nor does a resent undated rejection over a window whose period runs.
+        let mut spent = stale[0].clone();
+        spent.used_percent = 100.0;
+        assert!(quota_window_for_report(&state, &binding, spent, at(100)).is_none());
+        // A window the report does not have yet is taken, reset or not.
+        let fresh = sources::claude::quota_windows(&serde_json::json!({"pools": [
+            {"poolId": "seven_day_haiku", "label": "Haiku weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 0}]}
+        ]}));
+        assert!(quota_window_for_report(&state, &binding, fresh[0].clone(), at(100)).is_some());
+        // Once the report's week is over, the reading stands, even at 0 %:
+        // a spent window that expired must not stay spent.
+        assert!(quota_window_for_report(&state, &binding, stale[0].clone(), at(9000)).is_some());
+    }
+
+    /// A read that was out while a session reported folds back only the
+    /// windows the session named: the previous spend figure (no reset) does
+    /// not replace the fresh one, and a model window the session named by its
+    /// display name lands on the answer's own row for that model.
+    #[test]
+    fn an_overlapping_read_folds_back_only_the_windows_a_session_named() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        let spend = |used: f64| UsageWindow {
+            id: "monthly_spend".into(),
+            kind: WindowKind::Monthly,
+            label: "Monthly spend".into(),
+            scope_label: None,
+            used_percent: used,
+            resets_at: None,
+            duration_mins: Some(43_200),
+            model_scope: Vec::new(),
+        };
+        let mut first = ok(Some("acc"), 40.0);
+        if let Ok(fetched) = &mut first.result {
+            fetched.figures.windows.push(spend(10.0));
+        }
+        apply_attempt(&mut entry, first, &settings, at(0));
+        entry.fetch_started = Some(at(100));
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let snapshot = serde_json::json!({"pools": [
+            {"poolId": "plan", "label": "Plan usage", "state": "available",
+             "meters": [{"meterId": "five_hour", "usedPercent": 55,
+                         "resetsAt": at(3600).to_rfc3339()}]},
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 30,
+                         "resetsAt": at(7200).to_rfc3339()}]}
+        ]});
+        for window in sources::claude::quota_windows(&snapshot) {
+            let window = quota_window_for_report(&state, &binding, window, at(110)).unwrap();
+            assert!(apply_passive(&mut state, &binding, window, None, at(110)));
+        }
+        let entry = state.entries.get_mut("claude:1").unwrap();
+        // The answer, taken before the snapshot: more spent, and the Fable row
+        // under the id the endpoint gives it.
+        let mut answer = ok(Some("acc"), 50.0);
+        if let Ok(fetched) = &mut answer.result {
+            fetched.figures.windows.push(spend(25.0));
+            fetched.figures.windows.push(UsageWindow {
+                id: "weekly_model:claude_fable_5".into(),
+                kind: WindowKind::Weekly,
+                label: "Weekly · Fable 5".into(),
+                scope_label: Some("Fable 5".into()),
+                used_percent: 20.0,
+                resets_at: Some(at(7200)),
+                duration_mins: Some(10_080),
+                model_scope: vec!["fable".into()],
+            });
+        }
+        apply_attempt(entry, answer, &settings, at(120));
+        let windows = &entry.report.state.figures().unwrap().windows;
+        let by_id = |id: &str| windows.iter().find(|w| w.id == id).map(|w| w.used_percent);
+        assert_eq!(by_id("five_hour"), Some(55.0));
+        assert_eq!(by_id("monthly_spend"), Some(25.0));
+        assert_eq!(by_id("weekly_model:claude_fable_5"), Some(30.0));
+        assert_eq!(by_id("weekly_model:fable"), None);
+    }
+
+    /// A model window the report did not have, pushed with no reset while a
+    /// read was out, does not undo the answer's dated figure for that model
+    /// once both land on the answer's id.
+    #[test]
+    fn an_undated_pushed_window_does_not_undo_the_answers_dated_one() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        entry.fetch_started = Some(at(100));
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let cached = sources::claude::quota_windows(&serde_json::json!({"pools": [
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 0}]}
+        ]}));
+        let window = quota_window_for_report(&state, &binding, cached[0].clone(), at(110)).unwrap();
+        assert!(apply_passive(&mut state, &binding, window, None, at(110)));
+        let entry = state.entries.get_mut("claude:1").unwrap();
+        let mut answer = ok(Some("acc"), 50.0);
+        if let Ok(fetched) = &mut answer.result {
+            fetched.figures.windows.push(UsageWindow {
+                id: "weekly_model:claude_fable_5".into(),
+                kind: WindowKind::Weekly,
+                label: "Weekly · Fable 5".into(),
+                scope_label: Some("Fable 5".into()),
+                used_percent: 62.0,
+                resets_at: Some(at(7200)),
+                duration_mins: Some(10_080),
+                model_scope: vec!["fable".into()],
+            });
+        }
+        apply_attempt(entry, answer, &settings, at(120));
+        let windows = &entry.report.state.figures().unwrap().windows;
+        let fable: Vec<_> = windows
+            .iter()
+            .filter(|w| w.model_scope == ["fable"])
+            .collect();
+        assert_eq!(fable.len(), 1);
+        assert_eq!(fable[0].id, "weekly_model:claude_fable_5");
+        assert_eq!(fable[0].used_percent, 62.0);
+        assert_eq!(fable[0].resets_at, Some(at(7200)));
+    }
+
+    /// A session turned away with no reset reads 100 % undated. A read that
+    /// sampled the window before the rejection and lands after it does not
+    /// put the window back to "available".
+    #[test]
+    fn a_rejection_while_a_read_was_out_outlives_the_answer() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        entry.fetch_started = Some(at(100));
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let rejected = sources::claude::stream_window(
+            &serde_json::json!({"status": "rejected", "rateLimitType": "five_hour"}),
+        )
+        .unwrap();
+        assert!(rejected.resets_at.is_none());
+        assert!(apply_passive(
+            &mut state,
+            &binding,
+            rejected,
+            Some(Some(1)),
+            at(110)
+        ));
+        let entry = state.entries.get_mut("claude:1").unwrap();
+        apply_attempt(entry, ok(Some("acc"), 62.0), &settings, at(120));
+        let windows = &entry.report.state.figures().unwrap().windows;
+        assert_eq!(
+            windows
+                .iter()
+                .find(|w| w.id == "five_hour")
+                .map(|w| w.used_percent),
+            Some(100.0)
+        );
+    }
+
     #[test]
     fn a_repeated_session_reading_still_outranks_a_late_answer() {
         let settings = UsageLimitsSettings::default();
@@ -1463,5 +2030,106 @@ mod tests {
             state.entries["claude:1"].report.state,
             UsageState::NotFetched
         );
+    }
+
+    fn extension_source(title: &str) -> ExtensionUsageSourceRef {
+        ExtensionUsageSourceRef {
+            instance: codeg_extension::testing::instance("acme.usage"),
+            id: "acme".into(),
+            title: codeg_extension::LocalizedText::new([("en", title)]).unwrap(),
+        }
+    }
+
+    #[test]
+    fn extension_sources_are_read_whatever_agents_are_switched_off() {
+        let settings = UsageLimitsSettings {
+            disabled_agents: vec![AgentType::Codex, AgentType::ClaudeCode],
+            ..UsageLimitsSettings::default()
+        };
+        let mut state = State::default();
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme AI")]),
+        );
+        let entry = &state.entries["ext:acme.usage:acme"];
+        assert!(entry.report.agents.is_empty());
+        assert!(!all_off(&entry.report.agents, &settings));
+        assert!(due(entry, &settings, at(0), false));
+        // Not Claude's budget: a minute apart at least.
+        assert_eq!(min_interval(&entry.target), Duration::seconds(60));
+    }
+
+    #[test]
+    fn an_extension_source_renamed_keeps_its_figures() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme AI")]),
+        );
+        let entry = state.entries.get_mut("ext:acme.usage:acme").unwrap();
+        let (attempt, accounts) = sources::extensions::read_of(
+            &extension_source("Acme AI"),
+            Ok(codeg_extension::mounts::UsageReportResult {
+                accounts: vec![codeg_extension::mounts::ExtensionUsageAccount {
+                    id: "team".into(),
+                    label: "Team".into(),
+                    plan: None,
+                    windows: Vec::new(),
+                    balances: Vec::new(),
+                }],
+            }),
+        )
+        .expect("not stale");
+        apply_read(entry, attempt, accounts, &settings, at(0));
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme")]),
+        );
+        let entry = &state.entries["ext:acme.usage:acme"];
+        assert!(matches!(entry.report.state, UsageState::Available(_)));
+        assert_eq!(entry.extension_accounts.len(), 1);
+        assert_eq!(entry.report.provider_name.as_deref(), Some("Acme"));
+        // Gone with the extension, then back: it starts over.
+        sync_entries(&mut state, Vec::new());
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme")]),
+        );
+        let entry = &state.entries["ext:acme.usage:acme"];
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        assert!(entry.extension_accounts.is_empty());
+    }
+
+    #[test]
+    fn a_stale_or_unoffered_extension_answer_changes_nothing_but_the_read() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme AI")]),
+        );
+        let entry = state.entries.get_mut("ext:acme.usage:acme").unwrap();
+        let answer = || {
+            sources::extensions::read_of(
+                &extension_source("Acme AI"),
+                Ok(codeg_extension::mounts::UsageReportResult::default()),
+            )
+        };
+        // Stale: the read ends, nothing else.
+        entry.report.fetching = true;
+        finish_read(entry, None, true, &settings, at(0));
+        assert!(!entry.report.fetching);
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        assert_eq!(entry.report.checked_at, None);
+        // Not the entry's read any more: dropped the same way.
+        entry.report.fetching = true;
+        finish_read(entry, answer(), false, &settings, at(10));
+        assert!(!entry.report.fetching);
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        // Offered and current: applied.
+        finish_read(entry, answer(), true, &settings, at(20));
+        assert!(matches!(entry.report.state, UsageState::Available(_)));
+        assert_eq!(entry.report.succeeded_at, Some(at(20)));
     }
 }

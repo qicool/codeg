@@ -1,0 +1,1003 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Codeg extension iframe bridge",
+  "description": "How an iframe panel and the Codeg window talk: the bootstrap the host injects (element id in `x-codeg-frame`), the hello the frame posts to its parent with a MessagePort, and the JSON-RPC 2.0 messages on that port. Host API methods a frame may call are listed in `x-codeg-host-methods`; their schemas are in api.schema.json. The methods the Codeg window answers itself for every frame are in `x-codeg-window-calls`.",
+  "x-codeg-frame": {
+    "version": 1,
+    "bootstrapElementId": "codeg-frame-bootstrap",
+    "helloType": "codeg-frame-hello",
+    "maxHeight": 10000,
+    "maxLaunchBytes": 4096,
+    "bootstrap": {
+      "$ref": "#/$defs/FrameBootstrap"
+    },
+    "hello": {
+      "$ref": "#/$defs/FrameWindowMessage"
+    },
+    "portMessage": {
+      "$ref": "#/$defs/Message"
+    }
+  },
+  "x-codeg-methods": [
+    {
+      "name": "frame/ready",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameReadyParams"
+      }
+    },
+    {
+      "name": "frame/context",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameContext"
+      }
+    },
+    {
+      "name": "frame/revoked",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameRevokedParams"
+      }
+    },
+    {
+      "name": "frame/action",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameActionParams"
+      }
+    },
+    {
+      "name": "frame/request",
+      "direction": "frameToHost",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FrameRequestParams"
+      },
+      "result": true
+    },
+    {
+      "name": "frame/resize",
+      "direction": "frameToHost",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameResizeParams"
+      }
+    }
+  ],
+  "x-codeg-host-methods": [
+    "conversations/list",
+    "conversations/get",
+    "conversations/messages",
+    "conversations/create",
+    "conversations/sendPrompt",
+    "conversations/cancel",
+    "folders/list",
+    "folders/get",
+    "git/status",
+    "git/head",
+    "tasks/list",
+    "tasks/get",
+    "tasks/create",
+    "tasks/start",
+    "tasks/cancel",
+    "tasks/addNote",
+    "automations/list",
+    "automations/create",
+    "automations/runNow",
+    "notify/system",
+    "notify/toast",
+    "notify/channel",
+    "ui/openPanel",
+    "storage/get",
+    "storage/set",
+    "storage/delete",
+    "storage/keys",
+    "agents/list",
+    "usage/summary"
+  ],
+  "x-codeg-window-calls": [
+    {
+      "name": "ui/openUrl",
+      "direction": "frameToHost",
+      "kind": "request",
+      "summary": "Opens an http(s), mailto or tel URL outside Codeg once the user agrees (they may always allow a web site).",
+      "since": 2,
+      "params": {
+        "$ref": "#/$defs/OpenUrlParams"
+      },
+      "result": {
+        "$ref": "#/$defs/OpenUrlResult"
+      }
+    },
+    {
+      "name": "ui/open",
+      "direction": "frameToHost",
+      "kind": "request",
+      "summary": "Shows a conversation, task or folder in the Codeg window.",
+      "since": 2,
+      "params": {
+        "$ref": "#/$defs/OpenTargetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "ui/launchPanel",
+      "direction": "frameToHost",
+      "kind": "request",
+      "summary": "Opens one of the extension's own panels in the Codeg window, handing an iframe panel `launch` (FrameContext.launch).",
+      "since": 2,
+      "params": {
+        "$ref": "#/$defs/LaunchPanelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "ui/setPageAction",
+      "direction": "frameToHost",
+      "kind": "request",
+      "summary": "Sets the badge, disabled and busy state of one of the page's header actions (contributes.panels[].actions); only the frame shown as that panel's page may call it.",
+      "since": 3,
+      "params": {
+        "$ref": "#/$defs/SetPageActionParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    }
+  ],
+  "x-codeg-mount-calls": [
+    {
+      "name": "fileViewer/read",
+      "direction": "frameToHost",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FileViewerReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FileViewerDocument"
+      }
+    },
+    {
+      "name": "fileViewer/write",
+      "direction": "frameToHost",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FileViewerWriteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FileViewerWriteResult"
+      }
+    },
+    {
+      "name": "timelineItem/read",
+      "direction": "frameToHost",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/TimelineItemReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TimelineItem"
+      }
+    }
+  ],
+  "$defs": {
+    "ApiVersion": {
+      "type": "object",
+      "properties": {
+        "major": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Major version; changes only with breaking changes."
+        },
+        "minor": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Minor version; grows as methods and fields are added."
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "description": "A host API version: major and minor."
+    },
+    "EmptyResult": {
+      "type": "object",
+      "description": "Success, with nothing more to say: `{}`."
+    },
+    "ExtError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "description": "What kind of failure this is."
+        },
+        "message": {
+          "type": "string",
+          "description": "A short description for people."
+        },
+        "data": {
+          "description": "Structured detail, where the failing method documents one."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "description": "A failed call, as it travels between the host and an extension, an iframe\npanel, the CLI or the frontend: the JSON-RPC 2.0 error object.\n\n`message` is for people (developers reading logs, a toast); programs branch\non `code` and, where a method documents it, on `data`.\n\nNever put a secret, a credential or a launch token into `message` or\n`data`: both reach extension code and logs. Local paths are fine."
+    },
+    "FileViewerDocument": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The file's path relative to the workspace folder."
+        },
+        "content": {
+          "type": "string",
+          "description": "Its text (as the buffer has it, unsaved edits included)."
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The buffer's revision: pass it as `baseRevision` when writing."
+        },
+        "writable": {
+          "type": "boolean",
+          "description": "Whether the viewer may write (its declaration says `writable` and the\nfile is not read-only)."
+        }
+      },
+      "required": [
+        "path",
+        "content",
+        "revision",
+        "writable"
+      ],
+      "description": "The file a viewer shows, as the editor buffer has it now."
+    },
+    "FileViewerReadParams": {
+      "type": "object",
+      "description": "Params of `fileViewer/read`: none."
+    },
+    "FileViewerWriteParams": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "The whole new text."
+        },
+        "baseRevision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The revision the edit was made against; a different current revision\nfails the write with `conflict`."
+        },
+        "save": {
+          "type": "boolean",
+          "description": "Also save to disk through Codeg's save flow (otherwise the buffer is\nonly marked as changed).",
+          "default": false
+        }
+      },
+      "required": [
+        "content",
+        "baseRevision"
+      ],
+      "description": "Params of `fileViewer/write`."
+    },
+    "FileViewerWriteResult": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The buffer's new revision."
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "description": "Result of `fileViewer/write`."
+    },
+    "FrameActionParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The action's `id` in the manifest."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `frame/action` (API 1.3): the user clicked the page header\naction `id` (one without `command`) of the panel this frame shows as a\npage."
+    },
+    "FrameBootstrap": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The bridge version (1)."
+        },
+        "credential": {
+          "type": "string",
+          "description": "A one-time credential: send it in the hello message. It works once,\nfor this iframe only."
+        }
+      },
+      "required": [
+        "version",
+        "credential"
+      ],
+      "description": "What the host injects into the panel's document, as JSON in\n`<script type=\"application/json\" id=\"codeg-frame-bootstrap\">`."
+    },
+    "FrameContext": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "$ref": "#/$defs/FrameTheme",
+          "description": "Codeg's theme."
+        },
+        "locale": {
+          "type": "string",
+          "description": "Codeg's interface language, e.g. `zh-CN`."
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace folder the window shows, if any (none in chat mode: a\nconversation without a workspace folder)."
+        },
+        "conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameConversation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The conversation the window shows, if any."
+        },
+        "launch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameLaunch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the panel was last launched with (`ui/launchPanel`,\n`codeg.launchPanel`), if it was. Each launch has a new `id`: act on\nan `id` once, however often it comes again."
+        }
+      },
+      "required": [
+        "theme",
+        "locale"
+      ],
+      "description": "What the panel is shown in: the params of `frame/context`, and part of\n`frame/ready`."
+    },
+    "FrameConversation": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation's id."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its title, once it has one."
+        }
+      },
+      "required": [
+        "conversationId"
+      ],
+      "description": "A conversation, as a frame sees it."
+    },
+    "FrameFont": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "type": "string",
+          "description": "The CSS family name Codeg uses for it, the first family of\n`--font-sans`, e.g. `Inter Variable`."
+        },
+        "data": {
+          "type": "string",
+          "description": "The font's Latin subset (variable weight) as a\n`data:font/woff2;base64,…` URL."
+        }
+      },
+      "required": [
+        "family",
+        "data"
+      ],
+      "description": "One of Codeg's built-in interface fonts, for the panel to register."
+    },
+    "FrameLaunch": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "This launch's id, new for every launch."
+        },
+        "data": {
+          "description": "The `launch` value, as the caller sent it."
+        }
+      },
+      "required": [
+        "id",
+        "data"
+      ],
+      "description": "A launch of the panel: the `launch` value of `ui/launchPanel` or\n`codeg.launchPanel`."
+    },
+    "FrameReadyParams": {
+      "type": "object",
+      "properties": {
+        "api": {
+          "$ref": "#/$defs/ApiVersion",
+          "description": "The host API version."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "The extension the panel belongs to."
+        },
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest."
+        },
+        "frameId": {
+          "type": "string",
+          "description": "This iframe's id (changes when the iframe is rebuilt)."
+        },
+        "methods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The methods this frame may call: the frame-callable host API methods\nthe extension holds the capabilities for, and the window methods\n(`ui/openUrl`, `ui/open`, `ui/launchPanel`)."
+        },
+        "context": {
+          "$ref": "#/$defs/FrameContext",
+          "description": "The panel's context."
+        }
+      },
+      "required": [
+        "api",
+        "instance",
+        "panel",
+        "frameId",
+        "methods",
+        "context"
+      ],
+      "description": "Params of `frame/ready`: the port is accepted."
+    },
+    "FrameRequestParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The request's name, chosen by the extension."
+        },
+        "input": {
+          "description": "The request's input."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "Params of `frame/request`: `codeg.request(name, input)` in the frame.\nThe host forwards it to the extension's process as `panel/request` for\nthis panel; the process's result (or error) is the response."
+    },
+    "FrameResizeParams": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The content's height in CSS pixels (at most 10000); the host clamps\nit to what the panel allows.",
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "height"
+      ],
+      "description": "Params of `frame/resize`: the height the frame's content needs."
+    },
+    "FrameRevokeReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "deactivated",
+          "description": "The extension was disabled, updated, reloaded or removed."
+        },
+        {
+          "type": "string",
+          "const": "replaced",
+          "description": "The iframe is being rebuilt; a new one gets a new port."
+        },
+        {
+          "type": "string",
+          "const": "closed",
+          "description": "The panel was closed."
+        }
+      ],
+      "description": "Why a frame's port was revoked."
+    },
+    "FrameRevokedParams": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/FrameRevokeReason",
+          "description": "Why."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "description": "Params of `frame/revoked`: the port is about to close; calls on it fail\nfrom now on."
+    },
+    "FrameTheme": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ThemeMode",
+          "description": "Light or dark."
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Codeg's CSS custom properties and their current values, e.g.\n`{\"--background\": \"oklch(1 0 0)\"}`. Includes `--font-sans` (the\ninterface font) and, only while Codeg shows a workspace background,\n`--ws-surface-alpha` (the panels' opacity, 0.3–1)."
+        },
+        "zoom": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 80,
+          "maximum": 300,
+          "description": "Codeg's zoom, in percent (80–300; 100 is the default): set the\ndocument's root font size to `16px * zoom / 100`. Absent from older\nCodeg versions: treat as 100."
+        },
+        "font": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameFont"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The interface font's file, when it is one of Codeg's built-in fonts\n(the panel cannot load Codeg's copy itself). Register it under its\n`family` with `FontFace` (the SDK's `applyTheme` does), and\n`--font-sans` uses it. Absent when the interface font is a system or\nuser-installed one (the panel has it already), and from older Codeg\nversions."
+        }
+      },
+      "required": [
+        "mode",
+        "variables"
+      ],
+      "description": "Codeg's theme, for the panel to match."
+    },
+    "FrameWindowMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "codeg-frame-hello"
+            },
+            "version": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "The bridge version the frame speaks (1)."
+            },
+            "credential": {
+              "type": "string",
+              "description": "The bootstrap's credential."
+            }
+          },
+          "required": [
+            "type",
+            "version",
+            "credential"
+          ],
+          "description": "Hands the host one end of a `MessageChannel` (transferred with the\nmessage) and proves which iframe it comes from."
+        }
+      ],
+      "description": "A message the frame posts to its parent window (not on the port)."
+    },
+    "FrameWorkspace": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "description": "The folder's id."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its display name."
+        },
+        "path": {
+          "type": "string",
+          "description": "Its absolute path on the backend's machine."
+        }
+      },
+      "required": [
+        "folderId",
+        "name",
+        "path"
+      ],
+      "description": "A workspace folder, as a frame sees it."
+    },
+    "InstanceId": {
+      "type": "string",
+      "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
+    },
+    "LaunchPanelParams": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in this extension's manifest (only the extension's\nown panels)."
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to open it (one of its placements); omitted = its first one."
+        },
+        "launch": {
+          "description": "Handed to an iframe panel as `FrameContext.launch.data` (at most\n4096 bytes as JSON): in `frame/ready` when the panel opens, in a\n`frame/context` when it is open already."
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "description": "Params of `ui/launchPanel` (and of the declarative action\n`codeg.launchPanel`)."
+    },
+    "Message": {
+      "description": "One line of the protocol: a request, a notification or a response.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Request"
+        },
+        {
+          "$ref": "#/$defs/Notification"
+        },
+        {
+          "$ref": "#/$defs/Response"
+        }
+      ]
+    },
+    "Notification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0",
+          "description": "Always `\"2.0\"`."
+        },
+        "method": {
+          "type": "string",
+          "description": "The method name."
+        },
+        "params": {
+          "description": "The params: an object; may be left out when the method takes none."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "description": "A notification: a call without an `id`, which gets no response."
+    },
+    "OpenTargetKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "conversation",
+          "description": "A conversation, in its folder's tab."
+        },
+        {
+          "type": "string",
+          "const": "task",
+          "description": "A board task, with its detail open."
+        },
+        {
+          "type": "string",
+          "const": "folder",
+          "description": "A workspace folder, with a new conversation in it."
+        }
+      ],
+      "description": "What `ui/open` shows."
+    },
+    "OpenTargetParams": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/OpenTargetKind",
+          "description": "What to show."
+        },
+        "id": {
+          "type": "string",
+          "description": "Its id (`conversationId`, `taskId` or `folderId`)."
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "description": "Params of `ui/open`."
+    },
+    "OpenUrlParams": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The address: `http:`, `https:`, `mailto:` or `tel:`. Codeg shows it in\nfull and asks the user first, unless they always allow its web site\nfor this extension (`mailto:` and `tel:` are asked every time). Other\nschemes are refused."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "description": "Params of `ui/openUrl`."
+    },
+    "OpenUrlResult": {
+      "type": "object",
+      "properties": {
+        "opened": {
+          "type": "boolean",
+          "description": "`true` when it was opened; `false` when the user said no, or a newer\n`ui/openUrl` from the same frame took the question's place."
+        }
+      },
+      "required": [
+        "opened"
+      ],
+      "description": "Result of `ui/openUrl`."
+    },
+    "PanelPlacement": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "A tab of the workspace side panel."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "A full page."
+        }
+      ],
+      "description": "Where a panel can appear."
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0",
+          "description": "Always `\"2.0\"`."
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "Chosen by the sender, unique among its requests still waiting."
+        },
+        "method": {
+          "type": "string",
+          "description": "The method name."
+        },
+        "params": {
+          "description": "The params: an object; may be left out when the method takes none."
+        },
+        "hookRun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "API 1.4, extension → host calls only: the `id` of the `hook/run`\nrequest this call is made on behalf of, when it is made while that\nhook's handler runs. Meaningful only from a process whose `initialize`\nanswer set `hookScopedCalls`: Codeg then holds a call to the hook rule\n(`crate::api`, \"When a method may be called\") only while the\n`hook/run` it names is unanswered, so a call made elsewhere in the\nprocess meanwhile (an event handler, a command) is not. A member of\nthe envelope rather than of `params`, so no method's params change."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method"
+      ],
+      "description": "A request: a call that gets exactly one response with the same `id`."
+    },
+    "RequestId": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "int64",
+          "description": "An integer id."
+        },
+        {
+          "type": "string",
+          "description": "A string id."
+        }
+      ],
+      "description": "The id of a request: an integer or a string."
+    },
+    "Response": {
+      "description": "The answer to a request: exactly one of `result` (any JSON value, `null` included) and `error`. `id` is `null` only when the request's id could not be read.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "result": true
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RequestId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "$ref": "#/$defs/ExtError"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "error"
+          ]
+        }
+      ]
+    },
+    "SetPageActionParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The action's `id` in the panel's `actions`."
+        },
+        "badge": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The count shown on the button (more than 99 shows `99+`); `0` or\n`null` removes it."
+        },
+        "disabled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the button is disabled."
+        },
+        "busy": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the button shows a spinner in place of its icon (and cannot\nbe clicked)."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `ui/setPageAction` (API 1.3): the state of one of the page's\nheader actions. A field left out keeps its value; every action starts\nwith no badge, enabled and not busy, and starts so again when the frame\nis rebuilt or closed."
+    },
+    "ThemeMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "light",
+          "description": "Light."
+        },
+        {
+          "type": "string",
+          "const": "dark",
+          "description": "Dark."
+        }
+      ],
+      "description": "Light or dark."
+    },
+    "TimelineItem": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "The extension that keeps it (`dev:` prefixed for a linked development\nfolder)."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Which of the extension's `contributes.timelineItems` draws it."
+        },
+        "id": {
+          "type": "string",
+          "description": "The extension's id for it."
+        },
+        "data": {
+          "description": "What the renderer shows."
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it was first appended (Unix epoch milliseconds): where it sits in\nthe timeline."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When its data last changed (Unix epoch milliseconds)."
+        }
+      },
+      "required": [
+        "conversationId",
+        "instance",
+        "kind",
+        "id",
+        "data",
+        "createdAt",
+        "updatedAt"
+      ],
+      "description": "One extension item of a conversation's timeline, as the frontend gets it\n(`extensions_timeline_items`)."
+    },
+    "TimelineItemReadParams": {
+      "type": "object",
+      "description": "Params of `timelineItem/read`: none (the frame draws one item)."
+    }
+  }
+}

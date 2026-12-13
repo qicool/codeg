@@ -15,12 +15,13 @@ import {
 } from "@/lib/panel-state-storage"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { detectPlatform } from "@/hooks/use-platform"
-import type { AuxPanelTab } from "@/lib/aux-panel-tab-order"
+import type { AuxPanelTab, AuxTabKey } from "@/lib/aux-panel-tab-order"
 import { isDesktop } from "@/lib/platform"
 
 // Defined beside the list it is derived from, so the tab ids and the stored
-// rail order can't drift apart.
-export type { AuxPanelTab }
+// rail order can't drift apart. `AuxTabKey` adds the extensions' tabs
+// (`ext:<instance>:<panel>`) to the built-in ones.
+export type { AuxPanelTab, AuxTabKey }
 
 const STORAGE_KEY = "workspace:right-sidebar"
 
@@ -31,14 +32,18 @@ const DEFAULT_IS_OPEN = false
 
 // The tabs sit on the vertical rail at the panel's right edge, below the fixed
 // top-right window-chrome overlay (terminal/aux/settings), so they need no
-// extra width to clear it. The minimum only has to keep that overlay — and, on
-// Windows/Linux, the native caption strip beside it (~116 + 138) — from
-// spilling past the panel's left edge over the middle column. Elsewhere the
-// base 200 is plenty.
+// extra width to clear it. The minimum has to keep that overlay — with room
+// for the extensions' workspace buttons (up to three 28px slots, see
+// `components/extensions/mounts/workspace-actions.tsx`) and, on
+// Windows/Linux, the native caption strip beside it — from spilling past the
+// panel's left edge over the middle column: 116 + 84 = 200 by default,
+// 116 + 84 + 138 = 338 (rounded to 340) on Windows/Linux, at 100% zoom.
+const WIN_LINUX_MIN_WIDTH = 340
+
 function resolveAuxMinWidth(): number {
   const platform = detectPlatform()
   if (isDesktop() && (platform === "windows" || platform === "linux")) {
-    return 260
+    return WIN_LINUX_MIN_WIDTH
   }
   return MIN_WIDTH
 }
@@ -49,19 +54,33 @@ interface AuxPanelContextValue {
   width: number
   minWidth: number
   maxWidth: number
-  activeTab: AuxPanelTab
+  activeTab: AuxTabKey
   toggle: () => void
   /** Imperatively set the panel open/closed (used by the chat-mode auto-hide). */
   setOpen: (open: boolean) => void
   setWidth: (w: number) => void
-  setActiveTab: (tab: AuxPanelTab) => void
-  openTab: (tab: AuxPanelTab) => void
+  setActiveTab: (tab: AuxTabKey) => void
+  openTab: (tab: AuxTabKey) => void
   pendingRevealPath: string | null
   revealInFileTree: (path: string) => void
   consumePendingRevealPath: () => void
 }
 
 const AuxPanelContext = createContext<AuxPanelContextValue | null>(null)
+
+/**
+ * The panel's open state, selected tab and tab opener, without its width:
+ * the width changes on every step of a drag, so a consumer that only opens
+ * a tab or asks which one is shown (a composer, every extension panel)
+ * reads this one and does not re-render while the panel is resized.
+ */
+export interface AuxPanelTabsValue {
+  isOpen: boolean
+  activeTab: AuxTabKey
+  openTab: (tab: AuxTabKey) => void
+}
+
+const AuxPanelTabsContext = createContext<AuxPanelTabsValue | null>(null)
 
 export function useAuxPanelContext() {
   const ctx = useContext(AuxPanelContext)
@@ -81,6 +100,12 @@ export function useOptionalAuxPanelContext(): AuxPanelContextValue | null {
   return useContext(AuxPanelContext)
 }
 
+/** {@link AuxPanelTabsValue}, or `null` outside an `AuxPanelProvider` (as
+ *  {@link useOptionalAuxPanelContext}). */
+export function useOptionalAuxPanelTabs(): AuxPanelTabsValue | null {
+  return useContext(AuxPanelTabsContext)
+}
+
 function clampWidth(width: number, minWidth: number) {
   return Math.max(minWidth, Math.min(MAX_WIDTH, width))
 }
@@ -95,7 +120,7 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
   const [isOpen, setIsOpen] = useState(DEFAULT_IS_OPEN)
   const [width, setWidthState] = useState(DEFAULT_WIDTH)
   const [restored, setRestored] = useState(false)
-  const [activeTab, setActiveTab] = useState<AuxPanelTab>("session_details")
+  const [activeTab, setActiveTab] = useState<AuxTabKey>("session_details")
   const [pendingRevealPath, setPendingRevealPath] = useState<string | null>(
     null
   )
@@ -113,7 +138,7 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
     [minWidth]
   )
 
-  const openTab = useCallback((tab: AuxPanelTab) => {
+  const openTab = useCallback((tab: AuxTabKey) => {
     setActiveTab(tab)
     setIsOpen(true)
   }, [])
@@ -185,9 +210,16 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
     ]
   )
 
+  const tabs = useMemo<AuxPanelTabsValue>(
+    () => ({ isOpen, activeTab, openTab }),
+    [isOpen, activeTab, openTab]
+  )
+
   return (
     <AuxPanelContext.Provider value={value}>
-      {children}
+      <AuxPanelTabsContext.Provider value={tabs}>
+        {children}
+      </AuxPanelTabsContext.Provider>
     </AuxPanelContext.Provider>
   )
 }

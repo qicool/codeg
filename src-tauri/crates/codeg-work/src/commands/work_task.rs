@@ -13,8 +13,9 @@ use crate::db::error::DbError;
 use crate::db::service::work_task_service;
 use crate::db::AppDatabase;
 use crate::models::{
-    FollowUpIntent, WorkTaskChangedFile, WorkTaskDraft, WorkTaskEventInfo, WorkTaskFolderSettings,
-    WorkTaskInfo, WorkTaskTemplateDraft, WorkTaskTemplateInfo, WorkTaskUncommittedFile,
+    FollowUpIntent, WorkTaskChangedFile, WorkTaskDraft, WorkTaskEventInfo, WorkTaskExtOrigin,
+    WorkTaskFolderSettings, WorkTaskInfo, WorkTaskTemplateDraft, WorkTaskTemplateInfo,
+    WorkTaskUncommittedFile,
 };
 use crate::web::event_bridge::{
     emit_event, EventEmitter, WorkTaskChange, WORK_TASK_CHANGED_EVENT,
@@ -62,6 +63,25 @@ pub async fn work_task_list_core(
     folder_id: Option<i32>,
 ) -> Result<Vec<WorkTaskInfo>, DbError> {
     let mut infos = work_task_service::list(&db.conn, folder_id).await?;
+    annotate_worktree_missing(db, &mut infos).await?;
+    annotate_agent_type(db, &mut infos).await?;
+    Ok(infos)
+}
+
+/// One page of [`work_task_list_core`] for the extension gateway's
+/// `tasks/list` (`work_task_service::list_page`: keyed on `(sort_order, id)`,
+/// archived tasks only with `include_archived`), annotated like the list but
+/// only for the page's rows.
+#[codeg_macros::boxed_async]
+pub async fn work_task_list_page_core(
+    db: &AppDatabase,
+    folder_id: Option<i32>,
+    include_archived: bool,
+    after: Option<(i32, i32)>,
+    limit: u64,
+) -> Result<Vec<WorkTaskInfo>, DbError> {
+    let mut infos =
+        work_task_service::list_page(&db.conn, folder_id, include_archived, after, limit).await?;
     annotate_worktree_missing(db, &mut infos).await?;
     annotate_agent_type(db, &mut infos).await?;
     Ok(infos)
@@ -126,7 +146,8 @@ async fn conversation_selection_of(
 /// disk. One batched folder query plus a stat per distinct worktree — cheap
 /// enough for every list, and the board needs it live: a reviewed task whose
 /// worktree vanished must offer "complete" instead of a merge that can only
-/// fail.
+/// fail. The stats run on the blocking pool: a slow or hung disk (a network
+/// mount) must not stall a runtime thread.
 async fn annotate_worktree_missing(
     db: &AppDatabase,
     infos: &mut [WorkTaskInfo],
@@ -147,15 +168,18 @@ async fn annotate_worktree_missing(
             .into_iter()
             .map(|f| (f.id, f.path))
             .collect();
-    let on_disk: std::collections::HashMap<i32, bool> = ids
-        .iter()
-        .map(|id| {
-            let present = live_paths
-                .get(id)
-                .is_some_and(|path| std::path::Path::new(path).exists());
-            (*id, present)
-        })
-        .collect();
+    let on_disk: std::collections::HashMap<i32, bool> = tokio::task::spawn_blocking(move || {
+        ids.iter()
+            .map(|id| {
+                let present = live_paths
+                    .get(id)
+                    .is_some_and(|path| std::path::Path::new(path).exists());
+                (*id, present)
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| DbError::Io(std::io::Error::other(e)))?;
     for info in infos.iter_mut() {
         if let Some(wt_id) = info.worktree_folder_id {
             info.worktree_missing = !on_disk.get(&wt_id).copied().unwrap_or(false);
@@ -288,13 +312,43 @@ pub async fn work_task_create_core(
     draft: WorkTaskDraft,
 ) -> Result<WorkTaskInfo, DbError> {
     let info = work_task_service::create(&db.conn, draft).await?;
+    announce_created(emitter, &info);
+    Ok(info)
+}
+
+/// `tasks/create` from an extension: the task carries the calling instance
+/// (and the source it named) from its insert on — see
+/// [`work_task_service::create_for_extension`].
+#[codeg_macros::boxed_async]
+pub async fn work_task_create_for_extension_core(
+    emitter: &EventEmitter,
+    db: &AppDatabase,
+    draft: WorkTaskDraft,
+    origin: WorkTaskExtOrigin,
+) -> Result<WorkTaskInfo, DbError> {
+    let info = work_task_service::create_for_extension(&db.conn, draft, &origin).await?;
+    announce_created(emitter, &info);
+    Ok(info)
+}
+
+/// What every create tells the rest of the app: extensions, the board, and
+/// the folder's pump (an auto-processing folder may claim the task at once).
+fn announce_created(emitter: &EventEmitter, info: &WorkTaskInfo) {
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: info.id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
         WorkTaskChange::Upsert { id: info.id },
     );
     nudge_pump(info.folder_id);
-    Ok(info)
 }
 
 #[codeg_macros::boxed_async]
@@ -312,6 +366,16 @@ pub async fn work_task_update_core(
     let before = work_task_service::get_model(&db.conn, id).await.ok();
 
     let info = work_task_service::update_with(&db.conn, id, draft, flags).await?;
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            // An edit never writes the status.
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -467,6 +531,15 @@ pub async fn work_task_delete_core(
             }
         }
         if work_task_service::soft_delete(&db.conn, id, task.status).await? {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::TaskChanged {
+                    task_id: id,
+                    folder_id: Some(task.folder_id),
+                    status: Some(sea_orm::ActiveEnum::to_value(&task.status)),
+                    previous_status: None,
+                    deleted: true,
+                },
+            );
             emit_event(
                 emitter,
                 WORK_TASK_CHANGED_EVENT,
@@ -551,6 +624,18 @@ pub async fn work_task_requeue_core(
     {
         return Err(DbError::Validation("task is not canceled".to_string()));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            // Read from the row when projected: the engine may already have
+            // moved it on, and an older status sent after a newer one would
+            // leave subscribers behind.
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -586,6 +671,15 @@ pub async fn work_task_schedule_core(
             "only to-do tasks can be scheduled".to_string(),
         ));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -765,6 +859,15 @@ pub async fn work_task_merge_unqueue_core(
             "this task is not waiting to merge".to_string(),
         ));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -897,6 +1000,15 @@ pub async fn work_task_set_writeback_core(
                 .to_string(),
         ));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -921,6 +1033,15 @@ pub async fn work_task_archive_core(
             "task is not archived".to_string()
         }));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -949,6 +1070,15 @@ pub async fn work_task_defer_core(
             "task is not put aside".to_string()
         }));
     }
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::TaskChanged {
+            task_id: id,
+            folder_id: None,
+            status: None,
+            previous_status: None,
+            deleted: false,
+        },
+    );
     emit_event(
         emitter,
         WORK_TASK_CHANGED_EVENT,
@@ -1961,5 +2091,43 @@ mod tests {
             );
         }
         assert_eq!(work_task_attention_count_core(&db).await.unwrap(), 1);
+    }
+
+    /// A delete also reports extensions' `task.changed` (stream EV) with the
+    /// last status; the client event is unchanged.
+    #[tokio::test]
+    async fn work_task_delete_core_emits_a_deleted_backend_event() {
+        use codeg_extension::events::{capture, BackendEvent};
+
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-ev-delete").await;
+        let task = work_task_service::create(&db.conn, draft(folder_id, "drop me", None))
+            .await
+            .unwrap();
+        let broadcaster = std::sync::Arc::new(crate::web::event_bridge::WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        let (recorder, _guard) = capture::record();
+
+        work_task_delete_core(&emitter, &db, task.id, false)
+            .await
+            .unwrap();
+
+        let event = rx.try_recv().expect("the client event still goes out");
+        assert_eq!(event.channel, WORK_TASK_CHANGED_EVENT);
+        assert_eq!(
+            *event.payload,
+            serde_json::json!({ "kind": "deleted", "id": task.id })
+        );
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::TaskChanged {
+                task_id: task.id,
+                folder_id: Some(folder_id),
+                status: Some("todo".to_string()),
+                previous_status: None,
+                deleted: true,
+            }]
+        );
     }
 }

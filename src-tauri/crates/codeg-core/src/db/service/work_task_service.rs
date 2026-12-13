@@ -34,8 +34,8 @@ use crate::db::entities::{
 };
 use crate::db::error::DbError;
 use crate::models::{
-    WorkTaskConfig, WorkTaskDraft, WorkTaskEventInfo, WorkTaskFolderSettings, WorkTaskInfo,
-    WorkTaskMergeState, WorkTaskQueuedMerge,
+    WorkTaskConfig, WorkTaskDraft, WorkTaskEventInfo, WorkTaskExtOrigin, WorkTaskFolderSettings,
+    WorkTaskInfo, WorkTaskMergeState, WorkTaskQueuedMerge,
 };
 
 // `WorkTaskPreflight` is referenced via `crate::models::` in its fns to keep
@@ -111,6 +111,11 @@ fn to_info(m: work_task::Model) -> WorkTaskInfo {
         personal_agent_dispatch_id: m.personal_agent_dispatch_id,
         writeback_drafts: m
             .writeback_drafts
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok()),
+        ext_instance: m.ext_instance,
+        ext_source: m
+            .ext_source
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok()),
         latest_progress: None,
@@ -261,7 +266,61 @@ pub async fn list(
         .all(conn)
         .await?;
     let mut infos: Vec<WorkTaskInfo> = rows.into_iter().map(to_info).collect();
+    annotate_live(conn, &mut infos).await?;
+    Ok(infos)
+}
 
+/// One page of [`list`], in its order (`sort_order`, then id): the tasks
+/// after `after` (a `(sort_order, id)` key, exclusive), at most `limit`,
+/// archived ones only with `include_archived`. The extension gateway's
+/// `tasks/list` pages with this, so the cursor, the archive filter and the
+/// `LIMIT` are in the query and only the page's live tasks are looked up in
+/// the event log.
+pub async fn list_page(
+    conn: &DatabaseConnection,
+    folder_id: Option<i32>,
+    include_archived: bool,
+    after: Option<(i32, i32)>,
+    limit: u64,
+) -> Result<Vec<WorkTaskInfo>, DbError> {
+    let mut q = work_task::Entity::find()
+        .filter(work_task::Column::DeletedAt.is_null())
+        .inner_join(folder::Entity)
+        .filter(folder::Column::DeletedAt.is_null());
+    if let Some(fid) = folder_id {
+        q = q.filter(work_task::Column::FolderId.eq(fid));
+    }
+    if !include_archived {
+        q = q.filter(work_task::Column::ArchivedAt.is_null());
+    }
+    if let Some((sort_order, id)) = after {
+        q = q.filter(
+            Condition::any()
+                .add(work_task::Column::SortOrder.gt(sort_order))
+                .add(
+                    Condition::all()
+                        .add(work_task::Column::SortOrder.eq(sort_order))
+                        .add(work_task::Column::Id.gt(id)),
+                ),
+        );
+    }
+    let rows = q
+        .order_by_asc(work_task::Column::SortOrder)
+        .order_by_asc(work_task::Column::Id)
+        .limit(limit)
+        .all(conn)
+        .await?;
+    let mut infos: Vec<WorkTaskInfo> = rows.into_iter().map(to_info).collect();
+    annotate_live(conn, &mut infos).await?;
+    Ok(infos)
+}
+
+/// Stamps the live tasks among `infos` with what their cards say they are
+/// doing (`latest_progress`, `compacting`, `background_wait`).
+async fn annotate_live(
+    conn: &DatabaseConnection,
+    infos: &mut [WorkTaskInfo],
+) -> Result<(), DbError> {
     // What a live card says it is doing: the generation's latest
     // `agent_progress` milestone, and whether it is currently parked on a
     // pre-prompt context compaction. Both come from the same sweep.
@@ -378,7 +437,7 @@ pub async fn list(
                 _ => {}
             }
         }
-        for t in &mut infos {
+        for t in infos.iter_mut() {
             if let Some(m) = latest.get(&t.id) {
                 t.latest_progress = Some(m.clone());
             }
@@ -386,7 +445,7 @@ pub async fn list(
             t.background_wait = waiting.get(&t.id).cloned().flatten();
         }
     }
-    Ok(infos)
+    Ok(())
 }
 
 pub async fn get(conn: &DatabaseConnection, id: i32) -> Result<WorkTaskInfo, DbError> {
@@ -778,7 +837,7 @@ pub async fn create(
     conn: &DatabaseConnection,
     draft: WorkTaskDraft,
 ) -> Result<WorkTaskInfo, DbError> {
-    match create_inner(conn, draft, None).await? {
+    match create_inner(conn, draft, None, None).await? {
         Made::Task(t) => Ok(*t),
         // Not a dispatch's: nothing to hook up, nothing to refuse it.
         Made::Bind(_) => Err(DbError::Validation("no dispatch to hook the task up to".into())),
@@ -806,13 +865,61 @@ pub async fn create_for_personal_agent(
     draft: WorkTaskDraft,
     dispatch_id: i32,
 ) -> Result<CreateForDispatch, DbError> {
-    match create_inner(conn, draft, Some(dispatch_id)).await? {
+    match create_inner(conn, draft, Some(dispatch_id), None).await? {
         Made::Task(t) => Ok(CreateForDispatch::Created(t)),
         Made::Bind(crate::db::service::personal_agent_service::Bind::Already(t)) => {
             Ok(CreateForDispatch::Already(t))
         }
         Made::Bind(_) => Ok(CreateForDispatch::Stopped),
     }
+}
+
+/// Create a task on behalf of an extension (`tasks/create`). The ONLY path
+/// that writes `ext_instance` / `ext_source`, in the same insert as the row
+/// itself: the gateway names the calling instance, so an extension can
+/// neither claim another's tasks nor create one unmarked. A config with a
+/// `branch_hint` gets its `branch_suffix` drawn here, once — whatever the
+/// caller put there is replaced.
+pub async fn create_for_extension(
+    conn: &DatabaseConnection,
+    draft: WorkTaskDraft,
+    origin: &WorkTaskExtOrigin,
+) -> Result<WorkTaskInfo, DbError> {
+    let mut draft = draft;
+    if let Some(obj) = draft.config.as_object_mut() {
+        let hinted = obj
+            .get("branch_hint")
+            .and_then(|h| h.as_str())
+            .is_some_and(|h| !h.trim().is_empty());
+        if hinted {
+            obj.insert(
+                "branch_suffix".to_string(),
+                serde_json::Value::String(branch_suffix()),
+            );
+        } else {
+            obj.remove("branch_suffix");
+        }
+    }
+    match create_inner(conn, draft, None, Some(origin)).await? {
+        Made::Task(t) => Ok(*t),
+        Made::Bind(_) => Err(DbError::Validation("no dispatch to hook the task up to".into())),
+    }
+}
+
+/// Length of [`WorkTaskConfig::branch_suffix`].
+pub const BRANCH_SUFFIX_LEN: usize = 6;
+
+/// [`BRANCH_SUFFIX_LEN`] random characters from `[a-z0-9]` (36⁶ ≈ 2.2
+/// billion): unique enough that two installations handling one issue do not
+/// push the same branch.
+pub fn branch_suffix() -> String {
+    const ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    uuid::Uuid::new_v4()
+        .as_bytes()
+        .iter()
+        .take(BRANCH_SUFFIX_LEN)
+        .map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char)
+        .collect()
 }
 
 /// What `create_inner` made: the task, or — a dispatch's — why not.
@@ -825,10 +932,17 @@ async fn create_inner(
     conn: &DatabaseConnection,
     draft: WorkTaskDraft,
     dispatch_id: Option<i32>,
+    ext: Option<&WorkTaskExtOrigin>,
 ) -> Result<Made, DbError> {
-    // A dispatched task was written by the personal agent, not typed by the
-    // user; the timeline says so.
-    let actor = if dispatch_id.is_some() { "agent" } else { "user" };
+    // A dispatched task was written by the personal agent, an extension's by
+    // the extension, not typed by the user; the timeline says so.
+    let actor = if dispatch_id.is_some() {
+        "agent"
+    } else if ext.is_some() {
+        "extension"
+    } else {
+        "user"
+    };
     validate_draft(&draft)?;
     // The target folder must exist, be live, and be a project root (a task
     // bound to a worktree folder would nest worktrees at launch).
@@ -858,9 +972,22 @@ async fn create_inner(
         .unwrap_or(0);
 
     let txn = conn.begin().await?;
-    let row =
-        insert_todo_row(&txn, &draft, config_str, max_order, now, None, dispatch_id).await?;
-    let payload = dispatch_id.map(|id| serde_json::json!({ "personal_agent_dispatch": id }));
+    let row = insert_todo_row(
+        &txn,
+        &draft,
+        config_str,
+        max_order,
+        now,
+        None,
+        dispatch_id,
+        ext,
+    )
+    .await?;
+    let payload = match (dispatch_id, ext) {
+        (Some(id), _) => Some(serde_json::json!({ "personal_agent_dispatch": id })),
+        (None, Some(ext)) => Some(serde_json::json!({ "extension": ext.instance })),
+        (None, None) => None,
+    };
     record_event(&txn, row.id, "created", actor, payload).await?;
     if let Some(d) = dispatch_id {
         let bind = crate::db::service::personal_agent_service::bind_work_task_in(&txn, d, row.id).await?;
@@ -919,6 +1046,7 @@ pub async fn create_on_pull_for_personal_agent(
         now,
         Some(&source),
         Some(dispatch_id),
+        None,
     )
     .await?;
     if let Some(existing) = other_active_with_same_source(&txn, row.id, &source.key).await? {
@@ -1048,7 +1176,8 @@ pub async fn create_from_forge_by(
     let txn = conn.begin().await?;
     // FIRST statement: the write. See the doc comment — this is load-bearing.
     let row =
-        insert_todo_row(&txn, &draft, config_str, max_order, now, Some(&source), None).await?;
+        insert_todo_row(&txn, &draft, config_str, max_order, now, Some(&source), None, None)
+            .await?;
     if !force {
         let keys: Vec<String> = source.keys().cloned().collect();
         let conflicts = other_active_for_keys(&txn, row.id, &keys).await?;
@@ -1280,6 +1409,7 @@ pub async fn lookup_latest_by_source_keys(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_todo_row<C: ConnectionTrait>(
     txn: &C,
     draft: &WorkTaskDraft,
@@ -1288,11 +1418,19 @@ async fn insert_todo_row<C: ConnectionTrait>(
     now: chrono::DateTime<Utc>,
     source: Option<&crate::models::WorkTaskSource>,
     dispatch_id: Option<i32>,
+    ext: Option<&WorkTaskExtOrigin>,
 ) -> Result<work_task::Model, DbError> {
     let source_meta = source
         .map(|s| {
             serde_json::to_string(&s.meta)
                 .map_err(|e| DbError::Validation(format!("source meta not serializable: {e}")))
+        })
+        .transpose()?;
+    let ext_source = ext
+        .and_then(|e| e.source.as_ref())
+        .map(|s| {
+            serde_json::to_string(s)
+                .map_err(|e| DbError::Validation(format!("extension source not serializable: {e}")))
         })
         .transpose()?;
     let active = work_task::ActiveModel {
@@ -1331,6 +1469,8 @@ async fn insert_todo_row<C: ConnectionTrait>(
         delivery: Set(None),
         personal_agent_dispatch_id: Set(dispatch_id),
         writeback_drafts: Set(None),
+        ext_instance: Set(ext.map(|e| e.instance.clone())),
+        ext_source: Set(ext_source),
         created_at: Set(now),
         updated_at: Set(now),
         started_at: Set(None),
@@ -1556,14 +1696,28 @@ pub async fn update_with(
     // the value through `WorkTaskConfig` here would strip every field this
     // build does not know about. An explicit `"deliverable": null` still
     // clears (that is a statement, not ignorance).
+    //
+    // `branch_hint` (an extension's, from `tasks/create`) is kept the same
+    // way. `branch_suffix` is server-owned outright: drawn once at creation
+    // and fixed, so the stored one always wins over whatever an edit sends.
     let mut config = draft.config;
-    if config.get("deliverable").is_none() {
-        if let (Some(obj), Ok(stored)) = (
-            config.as_object_mut(),
-            serde_json::from_str::<serde_json::Value>(&row.config),
-        ) {
-            if let Some(deliverable) = stored.get("deliverable") {
-                obj.insert("deliverable".to_string(), deliverable.clone());
+    if let (Some(obj), Ok(stored)) = (
+        config.as_object_mut(),
+        serde_json::from_str::<serde_json::Value>(&row.config),
+    ) {
+        for key in ["deliverable", "branch_hint"] {
+            if !obj.contains_key(key) {
+                if let Some(value) = stored.get(key) {
+                    obj.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        match stored.get("branch_suffix") {
+            Some(suffix) => {
+                obj.insert("branch_suffix".to_string(), suffix.clone());
+            }
+            None => {
+                obj.remove("branch_suffix");
             }
         }
     }
@@ -2596,6 +2750,26 @@ pub async fn mark_merging_live(
 /// `from` (any of) → failed with a reason. `run_seq: Some(n)` guards
 /// engine-driven failures against stale generations; `None` is used by the
 /// boot/reconcile sweeps that own the whole DB.
+/// Point task `id` back at `previous` while it still names `discarded` — the
+/// fresh row a launch made for a prompt an extension then refused, discarded
+/// since — so the task does not link a deleted conversation. `previous` is
+/// what the task named before that launch (an earlier run's conversation, or
+/// none). Returns whether it did.
+pub async fn restore_conversation(
+    conn: &DatabaseConnection,
+    id: i32,
+    discarded: i32,
+    previous: Option<i32>,
+) -> Result<bool, DbError> {
+    let res = work_task::Entity::update_many()
+        .col_expr(work_task::Column::ConversationId, Expr::value(previous))
+        .filter(work_task::Column::Id.eq(id))
+        .filter(work_task::Column::ConversationId.eq(discarded))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected > 0)
+}
+
 pub async fn fail(
     conn: &DatabaseConnection,
     id: i32,
@@ -7155,6 +7329,128 @@ mod tests {
             .await
             .unwrap();
         assert!(edited.config.get("deliverable").is_none());
+    }
+
+    fn ext_origin(instance: &str) -> WorkTaskExtOrigin {
+        WorkTaskExtOrigin {
+            instance: instance.to_string(),
+            source: Some(crate::models::WorkTaskExtSource {
+                label: "Jira".to_string(),
+                key: "WEB-142".to_string(),
+                url: Some("https://acme.atlassian.net/browse/WEB-142".to_string()),
+            }),
+        }
+    }
+
+    /// An extension's task carries the calling instance and its source from
+    /// its first moment, says on the timeline who made it, and is otherwise a
+    /// plain local task (no forge provenance). The public `create` never
+    /// marks a task.
+    #[tokio::test]
+    async fn create_for_extension_records_the_instance_and_source() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-ext").await;
+
+        let t = create_for_extension(
+            &db.conn,
+            draft(folder_id, "WEB-142 fix"),
+            &ext_origin("dev:acme.jira"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(t.ext_instance.as_deref(), Some("dev:acme.jira"));
+        let source = t.ext_source.clone().expect("source");
+        assert_eq!(source.label, "Jira");
+        assert_eq!(source.key, "WEB-142");
+        assert_eq!(
+            source.url.as_deref(),
+            Some("https://acme.atlassian.net/browse/WEB-142")
+        );
+        assert!(t.source_kind.is_none() && t.source_key.is_none() && t.source_meta.is_none());
+        // Read back through `get`, not just the insert's echo.
+        let got = get(&db.conn, t.id).await.unwrap();
+        assert_eq!(got.ext_instance.as_deref(), Some("dev:acme.jira"));
+        assert_eq!(got.ext_source, t.ext_source);
+        let events = list_events(&db.conn, t.id, 10).await.unwrap();
+        assert_eq!(events[0].kind, "created");
+        assert_eq!(events[0].actor, "extension");
+        assert_eq!(
+            events[0].payload,
+            Some(serde_json::json!({ "extension": "dev:acme.jira" }))
+        );
+
+        // No source: still the extension's.
+        let bare = create_for_extension(
+            &db.conn,
+            draft(folder_id, "bare"),
+            &WorkTaskExtOrigin {
+                instance: "acme.jira".to_string(),
+                source: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(bare.ext_instance.as_deref(), Some("acme.jira"));
+        assert!(bare.ext_source.is_none());
+
+        let plain = create(&db.conn, draft(folder_id, "plain")).await.unwrap();
+        assert!(plain.ext_instance.is_none() && plain.ext_source.is_none());
+    }
+
+    /// A branch hint gets a fresh six-character suffix at creation (whatever
+    /// the caller sent is replaced); none without a hint. An edit keeps both
+    /// — an omitted hint is ignorance, like `deliverable` — and the suffix is
+    /// never the client's to change.
+    #[tokio::test]
+    async fn create_for_extension_draws_a_branch_suffix_and_edits_keep_it() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-ext-branch").await;
+
+        let mut hinted = draft(folder_id, "WEB-142 fix");
+        hinted.config["branch_hint"] = serde_json::json!("WEB-142-fix-login");
+        hinted.config["branch_suffix"] = serde_json::json!("caller");
+        let t = create_for_extension(&db.conn, hinted, &ext_origin("acme.jira"))
+            .await
+            .unwrap();
+        let suffix = t.config["branch_suffix"]
+            .as_str()
+            .expect("a suffix")
+            .to_string();
+        assert_eq!(suffix.len(), BRANCH_SUFFIX_LEN);
+        assert!(suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+        assert_ne!(suffix, "caller");
+        let cfg: WorkTaskConfig = serde_json::from_value(t.config.clone()).unwrap();
+        assert_eq!(
+            cfg.work_branch_name(t.id),
+            format!("WEB-142-fix-login-{suffix}")
+        );
+
+        // The board's editor rebuilds the config without either key.
+        let edited = update(&db.conn, t.id, draft(folder_id, "WEB-142 fix · renamed"))
+            .await
+            .unwrap();
+        assert_eq!(
+            edited.config["branch_hint"],
+            serde_json::json!("WEB-142-fix-login")
+        );
+        assert_eq!(edited.config["branch_suffix"], serde_json::json!(suffix));
+        // A client cannot re-draw the suffix.
+        let mut forged = draft(folder_id, "WEB-142 fix · again");
+        forged.config["branch_suffix"] = serde_json::json!("zzzzzz");
+        let edited = update(&db.conn, t.id, forged).await.unwrap();
+        assert_eq!(edited.config["branch_suffix"], serde_json::json!(suffix));
+
+        // No hint, no suffix: the branch stays `task/{id}`.
+        let mut unhinted = draft(folder_id, "no hint");
+        unhinted.config["branch_suffix"] = serde_json::json!("caller");
+        let plain = create_for_extension(&db.conn, unhinted, &ext_origin("acme.jira"))
+            .await
+            .unwrap();
+        assert!(plain.config.get("branch_suffix").is_none());
+        let cfg: WorkTaskConfig = serde_json::from_value(plain.config.clone()).unwrap();
+        assert_eq!(cfg.work_branch_name(plain.id), format!("task/{}", plain.id));
     }
 
     /// The write-first transaction shape under real concurrency: a file-backed

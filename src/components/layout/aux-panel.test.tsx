@@ -88,6 +88,50 @@ vi.mock("./aux-panel-forge-tab", () => ({
     <div data-testid={`body-${auxTab}`} data-forge-tab={forgeTab} />
   ),
 }))
+// An extension's panel is the panel host's business: which one the tab asks
+// for, and where, is what matters here.
+vi.mock("@/components/extensions/panel-host", async () => {
+  const { useLayoutEffect } = await import("react")
+  const { useExtensionPanelShown } =
+    await import("@/components/extensions/panel-context")
+  return {
+    ExtensionPanelHost: function Host({
+      panelKey,
+      placement,
+      context,
+    }: {
+      panelKey: string
+      placement: string
+      context: PanelContext | null
+    }) {
+      const shown = useExtensionPanelShown()
+      // What a declarative panel takes at `/codeg/context`: each new place
+      // while it is on screen.
+      useLayoutEffect(() => {
+        if (!shown || context === null) return
+        const last = given.contexts[given.contexts.length - 1]
+        if (JSON.stringify(last) !== JSON.stringify(context)) {
+          given.contexts.push(context)
+        }
+      })
+      return (
+        <div
+          data-testid={`body-${panelKey}`}
+          data-placement={placement}
+          data-panel-key={panelKey}
+          data-shown={String(shown)}
+        />
+      )
+    },
+  }
+})
+
+const given = vi.hoisted(() => ({
+  contexts: [] as {
+    folderId?: string | null
+    conversationId?: string | null
+  }[],
+}))
 
 const scene = vi.hoisted(() => ({
   isOpen: true,
@@ -116,6 +160,7 @@ vi.mock("@/contexts/aux-panel-context", async () => {
     // on screen" for a tab body. Nothing is treated as hidden here, which is
     // what the panel did before the tabs learned to ask.
     useOptionalAuxPanelContext: () => null,
+    useOptionalAuxPanelTabs: () => null,
   }
 })
 vi.mock("@/contexts/active-folder-context", () => ({
@@ -144,7 +189,25 @@ vi.mock("@/hooks/use-appearance", () => ({
 
 import enMessages from "@/i18n/messages/en.json"
 import { resetAuxTabOrderCacheForTests } from "@/lib/aux-panel-tab-order"
+import type {
+  ExtensionContributions,
+  PanelContext,
+  PanelView,
+} from "@/lib/extensions/types.gen"
 import { RIGHT_CHROME_CLUSTER } from "@/lib/window-chrome"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
+import {
+  resetExtensionsStore,
+  useExtensionsStore,
+} from "@/stores/extensions-store"
+import {
+  resetTabStore,
+  useTabStore,
+  type TabItemInternal,
+} from "@/stores/tab-store"
 
 import { AuxPanel, resolveAuxTabView } from "./aux-panel"
 
@@ -246,6 +309,7 @@ describe("AuxPanel", () => {
   beforeEach(() => {
     localStorage.clear()
     resetAuxTabOrderCacheForTests()
+    resetExtensionsStore()
     Object.assign(scene, {
       isOpen: true,
       initialTab: "session_details",
@@ -654,5 +718,184 @@ describe("AuxPanel", () => {
     expect(
       screen.getByRole("tabpanel", { name: "Session Details" })
     ).toHaveAttribute("data-state", "active")
+  })
+
+  describe("extension tabs", () => {
+    const BOARD = "ext:acme.jira:board"
+
+    function boardView(): PanelView {
+      return {
+        key: BOARD,
+        panel: {
+          id: "board",
+          title: { en: "Jira board" },
+          placements: ["workspace", "page"],
+          ui: "declarative",
+        },
+      }
+    }
+
+    function jira(): ExtensionContributions {
+      return {
+        instance: "acme.jira",
+        activation: "a1",
+        revision: { kind: "installed", contentSha256: "0".repeat(64) },
+        version: "1.0.0",
+        title: { en: "Jira" },
+        media: {},
+        themes: [],
+        terminalThemes: [],
+        quickMessages: [],
+        automationTemplates: [],
+        commands: [],
+        panels: [boardView()],
+        statusBar: [],
+        navBadges: [],
+      }
+    }
+
+    function contribute(on: boolean) {
+      useExtensionsStore.setState({
+        enabled: true,
+        phase: "ready",
+        extensions: on ? new Map([["acme.jira", jira()]]) : new Map(),
+      })
+    }
+
+    it("lists an extension's workspace panel after the built-in tabs and shows it in the workspace placement", () => {
+      contribute(true)
+      renderPanel()
+      expect(railTabs()).toEqual([...BUILT_IN, "Jira board"])
+      expect(screen.queryByTestId(`body-${BOARD}`)).toBeNull()
+
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Jira board" }), {
+        button: 0,
+      })
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        "Jira board"
+      )
+      expect(screen.getByTestId(`body-${BOARD}`)).toHaveAttribute(
+        "data-placement",
+        "workspace"
+      )
+    })
+
+    it("tells the panel whether its tab is the one shown", () => {
+      contribute(true)
+      renderPanel()
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Jira board" }), {
+        button: 0,
+      })
+      expect(screen.getByTestId(`body-${BOARD}`)).toHaveAttribute(
+        "data-shown",
+        "true"
+      )
+
+      // Another tab: the panel stays mounted, off screen.
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Files" }), {
+        button: 0,
+      })
+      expect(screen.getByTestId(`body-${BOARD}`)).toHaveAttribute(
+        "data-shown",
+        "false"
+      )
+    })
+
+    it("takes no chat context as chat mode hides the tab", () => {
+      const tab = (id: string, folderId: number, conversationId: number) =>
+        ({
+          id,
+          kind: "conversation",
+          folderId,
+          conversationId,
+          agentType: "claude_code",
+          title: id,
+          isPinned: false,
+        }) as TabItemInternal
+      const tabs = [tab("project", 1, 42), tab("chat", 7, 50)]
+      useAppWorkspaceStore.setState({
+        allFolders: [
+          { id: 1, kind: "regular" },
+          { id: 7, kind: "chat" },
+        ],
+      } as never)
+      useTabStore.setState({ rawTabs: tabs, tabs, activeTabId: "project" })
+      given.contexts = []
+      try {
+        contribute(true)
+        const { rerender } = renderPanel()
+        const again = () =>
+          rerender(
+            <NextIntlClientProvider locale="en" messages={enMessages}>
+              <AuxPanel />
+            </NextIntlClientProvider>
+          )
+        const board = () => screen.getByRole("tab", { name: "Jira board" })
+        fireEvent.mouseDown(board(), { button: 0 })
+        expect(given.contexts).toEqual([
+          { folderId: "1", conversationId: "42" },
+        ])
+
+        // A saved chat: the context changes first, the active folder (and
+        // with it chat mode, and the tab's selection) a render later.
+        act(() => {
+          useTabStore.setState({ activeTabId: "chat" })
+        })
+        expect(screen.getByTestId(`body-${BOARD}`)).toHaveAttribute(
+          "data-shown",
+          "false"
+        )
+        Object.assign(scene, { chatMode: true, folderId: 7 })
+        again()
+
+        // Back to the project, the tab opened again: the place it last
+        // had, so nothing new.
+        act(() => {
+          useTabStore.setState({ activeTabId: "project" })
+        })
+        Object.assign(scene, { chatMode: false, folderId: 1 })
+        again()
+        fireEvent.mouseDown(board(), { button: 0 })
+        expect(screen.getByTestId(`body-${BOARD}`)).toHaveAttribute(
+          "data-shown",
+          "true"
+        )
+        expect(given.contexts).toEqual([
+          { folderId: "1", conversationId: "42" },
+        ])
+      } finally {
+        resetTabStore()
+        resetAppWorkspaceStore()
+      }
+    })
+
+    it("keeps an extension tab's stored place and falls back when it goes", () => {
+      writeFromAnotherWindow(["session_details", BOARD, "file_tree"])
+      contribute(true)
+      renderPanel()
+      expect(railTabs().slice(0, 3)).toEqual([
+        "Session Details",
+        "Jira board",
+        "Files",
+      ])
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Jira board" }), {
+        button: 0,
+      })
+
+      act(() => contribute(false))
+      expect(railTabs()).not.toContain("Jira board")
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+        "Session Details"
+      )
+      // The stored order still holds its place.
+      expect(storedOrder()).toContain(BOARD)
+    })
+
+    it("shows no extension tab while extensions are off", () => {
+      contribute(true)
+      useExtensionsStore.setState({ enabled: false })
+      renderPanel()
+      expect(railTabs()).toEqual(BUILT_IN)
+    })
   })
 })
