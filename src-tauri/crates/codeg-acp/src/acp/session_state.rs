@@ -382,15 +382,19 @@ pub struct SessionState {
     pub modes: Option<SessionModeStateInfo>,
     pub current_mode: Option<String>,
     pub config_options: Option<Vec<SessionConfigOptionInfo>>,
-    /// Grok only: per-model reasoning-effort specs, parsed from the top-level
-    /// `models` of the session-establishment response (guaranteed on
+    /// Grok per-model reasoning-effort specs, also used for Atlas's context
+    /// windows. Parsed from the top-level `models` of the session-establishment
+    /// response (guaranteed on
     /// `session/new`; opportunistic on resume/fork) and refreshed by each model
     /// catalog broadcast (`_x.ai/models/update`). Grok never re-sends this on
     /// `set_model`, so it is cached here to rebuild the composer's effort
     /// selector for the target model on a mid-session model switch. `None` for
-    /// non-Grok agents and when the response carried no `models` (flat fallback)
+    /// other agents and when the response carried no `models` (flat fallback)
     /// and no broadcast has come in since. Backend-internal — not serialized.
     pub grok_model_specs: Option<std::collections::HashMap<String, GrokModelSpec>>,
+    /// Atlas's handshake model, used until its standard model selector reports one.
+    /// Its Grok-compatible context-window specs share `grok_model_specs`.
+    pub atlas_context_model: Option<String>,
     /// Grok only: the latest model catalog grok broadcast on
     /// `_x.ai/models/update` since the current session establishment began,
     /// for that establishment to fold into the picker it emits (see
@@ -1104,6 +1108,7 @@ impl SessionState {
             current_mode: None,
             config_options: None,
             grok_model_specs: None,
+            atlas_context_model: None,
             grok_catalog_broadcast: None,
             kiro_reasoning: None,
             pi_startup_banner: None,

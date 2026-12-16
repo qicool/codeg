@@ -7689,7 +7689,21 @@ async fn current_grok_model_id(state: &Arc<RwLock<SessionState>>) -> Option<Stri
     current_grok_model_id_from_opts(&opts)
 }
 
-/// Context window for the session's CURRENT Grok model. One state read, done at
+/// Only Atlas opts into Grok's context metadata; other Grok-specific behavior
+/// (config setters, authentication and tools) remains gated on the built-in.
+fn uses_grok_context_metadata(agent_type: AgentType) -> bool {
+    matches!(agent_type, AgentType::Grok | AgentType::Custom("atlas"))
+}
+
+fn context_metadata_home(agent_type: AgentType, home: Option<PathBuf>) -> PathBuf {
+    if agent_type == AgentType::Custom("atlas") {
+        home.unwrap_or_default().join(".atlas")
+    } else {
+        crate::parsers::grok::resolve_grok_home_dir()
+    }
+}
+
+/// Context window for the session's CURRENT Grok/Atlas model. One state read at
 /// turn start — the answer only changes on a model switch, which cannot happen
 /// mid-turn.
 ///
@@ -7705,19 +7719,27 @@ async fn current_grok_model_id(state: &Arc<RwLock<SessionState>>) -> Option<Stri
 /// and every heuristic family at once. [`grok_window_change_usage`] is what
 /// keeps that from stranding a previous model's window on screen.
 async fn grok_current_model_context_window(state: &Arc<RwLock<SessionState>>) -> Option<u64> {
-    let (model, reported) = {
+    let (agent_type, model, reported) = {
         let st = state.read().await;
-        let model = current_grok_model_id_from_opts(st.config_options.as_deref()?)?;
+        let model = if st.agent_type == AgentType::Custom("atlas") {
+            st.config_options
+                .as_deref()
+                .and_then(current_model_id_from_opts)
+                .or_else(|| st.config_options.as_deref().and_then(current_grok_model_id_from_opts))
+                .or_else(|| st.atlas_context_model.clone())?
+        } else {
+            current_grok_model_id_from_opts(st.config_options.as_deref()?)?
+        };
         let reported = st
             .grok_model_specs
             .as_ref()
             .and_then(|specs| specs.get(&model))
             .and_then(|spec| spec.context_window);
-        (model, reported)
+        (st.agent_type, model, reported)
     };
     // Lock released: the catalog lookup below touches the filesystem.
     reported.or_else(|| {
-        grok_offline_context_window(&model, &crate::parsers::grok::resolve_grok_home_dir())
+        grok_offline_context_window(&model, &context_metadata_home(agent_type, dirs::home_dir()))
     })
 }
 
@@ -7780,13 +7802,18 @@ fn grok_live_usage_step(
     context_window: Option<u64>,
     last: Option<(u64, u64)>,
 ) -> Option<(u64, u64)> {
-    if agent_type != AgentType::Grok {
+    if !uses_grok_context_metadata(agent_type) {
         return None;
     }
     let size = context_window.unwrap_or(0);
     let Dispatch::Notification(notification) = dispatch else {
         return None;
     };
+    if notification.method() != "session/update"
+        || notification.params.get("update")?.get("sessionUpdate")?.as_str()? == "usage_update"
+    {
+        return None;
+    }
     let used = notification
         .params
         .get("_meta")?
@@ -7794,6 +7821,55 @@ fn grok_live_usage_step(
         .as_u64()
         .filter(|used| *used > 0)?;
     (Some((used, size)) != last).then_some((used, size))
+}
+
+/// Atlas has no native-history parser. Persist the derived ACP reading through
+/// the same ordered writer as its streamed updates, so reopening keeps the ring.
+fn record_context_usage(agent_type: AgentType, session_id: &str, used: u64, size: u64) {
+    drop(queue_context_usage_in(
+        &crate::paths::codeg_acp_transcripts_root(), agent_type, session_id, used, size,
+    ));
+}
+
+fn queue_context_usage_in(
+    root: &Path,
+    agent_type: AgentType,
+    session_id: &str,
+    used: u64,
+    size: u64,
+) -> Option<oneshot::Receiver<()>> {
+    (agent_type == AgentType::Custom("atlas")).then(|| {
+        crate::acp_transcript::record_entry_in(
+            root, "atlas", session_id, crate::acp_transcript::EntryKind::Update,
+            serde_json::json!({"sessionUpdate": "usage_update", "used": used, "size": size}),
+        )
+    })
+}
+
+async fn emit_context_metadata_usage(
+    dispatch: &Dispatch,
+    agent_type: AgentType,
+    session_id: &str,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    cb_state: &mut CodeBuddyLiveState,
+) {
+    let Dispatch::Notification(notification) = dispatch else {
+        return;
+    };
+    if notification.params.get("sessionId").and_then(|id| id.as_str()) != Some(session_id) {
+        return;
+    }
+    if let Some((used, size)) = grok_live_usage_step(
+        dispatch,
+        agent_type,
+        cb_state.grok_turn_context_window,
+        cb_state.grok_last_usage,
+    ) {
+        cb_state.grok_last_usage = Some((used, size));
+        record_context_usage(agent_type, session_id, used, size);
+        emit_with_state(state, emitter, AcpEvent::UsageUpdate { used, size }).await;
+    }
 }
 
 /// Route a composer config-option change for Grok. Both live selectors go
@@ -7976,6 +8052,27 @@ fn mode_to_replay_after_gate(
     preferred_mode_id.filter(|_| agent_type != AgentType::ZCode)
 }
 
+/// Remember Atlas's context metadata without changing its standard ACP setters.
+fn remember_atlas_context(
+    state: &mut SessionState,
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    specs: Option<&HashMap<String, GrokModelSpec>>,
+    models: Option<&serde_json::Value>,
+) {
+    // A fork may reuse SessionState. Replace both fields even if its response
+    // has no metadata, so the parent's model/window cannot leak into the child.
+    state.atlas_context_model = models
+        .and_then(|models| models.get("currentModelId"))
+        .and_then(|id| id.as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            synthesize_grok_config_options(meta, &HashMap::new(), None)
+                .and_then(|opts| current_grok_model_id_from_opts(&opts))
+        });
+    state.grok_model_specs = specs.cloned();
+}
+
 /// Emit the composer's session config-option selectors. For Grok this reads the
 /// synthesized `x.ai/sessionConfig` (parity path); for every other agent it runs
 /// the standard preference-application + schema-mapping pipeline unchanged.
@@ -8003,6 +8100,12 @@ async fn apply_and_emit_session_config_options(
     // dedicated branch below, and the empty-preferences early return inside
     // `apply_preferred_session_options`. See `SessionState::asserted_config_values`.
     state.write().await.asserted_config_values.clear();
+    if agent_type == AgentType::Custom("atlas") {
+        let mut st = state.write().await;
+        remember_atlas_context(
+            &mut st, grok_meta, grok_model_specs, session_models,
+        );
+    }
     if agent_type == AgentType::Grok {
         let specs = grok_model_specs.cloned().unwrap_or_default();
         let reported_model = session_models
@@ -11156,14 +11259,14 @@ async fn run_connection(
                                 .modes(resume_resp.modes)
                                 .config_options(resume_resp.config_options)
                                 .meta(resume_resp.meta);
-                            let grok_meta = if agent_type == AgentType::Grok {
+                            let grok_meta = if uses_grok_context_metadata(agent_type) {
                                 new_resp.meta.clone()
                             } else {
                                 None
                             };
                             // Opportunistic: grok may include per-model effort data
                             // on resume; absent ⇒ empty specs ⇒ flat fallback.
-                            let grok_model_specs = (agent_type == AgentType::Grok)
+                            let grok_model_specs = uses_grok_context_metadata(agent_type)
                                 .then(|| parse_grok_model_specs(models_raw.as_ref()));
                             let mut session = AgentSession::attach(&cx, new_resp)?;
 
@@ -11297,7 +11400,9 @@ async fn run_connection(
                         ),
                         ext_system_prompt.as_ref(),
                     );
-                    if matches!(agent_type, AgentType::Kiro | AgentType::Hermes) {
+                    if matches!(agent_type, AgentType::Kiro | AgentType::Hermes)
+                        || uses_grok_context_metadata(agent_type)
+                    {
                         retry_session_establishment(&handshake, startup_deadline, || {
                             send_capturing_models::<LoadSessionResponse>(
                                 &cx,
@@ -11328,11 +11433,13 @@ async fn run_connection(
                             .modes(load_resp.modes)
                             .config_options(load_resp.config_options)
                             .meta(load_resp.meta);
-                        let grok_meta = if agent_type == AgentType::Grok {
+                        let grok_meta = if uses_grok_context_metadata(agent_type) {
                             new_resp.meta.clone()
                         } else {
                             None
                         };
+                        let grok_model_specs = uses_grok_context_metadata(agent_type)
+                            .then(|| parse_grok_model_specs(load_models_raw.as_ref()));
                         let mut session = AgentSession::attach(&cx, new_resp)?;
 
                         // Drain historical replay notifications from session/load,
@@ -11512,9 +11619,7 @@ async fn run_connection(
                                 &emitter_clone,
                                 agent_type,
                                 grok_meta.as_ref(),
-                                // `session/load` is a typed send with no raw `models`
-                                // capture, so effort stays on the flat fallback.
-                                None,
+                                grok_model_specs.as_ref(),
                                 load_models_raw.as_ref(),
                                 preferred_mode_id.as_deref(),
                                 &preferred_config_values,
@@ -11731,12 +11836,12 @@ async fn run_connection(
                         .map_err(|e| tag_new_session_failure(e, agent_type, &mcp_servers))?;
                         let fallback_sid = new_resp.session_id.0.to_string();
                         let initial_config_options = new_resp.config_options.clone();
-                        let grok_meta = if agent_type == AgentType::Grok {
+                        let grok_meta = if uses_grok_context_metadata(agent_type) {
                             new_resp.meta.clone()
                         } else {
                             None
                         };
-                        let grok_model_specs = (agent_type == AgentType::Grok)
+                        let grok_model_specs = uses_grok_context_metadata(agent_type)
                             .then(|| parse_grok_model_specs(models_raw.as_ref()));
                         // Read BEFORE `AgentSession::attach` consumes the response.
                         state.write().await.pi_startup_banner =
@@ -11862,12 +11967,12 @@ async fn run_connection(
                 .map_err(|e| tag_new_session_failure(e, agent_type, &mcp_servers))?;
                 let sid = new_resp.session_id.0.to_string();
                 let initial_config_options = new_resp.config_options.clone();
-                let grok_meta = if agent_type == AgentType::Grok {
+                let grok_meta = if uses_grok_context_metadata(agent_type) {
                     new_resp.meta.clone()
                 } else {
                     None
                 };
-                let grok_model_specs = (agent_type == AgentType::Grok)
+                let grok_model_specs = uses_grok_context_metadata(agent_type)
                     .then(|| parse_grok_model_specs(models_raw.as_ref()));
                 // Read BEFORE `AgentSession::attach` consumes the response.
                 state.write().await.pi_startup_banner =
@@ -15658,7 +15763,7 @@ async fn handle_fork_or_exit(
             fork_models_raw,
         ),
     };
-    let grok_meta = if agent_type == AgentType::Grok {
+    let grok_meta = if uses_grok_context_metadata(agent_type) {
         new_resp.meta.clone()
     } else {
         None
@@ -15666,7 +15771,7 @@ async fn handle_fork_or_exit(
     // Opportunistic: grok may carry per-model effort data on a fork (or, when
     // the fork was re-established above, a resume) response.
     let grok_model_specs =
-        (agent_type == AgentType::Grok).then(|| parse_grok_model_specs(models_raw.as_ref()));
+        uses_grok_context_metadata(agent_type).then(|| parse_grok_model_specs(models_raw.as_ref()));
     let mut session = AgentSession::attach(&cx, new_resp)?;
 
     // A fork is a new session id, hence a new transcript file. Its history
@@ -17453,6 +17558,16 @@ async fn run_conversation_loop(
                     let h = emitter.clone();
                     let st = Arc::clone(state);
                     let cwd_opt = Some(cwd);
+                    // The response can win the active loop before Atlas's last
+                    // token-bearing frame is read. Keep that reading on idle too.
+                    if prompted && agent_type == AgentType::Custom("atlas") {
+                        cb_state.grok_turn_context_window =
+                            grok_current_model_context_window(state).await;
+                        emit_context_metadata_usage(
+                            &dispatch, agent_type, &agent_turn_session_id,
+                            state, emitter, &mut cb_state,
+                        ).await;
+                    }
                     if let Some(status) =
                         codex_thread_activity(&dispatch, agent_type, &agent_turn_session_id)
                     {
@@ -18024,13 +18139,14 @@ async fn run_conversation_loop(
                 // last turn changes the denominator, so re-key the live pair to
                 // the new window right away rather than leaving the previous
                 // model's ring on screen until this turn's first token count.
-                if agent_type == AgentType::Grok {
+                if uses_grok_context_metadata(agent_type) {
                     let window = grok_current_model_context_window(state).await;
                     cb_state.grok_turn_context_window = window;
                     if let Some((used, size)) =
                         grok_window_change_usage(window, cb_state.grok_last_usage)
                     {
                         cb_state.grok_last_usage = Some((used, size));
+                        record_context_usage(agent_type, &sid.0, used, size);
                         emit_with_state(state, emitter, AcpEvent::UsageUpdate { used, size }).await;
                     }
                 }
@@ -18118,20 +18234,10 @@ async fn run_conversation_loop(
                             // the typed pipeline consumes the dispatch
                             // (which drops that `_meta`) so the composer
                             // ring tracks the turn as it streams.
-                            if let Some((used, size)) = grok_live_usage_step(
-                                &dispatch,
-                                agent_type,
-                                cb_state.grok_turn_context_window,
-                                cb_state.grok_last_usage,
-                            ) {
-                                cb_state.grok_last_usage = Some((used, size));
-                                emit_with_state(
-                                    state,
-                                    emitter,
-                                    AcpEvent::UsageUpdate { used, size },
-                                )
-                                .await;
-                            }
+                            emit_context_metadata_usage(
+                                &dispatch, agent_type, &sid.0,
+                                state, emitter, &mut cb_state,
+                            ).await;
                             // Which prompt this turn is, so the frames it
                             // leaves for the idle loop can't open a turn
                             // there (see `grok_agent_turn_opener`).
@@ -30959,6 +31065,11 @@ async fn emit_conversation_update(
             emit_with_state(state, emitter, AcpEvent::AvailableCommands { commands }).await;
         }
         SessionUpdate::UsageUpdate(update) => {
+            if agent_type == AgentType::Custom("atlas") {
+                // If Atlas supplies standard ACP usage, keep the metadata
+                // dedupe/re-key state on that authoritative reading too.
+                cb_state.grok_last_usage = Some((update.used, update.size));
+            }
             // claude-agent-acp relays Claude Code's rate-limit event here
             // (0.106+): the account's own window figures, for the usage page.
             if let Some(info) = update
@@ -42323,6 +42434,116 @@ mod tests {
             grok_live_usage_step(&streaming, AgentType::ClaudeCode, Some(500_000), None),
             None
         );
+    }
+
+    fn atlas_usage_frame(method: &str, session_id: &str, tokens: serde_json::Value) -> Dispatch {
+        Dispatch::Notification(UntypedMessage::new(method, serde_json::json!({
+            "sessionId": session_id,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}},
+            "_meta": {"totalTokens": tokens},
+        })).unwrap())
+    }
+
+    #[test]
+    fn atlas_context_metadata_is_scoped_and_deduped() {
+        let atlas = AgentType::Custom("atlas");
+        let frame = atlas_usage_frame("session/update", "s", serde_json::json!(3740));
+        assert!(uses_grok_context_metadata(AgentType::Grok));
+        assert!(!uses_grok_context_metadata(AgentType::Custom("other")));
+        assert_eq!(grok_live_usage_step(&frame, atlas, Some(1_000_000), None), Some((3740, 1_000_000)));
+        assert_eq!(grok_live_usage_step(&frame, atlas, Some(1_000_000), Some((3740, 1_000_000))), None);
+        assert_eq!(grok_live_usage_step(&frame, atlas, Some(272_000), Some((3740, 1_000_000))), Some((3740, 272_000)));
+        assert_eq!(grok_live_usage_step(&frame, atlas, None, None), Some((3740, 0)));
+        assert_eq!(grok_live_usage_step(&frame, AgentType::Custom("other"), Some(1_000_000), None), None);
+        for tokens in [serde_json::json!(0), serde_json::json!(-1), serde_json::json!("3740"), serde_json::Value::Null] {
+            assert_eq!(grok_live_usage_step(&atlas_usage_frame("session/update", "s", tokens), atlas, Some(1_000_000), None), None);
+        }
+        assert_eq!(grok_live_usage_step(&atlas_usage_frame("other/update", "s", serde_json::json!(3740)), atlas, Some(1_000_000), None), None);
+        let native = Dispatch::Notification(UntypedMessage::new("session/update", serde_json::json!({
+            "sessionId": "s", "update": {"sessionUpdate": "usage_update", "used": 12, "size": 100},
+            "_meta": {"totalTokens": 999},
+        })).unwrap());
+        assert_eq!(grok_live_usage_step(&native, atlas, Some(1_000_000), None), None, "native ACP usage wins");
+    }
+
+    #[tokio::test]
+    async fn atlas_context_reads_handshake_and_tracks_model_switches() {
+        let atlas = AgentType::Custom("atlas");
+        let mut st = SessionState::new("c".into(), atlas, None, "w".into(), None);
+        let meta = serde_json::from_value(serde_json::json!({"x.ai/sessionConfig": {"options": [
+            {"id": "model-a", "category": "model", "label": "A", "selected": true}
+        ]}})).unwrap();
+        let models = serde_json::json!({"currentModelId": "model-b", "availableModels": [
+            {"modelId": "model-a", "_meta": {"totalContextTokens": 1_000_000}},
+            {"modelId": "model-b", "_meta": {"totalContextTokens": 272_000}}
+        ]});
+        let specs = parse_grok_model_specs(Some(&models));
+        remember_atlas_context(&mut st, Some(&meta), Some(&specs), Some(&models));
+        assert_eq!(st.atlas_context_model.as_deref(), Some("model-b"), "explicit current model wins");
+        let state = Arc::new(RwLock::new(st));
+        assert_eq!(grok_current_model_context_window(&state).await, Some(272_000));
+        let switched = synthesize_grok_config_options(Some(&meta), &specs, None).unwrap();
+        state.write().await.config_options = Some(switched);
+        assert_eq!(grok_current_model_context_window(&state).await, Some(1_000_000));
+        let mut st = state.write().await;
+        remember_atlas_context(&mut st, Some(&meta), Some(&specs), None);
+        assert_eq!(st.atlas_context_model.as_deref(), Some("model-a"), "metadata fallback");
+        remember_atlas_context(&mut st, None, None, None);
+        assert!(st.atlas_context_model.is_none(), "fork must discard the parent's fallback");
+        assert!(st.grok_model_specs.is_none());
+    }
+
+    #[test]
+    fn atlas_context_catalog_uses_its_own_home() {
+        let root = tempfile::tempdir().unwrap();
+        let home = context_metadata_home(AgentType::Custom("atlas"), Some(root.path().to_path_buf()));
+        assert_eq!(home, root.path().join(".atlas"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(root.path().join(".grok")).unwrap();
+        std::fs::write(root.path().join(".grok/models_cache.json"), r#"{"models":{"atlas-model":{"info":{"context_window":42}}}}"#).unwrap();
+        assert_eq!(grok_offline_context_window("atlas-model", &home), None);
+        std::fs::write(home.join("config.toml"), "[model.atlas-model]\ncontext_window = 1000000\n").unwrap();
+        assert_eq!(grok_offline_context_window("atlas-model", &home), Some(1_000_000));
+        std::fs::write(home.join("models_cache.json"), r#"{"models":{"atlas-model":{"info":{"context_window":272000}}}}"#).unwrap();
+        assert_eq!(grok_offline_context_window("atlas-model", &home), Some(272_000));
+    }
+
+    #[tokio::test]
+    async fn atlas_context_usage_survives_transcript_reopen() {
+        use crate::acp_transcript::{record_entry_in, record_header_in, EntryKind, TranscriptHeader};
+        use crate::parsers::{acp_native::AcpNativeParser, AgentParser};
+        let root = tempfile::tempdir().unwrap();
+        let atlas = AgentType::Custom("atlas");
+        record_header_in(root.path(), "atlas", &TranscriptHeader::new("custom:atlas", "s", "/repo", 1)).await.unwrap();
+        record_entry_in(root.path(), "atlas", "s", EntryKind::Prompt, serde_json::json!([{"type":"text","text":"hi"}])).await.unwrap();
+        record_entry_in(root.path(), "atlas", "s", EntryKind::Update, serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}})).await.unwrap();
+        let frame = atlas_usage_frame("session/update", "s", serde_json::json!(3740));
+        let (used, size) = grok_live_usage_step(&frame, atlas, Some(1_000_000), None).unwrap();
+        queue_context_usage_in(root.path(), atlas, "s", used, size).unwrap().await.unwrap();
+        assert!(queue_context_usage_in(root.path(), AgentType::Custom("other"), "s", 1, 2).is_none());
+        let parser = AcpNativeParser::new_in(atlas, root.path().to_path_buf());
+        let detail = parser.get_conversation("s").unwrap();
+        let stats = detail.session_stats.unwrap();
+        assert_eq!(stats.context_window_used_tokens, Some(3740));
+        assert_eq!(stats.context_window_max_tokens, Some(1_000_000));
+        assert!((stats.context_window_usage_percent.unwrap() - 0.374).abs() < 1e-9);
+        assert!(detail.turns.iter().all(|turn| turn.usage.is_none()), "occupancy is not billable usage");
+        queue_context_usage_in(root.path(), atlas, "s", 3740, 0).unwrap().await.unwrap();
+        let stats = parser.get_conversation("s").unwrap().session_stats.unwrap();
+        assert_eq!(stats.context_window_max_tokens, None, "unknown window clears the old denominator");
+    }
+
+    #[tokio::test]
+    async fn atlas_context_rejects_a_different_sessions_metadata() {
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "c".into(), AgentType::Custom("atlas"), None, "w".into(), None,
+        )));
+        let emitter = EventEmitter::WebOnly(Arc::new(crate::web::event_bridge::WebEventBroadcaster::new()));
+        let mut cb = CodeBuddyLiveState::default();
+        let frame = atlas_usage_frame("session/update", "another-session", serde_json::json!(3740));
+        emit_context_metadata_usage(&frame, AgentType::Custom("atlas"), "s", &state, &emitter, &mut cb).await;
+        assert!(state.read().await.usage.is_none());
+        assert!(cb.grok_last_usage.is_none());
     }
 
     /// A model switch between turns moves the denominator, and the frontend's
