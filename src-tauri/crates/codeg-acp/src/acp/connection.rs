@@ -7846,30 +7846,39 @@ fn queue_context_usage_in(
     })
 }
 
-async fn emit_context_metadata_usage(
+// Dispatch is Send but not Sync. Extract the owned reading synchronously;
+// never retain a shared Dispatch reference in a future passed to tokio::spawn.
+fn context_metadata_usage_step(
     dispatch: &Dispatch,
+    agent_type: AgentType,
+    session_id: &str,
+    cb_state: &CodeBuddyLiveState,
+) -> Option<(u64, u64)> {
+    let Dispatch::Notification(notification) = dispatch else {
+        return None;
+    };
+    if notification.params.get("sessionId").and_then(|id| id.as_str()) != Some(session_id) {
+        return None;
+    }
+    grok_live_usage_step(
+        dispatch,
+        agent_type,
+        cb_state.grok_turn_context_window,
+        cb_state.grok_last_usage,
+    )
+}
+
+async fn emit_context_metadata_usage(
+    (used, size): (u64, u64),
     agent_type: AgentType,
     session_id: &str,
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
     cb_state: &mut CodeBuddyLiveState,
 ) {
-    let Dispatch::Notification(notification) = dispatch else {
-        return;
-    };
-    if notification.params.get("sessionId").and_then(|id| id.as_str()) != Some(session_id) {
-        return;
-    }
-    if let Some((used, size)) = grok_live_usage_step(
-        dispatch,
-        agent_type,
-        cb_state.grok_turn_context_window,
-        cb_state.grok_last_usage,
-    ) {
-        cb_state.grok_last_usage = Some((used, size));
-        record_context_usage(agent_type, session_id, used, size);
-        emit_with_state(state, emitter, AcpEvent::UsageUpdate { used, size }).await;
-    }
+    cb_state.grok_last_usage = Some((used, size));
+    record_context_usage(agent_type, session_id, used, size);
+    emit_with_state(state, emitter, AcpEvent::UsageUpdate { used, size }).await;
 }
 
 /// Route a composer config-option change for Grok. Both live selectors go
@@ -17563,10 +17572,15 @@ async fn run_conversation_loop(
                     if prompted && agent_type == AgentType::Custom("atlas") {
                         cb_state.grok_turn_context_window =
                             grok_current_model_context_window(state).await;
-                        emit_context_metadata_usage(
+                        if let Some(usage) = context_metadata_usage_step(
                             &dispatch, agent_type, &agent_turn_session_id,
-                            state, emitter, &mut cb_state,
-                        ).await;
+                            &cb_state,
+                        ) {
+                            emit_context_metadata_usage(
+                                usage, agent_type, &agent_turn_session_id,
+                                state, emitter, &mut cb_state,
+                            ).await;
+                        }
                     }
                     if let Some(status) =
                         codex_thread_activity(&dispatch, agent_type, &agent_turn_session_id)
@@ -18234,10 +18248,14 @@ async fn run_conversation_loop(
                             // the typed pipeline consumes the dispatch
                             // (which drops that `_meta`) so the composer
                             // ring tracks the turn as it streams.
-                            emit_context_metadata_usage(
-                                &dispatch, agent_type, &sid.0,
-                                state, emitter, &mut cb_state,
-                            ).await;
+                            if let Some(usage) = context_metadata_usage_step(
+                                &dispatch, agent_type, &sid.0, &cb_state,
+                            ) {
+                                emit_context_metadata_usage(
+                                    usage, agent_type, &sid.0,
+                                    state, emitter, &mut cb_state,
+                                ).await;
+                            }
                             // Which prompt this turn is, so the frames it
                             // leaves for the idle loop can't open a turn
                             // there (see `grok_agent_turn_opener`).
@@ -42533,17 +42551,15 @@ mod tests {
         assert_eq!(stats.context_window_max_tokens, None, "unknown window clears the old denominator");
     }
 
-    #[tokio::test]
-    async fn atlas_context_rejects_a_different_sessions_metadata() {
-        let state = Arc::new(RwLock::new(SessionState::new(
-            "c".into(), AgentType::Custom("atlas"), None, "w".into(), None,
-        )));
-        let emitter = EventEmitter::WebOnly(Arc::new(crate::web::event_bridge::WebEventBroadcaster::new()));
-        let mut cb = CodeBuddyLiveState::default();
+    #[test]
+    fn atlas_context_rejects_a_different_sessions_metadata() {
+        let cb = CodeBuddyLiveState {
+            grok_turn_context_window: Some(1_000_000),
+            ..CodeBuddyLiveState::default()
+        };
         let frame = atlas_usage_frame("session/update", "another-session", serde_json::json!(3740));
-        emit_context_metadata_usage(&frame, AgentType::Custom("atlas"), "s", &state, &emitter, &mut cb).await;
-        assert!(state.read().await.usage.is_none());
-        assert!(cb.grok_last_usage.is_none());
+        assert_eq!(context_metadata_usage_step(&frame, AgentType::Custom("atlas"), "s", &cb), None);
+        assert_eq!(context_metadata_usage_step(&frame, AgentType::Custom("atlas"), "another-session", &cb), Some((3740, 1_000_000)));
     }
 
     /// A model switch between turns moves the denominator, and the frontend's
