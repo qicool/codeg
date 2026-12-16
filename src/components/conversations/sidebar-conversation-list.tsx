@@ -244,6 +244,14 @@ const RECENT_TIME_GROUP_ICONS: Record<RecentTimeGroupId, LucideIcon> = {
 // renders (the `byFolder` / `folderTotalCounts` memos depend on it).
 const EMPTY_CHILD_TO_PARENT: ReadonlyMap<number, number> = new Map()
 
+// The empty hint under an expanded but empty Folders / Chat / Recent section
+// (folderless, so no rail): one list row tall like every other row (virtua's
+// 32px item size), its text on the section label's inset, single-line. On a
+// first start these are all there is below the assistants, so they read as a
+// quiet, even column rather than a stack of differently-sized notes.
+const SECTION_EMPTY_HINT_CLASS =
+  "flex h-[2rem] items-center px-[0.5rem] text-[0.75rem] text-muted-foreground/60 select-none"
+
 // Shared empty container map used when "Show worktrees" is off: no repo is a
 // worktree container, so every folder renders flat. Stable reference so the
 // `containerChildren` memo (and buildRows through it) doesn't churn.
@@ -3024,71 +3032,6 @@ export function SidebarConversationList({
     })
   }, [])
 
-  const showEmptyWorkspaceActions =
-    folders.length === 0 && conversations.length === 0
-
-  // The fully empty workspace's way in: under the assistants (the primary's
-  // set-up row among them), a row of the list, so both scroll as one.
-  // Nothing in the workspace yet: the assistants, then the way in.
-  const shownRows = useMemo<SidebarRow[]>(
-    () =>
-      showEmptyWorkspaceActions
-        ? [
-            ...rows.filter(
-              (r) =>
-                r.kind === "assistants" ||
-                (r.kind === "section" && r.section === "assistants")
-            ),
-            { kind: "workspace-empty" },
-          ]
-        : rows,
-    [rows, showEmptyWorkspaceActions]
-  )
-
-  const workspaceEmptyActions = (
-    <div
-      className="flex flex-col items-center justify-center gap-2 px-3 pt-6 pb-3"
-      data-sidebar-workspace-empty
-    >
-      <Button
-        variant="outline"
-        size="sm"
-        className="w-full max-w-[14rem] justify-start"
-        onClick={handleOpenFolderAction}
-      >
-        <FolderOpenDot className="h-3.5 w-3.5 mr-1.5" />
-        {tFolderDropdown("openFolder")}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        className="w-full max-w-[14rem] justify-start"
-        onClick={handleOpenCloneDialog}
-      >
-        <FolderGit2 className="h-3.5 w-3.5 mr-1.5" />
-        {tFolderDropdown("cloneRepository")}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        className="w-full max-w-[14rem] justify-start"
-        onClick={handleProjectBoot}
-      >
-        <Rocket className="h-3.5 w-3.5 mr-1.5" />
-        {tFolderDropdown("projectBoot")}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        className="w-full max-w-[14rem] justify-start"
-        onClick={handleOpenImportWindow}
-      >
-        <Download className="h-3.5 w-3.5 mr-1.5" />
-        {t("importLocalSessions")}
-      </Button>
-    </div>
-  )
-
   // A folder's chosen colour, for the header's colour picker and for the tint
   // its TITLE takes. It used to also drive a per-row `data-theme` wrapper, which
   // re-themed every conversation card under the folder (hover pill, selection,
@@ -3288,7 +3231,6 @@ export function SidebarConversationList({
     if (row.kind === "assistants") {
       return <SidebarAssistants dialogs={rosterDialogs.api} />
     }
-    if (row.kind === "workspace-empty") return workspaceEmptyActions
     if (row.kind === "section" && row.section === "assistants") {
       return (
         <SidebarSectionHeader
@@ -3430,20 +3372,18 @@ export function SidebarConversationList({
       })
     }
     if (row.kind === "empty") {
-      // A worktree / root sub-group's empty hint is indented one level so its
-      // text lines up under the (depth-1) sub-group's sessions, matching the
-      // header. A plain folder's hint stays at depth 0. Group membership adds
+      // The empty hint stands where the folder's sessions would: one level
+      // under its header, so its text lines up with theirs. A worktree / root
+      // sub-group's header is itself one level in, and group membership adds
       // another level on top, exactly as it does for the header.
       const nested =
         showWorktrees &&
         (childToParent.has(row.folderId) || containerRepoIds.has(row.folderId))
-      const depth = (nested ? 1 : 0) + groupDepth(row.folderId)
+      const depth = (nested ? 1 : 0) + groupDepth(row.folderId) + 1
       return (
-        // Full row height (h-[2rem], the fixed virtua item size) so the container
-        // connector spine stays continuous THROUGH an empty sub-group ("no
-        // conversations") instead of breaking at a shorter box. The ancestor rail
-        // spans this row; it renders nothing at depth 0 (a plain folder has no
-        // spine).
+        // Full row height (h-[2rem], the fixed virtua item size) so the folder's
+        // connector spine stays continuous THROUGH an empty folder / sub-group
+        // ("no conversations") instead of breaking at a shorter box.
         <div
           className="relative flex h-[2rem] items-center text-[0.75rem] text-muted-foreground/70"
           style={{
@@ -3463,8 +3403,10 @@ export function SidebarConversationList({
       // Folderless flat hint — no themeWrap, no conversation rail; align with the
       // section header's text inset (px-[0.5rem]) rather than the folder rail.
       return (
-        <div className="px-[0.5rem] py-[0.375rem] text-[0.75rem] text-muted-foreground/70">
-          {tagFilterActive ? tTags("filter.noMatches") : t("noChats")}
+        <div className={SECTION_EMPTY_HINT_CLASS}>
+          <span className="truncate">
+            {tagFilterActive ? tTags("filter.noMatches") : t("noChats")}
+          </span>
         </div>
       )
     }
@@ -3474,8 +3416,10 @@ export function SidebarConversationList({
       // actions (Open Folder / Clone / Import) are how you add the first folder.
       // Under a tag filter it means no folder has a match, which says so.
       return (
-        <div className="px-[0.5rem] py-[0.375rem] text-[0.75rem] text-muted-foreground/70">
-          {tagFilterActive ? tTags("filter.noMatches") : t("noFolders")}
+        <div className={SECTION_EMPTY_HINT_CLASS}>
+          <span className="truncate">
+            {tagFilterActive ? tTags("filter.noMatches") : t("noFolders")}
+          </span>
         </div>
       )
     }
@@ -3486,16 +3430,18 @@ export function SidebarConversationList({
       // the kind filter narrows the list to nothing — the hint names the
       // filter so the user knows what to undo.
       return (
-        <div className="px-[0.5rem] py-[0.375rem] text-[0.75rem] text-muted-foreground/70">
-          {tagFilterActive
-            ? tTags("filter.noMatches")
-            : recentFilter === "chats"
-              ? t("noRecentChats")
-              : recentFilter === "folders"
-                ? t("noRecentFolders")
-                : recentFilter === "cli"
-                  ? t("noRecentCli")
-                  : t("noRecent")}
+        <div className={SECTION_EMPTY_HINT_CLASS}>
+          <span className="truncate">
+            {tagFilterActive
+              ? tTags("filter.noMatches")
+              : recentFilter === "chats"
+                ? t("noRecentChats")
+                : recentFilter === "folders"
+                  ? t("noRecentFolders")
+                  : recentFilter === "cli"
+                    ? t("noRecentCli")
+                    : t("noRecent")}
+          </span>
         </div>
       )
     }
@@ -3655,7 +3601,9 @@ export function SidebarConversationList({
         >
           <SubsessionAncestorRails depth={row.depth} fullHeight />
           <span className="relative flex items-center gap-1.5">
-            <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
+            <span className="inline-flex shrink-0 animate-spin" aria-hidden>
+              <Loader2 className="h-3 w-3" />
+            </span>
             {t("loadingSubsessions")}
           </span>
         </div>
@@ -3704,7 +3652,6 @@ export function SidebarConversationList({
   const rowKey = (row: SidebarRow): string => {
     if (row.kind === "section") return `section-${row.section}`
     if (row.kind === "assistants") return "assistants"
-    if (row.kind === "workspace-empty") return "workspace-empty"
     if (row.kind === "folder-group") return `foldergroup-${row.groupId}`
     if (row.kind === "group-empty") return `groupempty-${row.groupId}`
     if (row.kind === "folder") return `folder-${row.folderId}`
@@ -3737,7 +3684,9 @@ export function SidebarConversationList({
         // z-20 keeps the refresh spinner above the sticky header overlay (z-10),
         // which lives in a later sibling and would otherwise paint over it.
         <div className="absolute top-0 left-0 right-0 flex items-center justify-center py-1 z-20 pointer-events-none">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+          <span className="inline-flex animate-spin" aria-hidden>
+            <Loader2 className="h-3.5 w-3.5 text-muted-foreground" />
+          </span>
         </div>
       )}
 
@@ -3868,7 +3817,7 @@ export function SidebarConversationList({
                   <Virtualizer
                     ref={virtualizerRef}
                     scrollRef={viewportRef}
-                    data={shownRows}
+                    data={rows}
                     itemSize={32}
                     bufferSize={400}
                     onScroll={handleVirtuaScroll}

@@ -3390,8 +3390,8 @@ impl DelegationBroker {
                 if !source.is_some_and(|(_, seq)| seq == done.seq) {
                     return;
                 }
-                if let DelegationOutcome::Ok(ok) = &mut outcome {
-                    ok.text = done.text.clone().unwrap_or_default();
+                if let Some(captured) = &done.outcome {
+                    outcome = captured.clone();
                 }
                 done.progress.clone()
             } else {
@@ -10824,7 +10824,7 @@ mod tests {
             .borrowed_turn.as_ref().unwrap().clone();
         turn.completion.set(crate::acp::delegation::spawner::BorrowedCompletion {
             seq: 12,
-            text: Some("follow-up reply".into()),
+            outcome: Some(continuation_success("follow-up reply")),
             progress: None,
         }).unwrap();
 
@@ -10857,6 +10857,52 @@ mod tests {
         assert_eq!(*mock.cancels.lock().await, vec!["live-42".to_string()]);
         assert!(mock.disconnects.lock().await.is_empty());
         assert!(mock.live_conversations.lock().await.contains(&42));
+    }
+
+    #[tokio::test]
+    async fn continuation_keeps_its_outcome_when_a_later_manual_turn_differs() {
+        for failed in [false, true] {
+            let (mock, _lookup, broker) =
+                resume_harness(Some(resume_ctx(TaskStatus::Completed))).await;
+            mock.mark_conversation_live(42).await;
+            mock.idle_conversations.lock().await.push(42);
+            mock.queue_resume_send(Ok(())).await;
+            assert_eq!(
+                broker.resume_delegation(continue_request("frozen-outcome", "follow up")).await.status,
+                TaskStatus::Running
+            );
+            let failure = || DelegationOutcome::from_err(
+                DelegationError::SubagentRuntimeError("API Error: 403".into()),
+                Some(42),
+            );
+            let captured = if failed { failure() } else { continuation_success("our reply") };
+            let later = if failed { continuation_success("later reply") } else { failure() };
+            let turn = broker.pending.inner.lock().await.running["task-1"]
+                .borrowed_turn.as_ref().unwrap().clone();
+            turn.completion.set(crate::acp::delegation::spawner::BorrowedCompletion {
+                seq: 12,
+                outcome: Some(captured),
+                progress: None,
+            }).unwrap();
+
+            broker.complete_call_from_child("task-1", "live-42", 11, later.clone()).await;
+            assert_eq!(
+                broker.get_task_status("parent-conn", Some(1), "task-1", StatusWait::Immediate).await.status,
+                TaskStatus::Running
+            );
+            broker.complete_call_from_child("task-1", "live-42", 12, later).await;
+            let report = broker
+                .get_task_status("parent-conn", Some(1), "task-1", StatusWait::Immediate).await;
+            if failed {
+                assert_eq!(report.status, TaskStatus::Failed);
+                assert_eq!(report.error_code.as_deref(), Some("subagent_error"));
+                assert!(report.message.as_deref().unwrap().contains("API Error: 403"));
+            } else {
+                assert_eq!(report.status, TaskStatus::Completed);
+                assert_eq!(report.text.as_deref(), Some("our reply"));
+            }
+            assert!(mock.disconnects.lock().await.is_empty());
+        }
     }
 
     #[tokio::test]
@@ -11358,7 +11404,7 @@ mod tests {
         turn.completion
             .set(crate::acp::delegation::spawner::BorrowedCompletion {
                 seq: 12,
-                text: Some("follow-up reply".into()),
+                outcome: Some(continuation_success("follow-up reply")),
                 progress: None,
             })
             .unwrap();

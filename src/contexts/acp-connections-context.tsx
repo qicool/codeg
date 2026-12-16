@@ -36,6 +36,7 @@ import {
 } from "@/lib/tool-call-lifecycle"
 import {
   acpConnect,
+  acpCursorTrustWorkspace,
   acpGetAgentStatus,
   acpPromptOutcome,
   acpSetMode,
@@ -131,6 +132,7 @@ import { presentSessionNotice, splitHeadline } from "@/lib/session-notices"
 import { presentPluginLoadFailures } from "@/lib/plugin-load-failures"
 import {
   acpErrorNotifiesDesktop,
+  cursorUntrustedFolder,
   isFailedTurnVerdict,
   isTurnFailureCode,
   rejectedPromptText,
@@ -4430,6 +4432,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // at all, so the request as issued would reconnect into a FRESH session and
   // silently abandon the conversation's history.
   const lastConnectParamsRef = useRef(new Map<string, ConnectRequest>())
+  // How many `connect()` calls each contextKey has seen. A notification whose
+  // action reopens a session captures it, so a late click can tell the
+  // request it was raised for from one the surface made since (another
+  // folder, another agent) — `lastConnectParamsRef` alone holds only the
+  // latest.
+  const connectAttemptsRef = useRef(new Map<string, number>())
   // Keys whose disconnect was requested while connect was still in flight
   const abandonedKeysRef = useRef(new Set<string>())
   // Resolvers waiting for an in-flight connect() on a key to settle. Only a
@@ -4793,6 +4801,97 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [t]
   )
 
+  /**
+   * The "Trust folder" of Cursor's trust refusal
+   * (`cursor_workspace_trust_required`): the user's explicit decision, and the
+   * only way codeg trusts a folder for Cursor — it writes the marker Cursor's
+   * own interactive prompt writes.
+   *
+   * Then the session is opened again, the way the connect failure's Retry does
+   * it, but only while the surface is still where the refusal left it: holding
+   * the refused connection, ended — or, once the backend has collected that
+   * connection (`connection_gone` removes the entry), still open with no
+   * connect made since the refused one. A surface that closed, or that has
+   * since moved on to another connection or request, must not be restarted
+   * by a late click.
+   * Otherwise the user is told to send their message again.
+   */
+  const trustCursorFolder = useCallback(
+    async ({
+      contextKey,
+      connectionId,
+      attempt,
+      refused,
+      refusalKey,
+      path,
+      agentLabel,
+    }: {
+      contextKey: string
+      /** The refused connection, when the surface held one. */
+      connectionId: string | undefined
+      /** The surface's `connect()` count when the refusal arrived. */
+      attempt: number | undefined
+      /**
+       * The refused connection's agent and folder. The count alone can be a
+       * newer request's — the surface may have switched agents while this one
+       * was still opening — so the request a reopen would make must also be
+       * for what was refused.
+       */
+      refused: { agentType: AgentType; workingDir: string | null } | undefined
+      /** The refusal's notification, taken down once the folder is trusted. */
+      refusalKey: string
+      path: string
+      agentLabel: string
+    }) => {
+      const key = `cursor-trust:${path}`
+      try {
+        await acpCursorTrustWorkspace(path)
+      } catch (err) {
+        notify({
+          level: "error",
+          key,
+          title: t("cursorTrust.failed", { path }),
+          description: err instanceof Error ? err.message : String(err),
+        })
+        return
+      }
+      dismissNotification(refusalKey)
+      // Whichever way the surface holds it, it must still be waiting on the
+      // refused request: nothing connecting, no connect since, and the
+      // request a reopen would make is for the refused agent and folder.
+      const remembered = lastConnectParamsRef.current.get(contextKey)
+      const sameRequest =
+        !connectingKeysRef.current.has(contextKey) &&
+        attempt !== undefined &&
+        connectAttemptsRef.current.get(contextKey) === attempt &&
+        refused !== undefined &&
+        remembered?.agentType === refused.agentType &&
+        (remembered.workingDir ?? null) === refused.workingDir
+      const conn = storeRef.current.connections.get(contextKey)
+      const reopen =
+        sameRequest &&
+        (conn
+          ? connectionId !== undefined &&
+            conn.connectionId === connectionId &&
+            (conn.status === "error" || conn.status === "disconnected")
+          : heldOpenKeys().has(contextKey))
+      notify({
+        level: "info",
+        key,
+        title: t("cursorTrust.trusted", { agent: agentLabel, path }),
+        description: reopen
+          ? t("cursorTrust.reconnecting", { agent: agentLabel })
+          : t("cursorTrust.sendAgain"),
+      })
+      if (reopen) {
+        void reconnectRef.current?.(contextKey).catch(() => {
+          // A failed reconnect publishes (and notifies) its own failure.
+        })
+      }
+    },
+    [heldOpenKeys, t]
+  )
+
   // ── Dispatch (replaces useReducer dispatch) ──
 
   /**
@@ -4822,6 +4921,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     (action: Action) => {
       const prev = storeRef.current.connections
       const next = connectionsReducer(prev, action)
+      if (next === prev) return // no change
+
+      if (action.type === "EVENT_APPLIED") {
+        // Internal seq-dedup cursor only (`useConnection` already ignores
+        // `lastAppliedSeq`): it cannot delete keys, touch attention, or change
+        // any rendered snapshot. Skip the prev-key scan, the attention walk
+        // and the per-token subscriber fan-out.
+        storeRef.current.connections = next
+        return
+      }
 
       // "No entry, no queue." A removed key must not leave deltas armed behind
       // it: they land up to `STREAM_FLUSH_MAX_MS` later, and context keys are
@@ -4849,7 +4958,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // deltas landed first call `flushStreamingQueue(key)` before removing —
       // `connect()`'s orphan rescue is the one that does, ahead of its rekey.
       if (
-        next !== prev &&
         action.type !== "STREAM_BATCH" &&
         action.type !== "BATCH_TOOL_CALL_UPDATES"
       ) {
@@ -4857,8 +4965,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           if (!next.has(key)) discardStreamingKey(key)
         }
       }
-
-      if (next === prev) return // no change
 
       storeRef.current.connections = next
 
@@ -5696,6 +5802,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         case "agent_runtime_outdated":
           return t("backendErrors.agentRuntimeOutdated", {
             agent: agentLabel,
+          })
+        // Cursor refused to open a session in a folder it does not trust.
+        // The folder rides in the backend's message, after a fixed prefix.
+        case "cursor_workspace_trust_required":
+          return t("backendErrors.cursorWorkspaceTrustRequired", {
+            agent: agentLabel,
+            path: cursorUntrustedFolder(message) ?? message,
           })
         case "sdk_not_installed":
           return t("blocked.sdkMissing", { agent: agentLabel })
@@ -6746,18 +6859,24 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // error is raised just before this event), and "finished
           // responding" right behind it was only ever kept off screen by the
           // notifier's 400ms global gap; a cancelled turn is one the user
-          // stopped, from this window. The one failure with no `error` event
-          // is the adapters' disguised `end_turn` carrying a typed terminal
-          // failure (landed just before this event) — that turn failed too.
+          // stopped, from this window. The failures with no `error` event
+          // are the ones a typed terminal failure record (landed just before
+          // this event) reports instead: the adapters' disguised `end_turn`,
+          // and a prompt rejection carrying the record (codex-acp 2.14's
+          // -32003 spend / usage limit, which ends `rejected`; a rejection
+          // without one raised its `error`).
           {
+            const rejected = e.stop_reason === "rejected"
             const nc =
-              quiet || e.stop_reason !== "end_turn"
+              quiet || (e.stop_reason !== "end_turn" && !rejected)
                 ? null
                 : storeRef.current.connections.get(contextKey)
             if (nc) {
               const agentLabel = getAgentLabel(nc.agentType)
               const failure = latestActiveTerminalFailure(nc.sessionFailures)
-              if (failure) {
+              if (rejected && !failure) {
+                // Notified by its own `error` event.
+              } else if (failure) {
                 void notifyDesktop(
                   "error",
                   sessionNotification(contextKey, {
@@ -6906,16 +7025,52 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             break
           }
           const errorAgentType = nc?.agentType
+          // Cursor refused a folder it does not trust: the fix is trusting it,
+          // which only the user decides — the notification offers it, and says
+          // what trusting allows.
+          const untrustedFolder =
+            e.code === "cursor_workspace_trust_required"
+              ? cursorUntrustedFolder(e.message)
+              : null
+          // One per connection and code: the same refusal twice in a row, or
+          // a second surface on the connection, refreshes it instead.
+          const notificationKey = `acp-error:${connKey}:${e.code || e.message}`
+          const refusedAttempt = untrustedFolder
+            ? connectAttemptsRef.current.get(contextKey)
+            : undefined
           notify({
             level: route.level,
-            // One per connection and code: the same refusal twice in a row, or
-            // a second surface on the connection, refreshes it instead.
-            key: `acp-error:${connKey}:${e.code || e.message}`,
+            key: notificationKey,
             title: text,
-            description: reason,
+            description: untrustedFolder
+              ? t("backendErrors.cursorWorkspaceTrustRequiredDetail", {
+                  agent: agentLabel,
+                })
+              : reason,
             evidence,
-            actions:
-              route.opensAgentSettings && errorAgentType
+            actions: untrustedFolder
+              ? [
+                  {
+                    label: t("actions.trustFolder"),
+                    onClick: () => {
+                      void trustCursorFolder({
+                        contextKey,
+                        connectionId: nc?.connectionId,
+                        attempt: refusedAttempt,
+                        refused: nc
+                          ? {
+                              agentType: nc.agentType,
+                              workingDir: nc.workingDir,
+                            }
+                          : undefined,
+                        refusalKey: notificationKey,
+                        path: untrustedFolder,
+                        agentLabel,
+                      })
+                    },
+                  },
+                ]
+              : route.opensAgentSettings && errorAgentType
                 ? [
                     {
                       label: t("actions.openAgentsSettings"),
@@ -7091,6 +7246,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       t,
       tChat,
       tFailure,
+      trustCursorFolder,
     ]
   )
 
@@ -7977,6 +8133,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // throw: a connect that never produced a store entry is precisely when
       // `reconnect()` has nothing else to go on.
       lastConnectParamsRef.current.set(contextKey, request)
+      connectAttemptsRef.current.set(
+        contextKey,
+        (connectAttemptsRef.current.get(contextKey) ?? 0) + 1
+      )
       if (connectingKeysRef.current.has(contextKey)) {
         // Parked: the call in flight runs this next, unless a newer request
         // replaces it first. The surface is waiting on THIS request from now

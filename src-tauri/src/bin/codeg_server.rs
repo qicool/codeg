@@ -60,6 +60,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // A Windows self-update relaunch starts while the server it replaces is
+    // still exiting — with the port, the data directory's lock and the
+    // database still its own. Wait it out before touching any of them. The
+    // marker goes either way so nothing this server starts inherits it; like
+    // the `set_var`s below, before any thread exists.
+    codeg_lib::update::runtime::wait_for_predecessor_exit(std::time::Duration::from_secs(30));
+    std::env::remove_var(codeg_lib::update::runtime::ENV_REEXEC_PREDECESSOR_PID);
+
     // PATH initialisation MUST happen before the tokio runtime is created.
     // std::env::set_var is not thread-safe (unsafe in Rust edition 2024);
     // #[tokio::main] would spawn worker threads before we reach this point.
@@ -358,28 +366,6 @@ async fn async_main(
     // `set_experimental_feature` moves it from here on.
     let extensions_switch =
         codeg_lib::commands::experimental::ExtensionsSwitch::load(&db.conn).await;
-
-    // Reclaim orphaned chat scratch dirs (pre-send drafts that never bound to a
-    // conversation, plus dirs left behind by deleted chat conversations).
-    // Background, non-blocking; failures are logged but non-fatal.
-    {
-        let gc_conn = db.conn.clone();
-        let gc_data_dir = data_dir.clone();
-        tokio::spawn(async move {
-            match codeg_lib::commands::conversations::gc_orphan_chat_dirs_core(
-                &gc_conn,
-                &gc_data_dir,
-            )
-            .await
-            {
-                Ok(n) if n > 0 => {
-                    tracing::info!("[SERVER] chat-dir GC: reclaimed {n} orphan scratch dir(s)")
-                }
-                Ok(_) => {}
-                Err(err) => tracing::error!("[SERVER] chat-dir GC failed: {err}"),
-            }
-        });
-    }
 
     // Create shared broadcaster + internal ACP event bus.
     let broadcaster = Arc::new(WebEventBroadcaster::new());

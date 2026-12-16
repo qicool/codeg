@@ -1427,7 +1427,11 @@ function UserMessageEditor({
           {t("editMessageCancel")}
         </Button>
         <Button size="sm" onClick={() => void submit()} disabled={!canSend}>
-          {pending ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          {pending ? (
+            <span aria-hidden="true" className="inline-flex animate-spin">
+              <Loader2 className="size-3.5" />
+            </span>
+          ) : null}
           {t("editMessageSend")}
         </Button>
       </div>
@@ -1451,8 +1455,8 @@ function UserMessageEditor({
  * The exception is therefore the thread TAIL, not the newest assistant reply:
  * steer at the very end of a turn and the promotion is assistant + user message
  * with nothing after it, which leaves the newest reply one message short of the
- * tail — and the parse ending on a user turn means `source_turn_id` never
- * arrives to correct it (see `computeTurnMetadataPatches`). Exported for tests.
+ * tail until the transcript holds that message, which is what names the reply
+ * (see `computeTurnMetadataPatches`). Exported for tests.
  */
 export function isForkPointUnnamed(
   forkPoint: MessageTurn | null,
@@ -2688,7 +2692,9 @@ export function MessageListView({
         <div className="flex h-full min-h-0 flex-col">
           <div className="flex min-h-0 flex-1 items-center justify-center">
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <span aria-hidden="true" className="inline-flex animate-spin">
+                <Loader2 className="h-4 w-4" />
+              </span>
               <span>{t("loading")}</span>
             </div>
           </div>
@@ -2739,10 +2745,12 @@ export function MessageListView({
                       aria-busy={reloading}
                     >
                       {reloading ? (
-                        <Loader2
+                        <span
                           aria-hidden="true"
-                          className="me-1.5 h-4 w-4 animate-spin"
-                        />
+                          className="me-1.5 inline-flex animate-spin"
+                        >
+                          <Loader2 className="h-4 w-4" />
+                        </span>
                       ) : (
                         <RefreshCw
                           aria-hidden="true"
@@ -2822,7 +2830,9 @@ export function MessageListView({
               variant="outline"
             >
               {detailLoading ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <span aria-hidden="true" className="inline-flex animate-spin">
+                  <Loader2 className="size-3.5" />
+                </span>
               ) : (
                 <RefreshCw className="size-3.5" />
               )}

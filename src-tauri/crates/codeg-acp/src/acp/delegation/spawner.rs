@@ -43,7 +43,7 @@ pub struct BorrowedTurn {
 #[derive(Debug)]
 pub(crate) struct BorrowedCompletion {
     pub seq: u64,
-    pub text: Option<String>,
+    pub outcome: Option<super::types::DelegationOutcome>,
     pub progress: Option<super::types::DelegationProgress>,
 }
 

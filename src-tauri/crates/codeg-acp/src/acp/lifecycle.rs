@@ -440,7 +440,7 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let (conversation_id, last_text, claimed) = {
+            let (conversation_id, last_text, turn_error, claimed) = {
                 let mut snap = state_arc.write().await;
                 // Re-entrant for this worker: a retry of this same envelope
                 // claims again and goes on. Only a CLI run's fallback that
@@ -450,6 +450,7 @@ pub async fn handle_event(
                 (
                     snap.conversation_id,
                     snap.last_assistant_text.clone(),
+                    snap.last_turn_error.clone(),
                     claimed,
                 )
             };
@@ -478,11 +479,11 @@ pub async fn handle_event(
                 forward_turn_complete_to_broker(
                     db_conn,
                     b.as_ref(),
-                    &envelope.connection_id,
-                    envelope.seq,
+                    envelope,
                     cid,
                     stop_reason.as_str(),
                     last_text,
+                    turn_error,
                 )
                 .await;
             }
@@ -590,11 +591,11 @@ pub async fn handle_event(
 async fn forward_turn_complete_to_broker(
     db_conn: &DatabaseConnection,
     broker: &DelegationBroker,
-    child_connection_id: &str,
-    seq: u64,
+    envelope: &EventEnvelope,
     conversation_id: i32,
     stop_reason: &str,
     last_text: Option<String>,
+    turn_error: Option<String>,
 ) {
     let row = match conversation_service::get_by_id(db_conn, conversation_id).await {
         Ok(r) => r,
@@ -617,8 +618,37 @@ async fn forward_turn_complete_to_broker(
         );
         return;
     }
-    let agent_type = row.agent_type;
-    let outcome = match stop_reason {
+    let outcome = child_turn_outcome(
+        stop_reason,
+        last_text,
+        turn_error,
+        conversation_id,
+        row.agent_type,
+    );
+    broker
+        .complete_call_from_child(&call_id, &envelope.connection_id, envelope.seq, outcome)
+        .await;
+}
+
+/// What a delegation child's finished turn tells its parent, from the turn's
+/// stop reason and what `SessionState` captured at its `TurnComplete`.
+pub(in crate::acp) fn child_turn_outcome(
+    stop_reason: &str,
+    last_text: Option<String>,
+    turn_error: Option<String>,
+    conversation_id: i32,
+    agent_type: crate::models::AgentType,
+) -> DelegationOutcome {
+    // A turn that failed but ended `end_turn` anyway, its failure told as a
+    // terminal AIR `sessionFailure` (`SessionState::last_turn_error`): the
+    // parent hears the agent's words, not an empty success.
+    if let ("end_turn", Some(error)) = (stop_reason, turn_error) {
+        return DelegationOutcome::from_err(
+            DelegationError::SubagentRuntimeError(error),
+            Some(conversation_id),
+        );
+    }
+    match stop_reason {
         "end_turn" => DelegationOutcome::Ok(DelegationSuccess {
             text: last_text.unwrap_or_default(),
             child_conversation_id: conversation_id,
@@ -658,10 +688,7 @@ async fn forward_turn_complete_to_broker(
             DelegationError::ChildUnknown(other.to_string()),
             Some(conversation_id),
         ),
-    };
-    broker
-        .complete_call_from_child(&call_id, child_connection_id, seq, outcome)
-        .await;
+    }
 }
 
 /// Snapshot the connection's `(state, emitter)` into the lifecycle cache when
@@ -1409,6 +1436,58 @@ async fn register_delegation_tool_call_from_event(
                 match_key,
             )
             .await;
+    }
+}
+
+#[cfg(test)]
+mod child_turn_outcome_tests {
+    use super::child_turn_outcome;
+    use crate::acp::delegation::types::DelegationOutcome;
+    use crate::models::AgentType;
+
+    /// claude-agent-acp 0.117.1 (#1818) ends a turn refused with HTTP 403
+    /// `end_turn`, its failure told only as a terminal `sessionFailure`
+    /// (0.117.0 rejected the prompt `authRequired`). A delegation child's
+    /// parent hears that failure, not an empty success.
+    #[test]
+    fn a_failed_end_turn_reaches_the_parent_as_a_failure() {
+        let title = "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare";
+        match child_turn_outcome(
+            "end_turn",
+            None,
+            Some(title.to_string()),
+            7,
+            AgentType::ClaudeCode,
+        ) {
+            DelegationOutcome::Err {
+                code,
+                message,
+                child_conversation_id,
+            } => {
+                assert_eq!(code, "subagent_error");
+                assert!(message.contains(title), "{message}");
+                assert_eq!(child_conversation_id, Some(7));
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+
+        match child_turn_outcome("end_turn", Some("done".into()), None, 7, AgentType::ClaudeCode)
+        {
+            DelegationOutcome::Ok(success) => assert_eq!(success.text, "done"),
+            other => panic!("expected a success, got {other:?}"),
+        }
+
+        // Every other stop reason keeps its own mapping.
+        match child_turn_outcome(
+            "auth_required",
+            None,
+            Some(title.to_string()),
+            7,
+            AgentType::ClaudeCode,
+        ) {
+            DelegationOutcome::Err { code, .. } => assert_eq!(code, "child_auth_required"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
     }
 }
 
@@ -4604,6 +4683,63 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         (broker, driver)
+    }
+
+    #[tokio::test]
+    async fn forward_failed_turn_keeps_child_identity_guard() {
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/failed-child").await;
+        let parent = conversation_service::create(
+            &db.conn, folder_id, AgentType::ClaudeCode, None, None,
+        ).await.unwrap();
+        let child = conversation_service::create_with_delegation(
+            &db.conn, folder_id, AgentType::ClaudeCode, None, None,
+            Some(crate::acp::delegation::spawner::DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "tu-current".into(),
+                delegation_call_id: "pending".into(),
+                assistant: None,
+            }),
+        ).await.unwrap();
+        let (broker, driver) = stage_pending_delegation("current-child", child.id).await;
+        let call_id = broker.peek_first_pending_call_id().await.unwrap();
+        crate::db::entities::conversation::ActiveModel {
+            id: Set(child.id),
+            delegation_call_id: Set(Some(call_id)),
+            ..Default::default()
+        }.update(&db.conn).await.unwrap();
+        let mut envelope = EventEnvelope {
+            seq: 12,
+            connection_id: "closed-child".into(),
+            payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
+                session_id: "s".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            },
+        };
+        for connection in ["closed-child", "current-child"] {
+            envelope.connection_id = connection.into();
+            forward_turn_complete_to_broker(
+                &db.conn, &broker, &envelope, child.id, "end_turn", None,
+                Some("API Error: 403".into()),
+            ).await;
+            if connection == "closed-child" {
+                assert_eq!(broker.pending_count().await, 1);
+                assert!(!driver.is_finished());
+            }
+        }
+        let outcome = tokio::time::timeout(Duration::from_secs(2), driver)
+            .await.unwrap().unwrap();
+        match outcome {
+            DelegationOutcome::Err { code, message, .. } => {
+                assert_eq!(code, "subagent_error");
+                assert!(message.contains("API Error: 403"));
+            }
+            other => panic!("the parent must receive the current child's failure: {other:?}"),
+        }
     }
 
     /// `Error` alone must NOT drain the broker. The pending entry stays
