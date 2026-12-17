@@ -42547,8 +42547,16 @@ mod tests {
         assert!((stats.context_window_usage_percent.unwrap() - 0.374).abs() < 1e-9);
         assert!(detail.turns.iter().all(|turn| turn.usage.is_none()), "occupancy is not billable usage");
         queue_context_usage_in(root.path(), atlas, "s", 3740, 0).unwrap().await.unwrap();
-        let stats = parser.get_conversation("s").unwrap().session_stats.unwrap();
-        assert_eq!(stats.context_window_max_tokens, None, "unknown window clears the old denominator");
+        let unknown = parser.get_conversation("s").unwrap();
+        // With no billable usage or duration in this transcript, an unknown
+        // context window leaves no stats at all. It must not retain the old ring.
+        assert!(unknown.session_stats.is_none(), "unknown window clears the old denominator");
+        assert_eq!(unknown.turns.len(), detail.turns.len(), "clearing stats preserves the conversation");
+        queue_context_usage_in(root.path(), atlas, "s", 3740, 272_000).unwrap().await.unwrap();
+        let restored = parser.get_conversation("s").unwrap().session_stats.unwrap();
+        assert_eq!(restored.context_window_used_tokens, Some(3740));
+        assert_eq!(restored.context_window_max_tokens, Some(272_000));
+        assert!((restored.context_window_usage_percent.unwrap() - (3740.0 / 272_000.0 * 100.0)).abs() < 1e-9);
     }
 
     #[test]
