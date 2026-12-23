@@ -2204,7 +2204,7 @@ export function MessageListView({
               {phaseLabel ? (
                 <div className="flex items-center gap-2 px-1 pb-3 pt-1">
                   <span aria-hidden="true" className="h-px flex-1 bg-border" />
-                  <span className="shrink-0 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[0.625rem] font-medium leading-none text-muted-foreground">
+                  <span className="shrink-0 rounded-4xl border border-border bg-muted/50 px-2 py-0.5 text-[0.625rem] font-medium leading-none text-muted-foreground">
                     {phaseLabel}
                   </span>
                   <span aria-hidden="true" className="h-px flex-1 bg-border" />
@@ -2788,8 +2788,10 @@ export function MessageListView({
         ref={selectionBoxRef}
         className="chat-motion-scope relative flex h-full min-h-0 flex-col"
       >
+        {/* A query container: the rows' `chat-row-w` sizes the column
+            against this, the transcript's full width. */}
         <MessageThread
-          className="flex-1 min-h-0"
+          className="@container flex-1 min-h-0"
           resize={
             !chatAnimations || snapOnReveal
               ? "instant"
@@ -2822,7 +2824,7 @@ export function MessageListView({
           />
           {pendingOutOfTurnContent && (
             <Button
-              className="absolute bottom-4 left-[50%] translate-x-[-50%] gap-1.5 rounded-full bg-background/90 shadow-sm hover:bg-muted/90"
+              className="absolute bottom-4 left-[50%] translate-x-[-50%] gap-1.5 rounded-4xl bg-background/90 shadow-sm hover:bg-muted/90"
               disabled={detailLoading}
               onClick={handleLoadOutOfTurnContent}
               size="sm"

@@ -63,6 +63,8 @@ import {
   MENU_SMALL_TEXT,
   MenuRow,
 } from "@/components/layout/status-bar-menu-rows"
+import { STATUS_BAR_LABEL } from "@/components/layout/status-bar-layout"
+import { useSrnSignOutConfirm } from "@/components/remote-access/srn-sign-out-confirm"
 import { SrnRingIcon } from "@/components/srn-ring-icon"
 import {
   DropdownMenu,
@@ -75,6 +77,7 @@ import {
 import { useCopiedFlag } from "@/hooks/use-copied-flag"
 import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { isRemoteDesktopWindow } from "@/lib/platform"
+import { isReachedThroughRelay } from "@/lib/relay/embedded"
 import {
   srnProblemCode,
   srnProblemOf,
@@ -981,6 +984,56 @@ function triggerLabelOf(
 }
 
 export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
+  // Through a relay the account is out of reach (the Host refuses its
+  // commands to relayed callers): the same capsule opens the quick actions
+  // alone.
+  const [relayed] = useState(isReachedThroughRelay)
+  return relayed ? (
+    <QuickActionsCapsule />
+  ) : (
+    <AccountCapsule compact={compact} />
+  )
+}
+
+function QuickActionsCapsule() {
+  const tQuick = useTranslations("Folder.statusBar.quickActions")
+  const quick = useQuickActions()
+  const label = tQuick("title")
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={label}
+            title={label}
+            className="flex h-6 min-w-0 items-center rounded-4xl text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
+          >
+            <span
+              data-srn-box=""
+              className="relative flex size-6 shrink-0 items-center justify-center"
+            >
+              <SrnRingIcon className="size-3.5 opacity-70" />
+            </span>
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          className={cn(
+            "w-76 max-w-[calc(100vw-1rem)]",
+            MENU_FADES_UNDER_SUBMENU
+          )}
+        >
+          <QuickActionsItems actions={quick} />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <QuickActionsDialogs actions={quick} />
+    </>
+  )
+}
+
+function AccountCapsule({ compact }: { compact: boolean }) {
   const tTrigger = useTranslations("SrnAccount.trigger")
   const tQuick = useTranslations("Folder.statusBar.quickActions")
   const [open, setOpen] = useState(false)
@@ -1004,8 +1057,24 @@ export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
       account.dismissResult()
     }
   }
+  // The desktop's account is the one SpaceRing's relay uses: signing it out
+  // cuts the devices connected through it, so that is asked first (with the
+  // menu out of the dialog's way, and back once confirmed to show how it
+  // went). Codeg Web's is the browser's own sign-in.
+  const signOutConfirm = useSrnSignOutConfirm()
+  const signOut =
+    account.kind === "web"
+      ? account.signOut
+      : () =>
+          signOutConfirm.request(
+            () => {
+              setOpen(true)
+              account.signOut()
+            },
+            () => setOpen(false)
+          )
   const parts = useAccountParts(
-    account,
+    { ...account, signOut },
     () => handleOpenChange(false),
     remoteWindow
   )
@@ -1033,8 +1102,7 @@ export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
             title={label}
             data-srn-status={state.status}
             className={cn(
-              "flex h-6 min-w-0 items-center rounded-full text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground",
-              withName && "pe-2"
+              "flex h-6 min-w-0 items-center rounded-4xl text-muted-foreground transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
             )}
           >
             {/* The glyph's box stays 1.5rem square and first in the capsule:
@@ -1069,9 +1137,16 @@ export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
                 />
               )}
             </span>
-            {/* Phones: the avatar alone — the bar has no width for a name. */}
+            {/* Phones: the avatar alone — the bar has no width for a name.
+                A short bar drops it too; the trailing padding rides on the
+                name, so the capsule turns back into a circle with it. */}
             {withName && (
-              <span className="max-w-40 truncate text-xs leading-4">
+              <span
+                className={cn(
+                  "max-w-40 truncate pe-2 text-xs leading-4",
+                  STATUS_BAR_LABEL
+                )}
+              >
                 {displayNameOf(signedIn)}
               </span>
             )}
@@ -1109,6 +1184,115 @@ export function StatusBarSrn({ compact = false }: { compact?: boolean }) {
         {tQuick("title")}
       </span>
       <QuickActionsDialogs actions={quick} />
+      {signOutConfirm.dialog}
     </>
+  )
+}
+
+/**
+ * The account as the phone UI's "me" tab shows it (plan §6.6): a card — the
+ * picture, the name, the state — opening the status bar entry's own menu,
+ * without its quick actions (the tab lists them as rows of their own).
+ */
+export function SrnAccountCard() {
+  const tTrigger = useTranslations("SrnAccount.trigger")
+  const [open, setOpen] = useState(false)
+  const account = useSrnAccount({
+    onBrowserOutcome: () => {
+      if (getCurrentWindowLabel() === MAIN_WINDOW_LABEL) setOpen(true)
+    },
+  })
+  const { state } = account
+  const remoteWindow = isRemoteDesktopWindow()
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next)
+    if (next) {
+      account.clearFailure()
+      account.refresh()
+    } else {
+      account.dismissResult()
+    }
+  }
+  const parts = useAccountParts(
+    account,
+    () => handleOpenChange(false),
+    remoteWindow
+  )
+
+  const label = triggerLabelOf(state, tTrigger)
+  const signedIn = state.status === "signedIn" ? state.account : null
+  const look = ringLook(state)
+
+  return (
+    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          data-srn-status={state.status}
+          className="flex w-full min-w-0 items-center gap-3 rounded-xl border border-border/60 bg-card px-4 py-3 text-start outline-none transition-colors hover:bg-muted/60 focus-visible:ring-[3px] focus-visible:ring-ring/50 active:bg-muted/60"
+        >
+          <span className="relative flex size-11 shrink-0 items-center justify-center">
+            {signedIn ? (
+              <SrnAvatar
+                account={signedIn}
+                fetch={account.avatar}
+                className="size-11 text-base ring-1 ring-foreground/10"
+              />
+            ) : (
+              <SrnRingIcon
+                className={cn(
+                  "size-7 text-muted-foreground",
+                  look.dim && "opacity-70"
+                )}
+              />
+            )}
+            {look.mark && (
+              <span
+                aria-hidden="true"
+                data-srn-mark={look.mark}
+                className={cn(
+                  "absolute end-0.5 top-0.5 size-2 rounded-full",
+                  look.mark === "waiting"
+                    ? "bg-primary motion-safe:animate-pulse"
+                    : "bg-red-500"
+                )}
+              />
+            )}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[0.9375rem] font-semibold">
+              {signedIn ? displayNameOf(signedIn) : label}
+            </span>
+            {signedIn ? (
+              <span className="block truncate text-xs text-muted-foreground">
+                {label}
+              </span>
+            ) : null}
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="bottom"
+        align="start"
+        className={cn(
+          "w-76 max-w-[calc(100vw-1rem)]",
+          MENU_FADES_UNDER_SUBMENU
+        )}
+      >
+        <DropdownMenuGroup aria-label={label}>{parts.head}</DropdownMenuGroup>
+        {parts.footRow && (
+          <>
+            <DropdownMenuSeparator />
+            {parts.footRow}
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

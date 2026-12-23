@@ -55,7 +55,7 @@
       "version_control": "版本控制",
       "system": "系统",
       "chat_channels": "消息渠道",
-      "web_service": "Web 服务",
+      "remote_access": "远程访问",
       "model_providers": "模型供应商",
       "experts": "专家",
       "science": "科学研究",
@@ -179,10 +179,13 @@
       "terminalLigaturesHint": "终端连字仅对内置编程字体生效。",
       "preview": "预览"
     },
-    "welcomePanel": {
-      "sectionTitle": "模式选择区域",
-      "sectionDescription": "新会话页面输入框上方显示的「代码开发 / 日常办公」快捷卡片区域。",
-      "showQuickActions": "在新会话页面显示"
+    "islandGap": {
+      "sectionTitle": "岛屿间距",
+      "sectionDescription": "工作区里会话、文件、终端等面板之间的间距。",
+      "options": {
+        "compact": "紧凑",
+        "roomy": "宽松"
+      }
     },
     "chatAnimations": {
       "sectionTitle": "聊天区域动画",
@@ -252,7 +255,7 @@
   "SystemSettings": {
     "loading": "加载中...",
     "sectionTitle": "系统管理",
-    "sectionDescription": "管理应用升级、开机自启、网络代理与语言偏好。",
+    "sectionDescription": "管理 SpaceRing 账号、应用升级、开机自启、网络代理与语言偏好。",
     "autostartTitle": "开机自启",
     "autostartDescription": "登录这台电脑后自动启动，无需每次手动打开。",
     "autostartSaveFailed": "开机自启设置保存失败：{message}",
@@ -1164,7 +1167,9 @@
       "gcpLocationLabel": "GCP 区域",
       "missingGeminiApiKey": "请填写 Gemini API Key，或改用其他认证方式 —— 否则会话无法启动。",
       "missingAgentPlatformConfig": "请填写 API Key，或同时填写项目与区域 —— 二者缺一不可，否则会话无法启动。",
-      "settingsFileHint": "Antigravity CLI 自己的配置文件（仅供参考，codeg 不会改写该文件）。",
+      "settingsFileHint": "Antigravity CLI 自己的配置文件，codeg 只写入其中的 AI 积分设置。",
+      "aiCreditsLabel": "使用 AI 积分",
+      "aiCreditsHint": "套餐额度用完后，用账号里已有的 AI 积分继续，会消耗积分。适用于 Google AI Pro、Ultra 个人套餐。终端里的 `agy` 也使用这个设置。",
       "save": "保存",
       "permissionsTitle": "权限",
       "permissionModeLabel": "权限模式",
@@ -1264,7 +1269,7 @@
       "suppressUnstableFeaturesWarningAria": "屏蔽 Codex 开发中功能警告",
       "suppressUnstableFeaturesWarningHint": "隐藏 codex 连接时的「Under-development features enabled」提示。",
       "sandboxGroupTitle": "沙箱与审批",
-      "sandboxGroupHint": "线程默认值，写入全局 ~/.codex/config.toml，codex CLI 与 IDE 共用。只作用于 codex 自行发起的回合（/goal、/review、/compact），普通对话用输入框的预设。重开会话生效。",
+      "sandboxGroupHint": "线程默认值，写入全局 ~/.codex/config.toml，codex CLI 与 IDE 共用。普通对话用输入框的预设，codex-acp 2.17.0 起 /goal 也是；2.16.1 起其中「Workspace access」与「Auto review」会沿用这里设的额外可写目录和网络访问。重开会话生效。",
       "sandboxShadowedWarning": "config.toml 设置了 default_permissions，codex 会改用该权限配置档并忽略 sandbox_mode。删除 default_permissions 后，下面的选项才会生效。",
       "sandboxPermissionsTableWarning": "config.toml 有 [permissions] 配置档却没有 default_permissions，codex 无法启动。请在下方原始编辑器里设置 default_permissions。",
       "approvalPolicyLabel": "审批策略",
@@ -1287,7 +1292,7 @@
       "sandboxMode_danger-full-access": "完全放开（无沙箱）",
       "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 没有只读沙箱：codeg 会话以可写工作区运行，每一次越权仍交你审批。请升级到 codex-acp 2.0+。codex CLI 与 IDE 始终遵守只读。",
       "sandboxModeHint": "在 Windows 上，未开启 codex 的实验性 Windows 沙箱时，可写工作区会被降级为只读。",
-      "sandboxModeSeedsPresetHint": "同时决定会话的初始审批预设，因此也影响普通对话：只读 →「Read-only」。审批策略为 never 时：完全访问 →「Full access」，可写工作区 →「Auto review」（由模型筛选，只转给你它判定不安全的越权）。其他策略下两者 →「Workspace access」（每次越权都交你审批；codex-acp 2.0 之前为「Auto review」）。未设置 sandbox_mode →「Auto review」。输入框的预设始终优先。",
+      "sandboxModeSeedsPresetHint": "同时决定会话的初始审批预设，因此也影响普通对话：只读 →「Read-only」。审批策略为 never 时：完全访问 →「Full access」，可写工作区 →「Auto review」（由模型筛选，只转给你它判定不安全的越权）。其他策略下两者 →「Workspace access」（每次越权都交你审批；codex-acp 2.0 之前为「Auto review」）。未设置 sandbox_mode →「Auto review」；codex-acp 2.16.1 起改为 codex 为工作区解析出的权限（项目的 .codex/config.toml 也可设置），都没设则「Auto review」。输入框的预设始终优先。",
       "writableRootsLabel": "额外可写目录",
       "writableRootsHint": "每行一个绝对路径，作为工作目录之外的额外可写位置。",
       "sandboxRootsRelativeError": "必须是绝对路径 — codex 会把相对路径解析到 ~/.codex 下：{path}",
@@ -2067,7 +2072,7 @@
     "tokenPlaceholder": "Access Token",
     "connect": "连接",
     "connecting": "连接中...",
-    "helpText": "Token 可在桌面端 设置 → Web 服务 中获取",
+    "helpText": "Token 可在桌面端 设置 → 远程访问 → 直接访问 中获取",
     "invalidToken": "Token 无效，请检查后重试",
     "connectionFailed": "连接失败 (HTTP {status})",
     "networkError": "无法连接到服务器"
@@ -2355,6 +2360,7 @@
       "statusRunningBadge": "运行中",
       "runningCountBadge": "{count} 个会话进行中",
       "statusCancelledBadge": "已取消",
+      "unread": "未读",
       "awaitingCountBadge": "{count, plural, other {# 个会话在等你}}",
       "statusAwaiting": {
         "permission": "待你授权",
@@ -2732,23 +2738,66 @@
         "openSettings": "打开详细设置",
         "refresh": "刷新"
       },
-      "webService": {
-        "title": "Web 服务",
-        "start": "启动 Web 服务",
-        "stop": "停止 Web 服务",
+      "remoteAccess": {
+        "title": "远程访问",
+        "tooltipDevices": "{count} 台设备在用",
+        "tooltipProblem": "有需要处理的问题",
+        "direct": "直接访问",
+        "directServer": "你正在通过它访问",
+        "off": "已关闭",
+        "localOnly": "（仅本机）",
+        "portInUse": "端口 {port} 被占用",
+        "startFailed": "启动失败",
+        "inUse": "正在使用",
+        "viaRelay": "经 {relay}",
+        "browsers": "{count} 个浏览器",
+        "settings": "远程访问设置",
+        "confirmDescription": "直接访问将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",
+        "stopFailed": "停止直接访问失败",
         "cancel": "取消",
         "confirmStart": "启动",
         "confirmTitle": "向局域网开放 Codeg？",
-        "confirmDescription": "Web 服务将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",
-        "tooltipNetwork": "Web 服务 · 正在监听 {address}（局域网可访问）",
-        "tooltipLocal": "Web 服务 · 正在监听 {address}（仅本机）",
-        "tooltipStopped": "Web 服务 · 已停止",
-        "hintNetwork": "正在监听 {address}。同一网络中的设备可凭访问令牌打开 Codeg。",
-        "hintLocal": "正在监听 {address}。只有本机能访问。",
-        "hintStoppedNetwork": "已停止。启动后将监听 {address}，局域网可访问。",
-        "hintStoppedLocal": "已停止。启动后将监听 {address}，仅本机可访问。",
         "copyAddress": "复制地址",
-        "openSettings": "打开 Web 服务设置"
+        "status": {
+          "anyNetwork": "任何网络都能访问",
+          "directOnly": "只能通过直接访问连接",
+          "unreachable": "其他设备现在无法访问",
+          "off": "远程访问未开启"
+        },
+        "offHint": "开启后可以在手机上看进度、回复智能体、批准权限请求。",
+        "attention": "{name}需要处理",
+        "connecting": "正在连接…",
+        "spaceRing": "SpaceRing",
+        "srnWithRegion": "SpaceRing（{region}）",
+        "srnRelay": "SpaceRing 中继",
+        "relays": "中继",
+        "recommended": "推荐",
+        "problem": {
+          "srnSignedOut": "SpaceRing 未登录，经 SpaceRing 的设备连不上。",
+          "srnScope": "SpaceRing 需要重新授权，经 SpaceRing 的设备连不上。",
+          "relay": "{name}：{reason}",
+          "noRelay": "没有能连上的中继，经中继的设备连不上。",
+          "portInUse": "端口 {port} 被占用，直接访问没有启动。",
+          "startFailed": "直接访问启动失败。"
+        },
+        "fix": {
+          "signInAgain": "重新登录",
+          "reauthorize": "重新授权",
+          "changePort": "换端口",
+          "openSettings": "去设置"
+        },
+        "methods": "连接方式",
+        "thisDevice": "这台设备",
+        "srnSignedOut": "未登录",
+        "srnSignInAgain": "需重新登录",
+        "srnNeedsScope": "需重新授权",
+        "srnHint": "任何网络 · 端到端加密",
+        "directHint": "同一网络或自己的域名下用浏览器打开",
+        "online": "在线",
+        "onlineIn": "在线 · {region}",
+        "signIn": "登录",
+        "addDevice": "添加设备",
+        "enableWithSrn": "用 SpaceRing 中继开启"
       }
     },
     "auxPanel": {
@@ -2822,6 +2871,14 @@
       "processExited": "进程已退出",
       "processExitedWithCode": "进程已退出（代码 {code}）",
       "unavailable": "终端会话不可用；它可能已结束，或后端已重启。",
+      "clipboard": {
+        "copy": "复制",
+        "paste": "粘贴",
+        "copyTitle": "复制终端输出",
+        "pasteTitle": "粘贴到终端",
+        "copyHint": "选择所需的文本，或点击「复制」来复制此处显示的全部文本。也可以长按打开系统复制菜单。",
+        "pasteHint": "长按输入框，从剪贴板粘贴文本。"
+      },
       "keybar": {
         "label": "终端虚拟键",
         "show": "显示虚拟键",
@@ -3292,6 +3349,7 @@
     "gitChangesTab": {
       "workspace": "工作区",
       "noChanges": "暂无本地改动",
+      "noChangesHint": "工作区很干净，修改过的文件会显示在这里",
       "notAGitRepoTitle": "不是 Git 仓库",
       "notAGitRepoHint": "可从上方分支菜单初始化 Git，或打开已有的 Git 仓库。",
       "trackedChanges": "本地已跟踪改动 ({count})",
@@ -3599,6 +3657,7 @@
           "sessionLoadUnavailable": "{agent} 无法恢复此会话，它可能已结束或 agent 已停止。可重新加载重试，或开始新会话。",
           "sessionLoadBusy": "这个会话正在别处打开。如果是另一个 {agent} 客户端（桌面应用、CLI 或 IDE 扩展）开着它，先在那边关闭它或退出那个客户端，再重新加载；如果刚从它分叉过，约一分钟后重新加载即可。",
           "sessionLoadProviderMismatch": "这个会话是用另一个模型供应商开始的，与 {agent} 现在使用的不同，而 {agent} 只会在原来的供应商上继续会话。请在 {agent} 设置里切回那个供应商后重新加载，或者开始新会话。（{detail}）",
+          "sessionLoadPermissionsMismatch": "{agent} 无法重新打开这个会话：它保存时的权限与 {agent} 现在提供的任何模式都对不上（例如管理策略后来移除了该模式）。请在 {agent} 设置里选定一个沙箱模式后重新加载，或者开始新会话。",
           "sessionArchived": "原会话已在 {agent} 侧归档，可在终端运行 {command} 找回历史后重载，或直接开始新会话。",
           "turnFailedRefusal": "{agent} 拒绝继续本轮回复，通常意味着后端或网关出错，请检查代理日志。",
           "turnFailedMaxTokens": "{agent} 已达到本轮回复的最大 Token 限制。",
@@ -3678,12 +3737,11 @@
       "chatInput": {
         "connecting": "连接中...",
         "agentResponding": "{agent} 正在响应...",
-        "sendMessage": "键入 / 调用命令或技能 · @ 提及文件、智能体等"
+        "sendMessage": "/ 调用命令，@ 提及智能体、文件等",
+        "askAnything": "有问题，尽管问"
       },
       "messageInput": {
-        "askAnything": "键入 / 调用命令或技能 · @ 提及文件、智能体等",
-        "promptSuggestion": "{suggestion}（按 Tab 填入）",
-        "usePromptSuggestion": "填入推荐回复",
+        "askAnything": "/ 调用命令，@ 提及智能体、文件等",
         "removeAttachmentAria": "移除 {name}",
         "attachFiles": "附加文件",
         "attachLocalUpload": "附加本地文件",
@@ -3711,11 +3769,13 @@
         "toggleOn": "开",
         "toggleOff": "关",
         "agentSettings": "智能体设置",
+        "agentList": "智能体列表",
+        "agentLocked": "已有会话不能切换智能体",
+        "noAgentSettings": "暂无可调整的设置",
         "searchModel": "搜索模型...",
         "searchModelAria": "搜索模型",
         "modelListLabel": "模型",
         "recommendedBadge": "推荐",
-        "recommendedValue": "推荐：{value}",
         "effortRange": "推理级别：{range}",
         "searchOptions": "搜索选项...",
         "searchOptionsAria": "搜索选项",
@@ -3753,7 +3813,8 @@
         "mentionGroupCommit": "提交",
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
-        "mentionManageAssistants": "管理助手…"
+        "mentionManageAssistants": "管理助手…",
+        "promptSuggestionHint": "空格填入"
       },
       "messageQueue": {
         "addToQueue": "加入队列",
@@ -3776,7 +3837,7 @@
         "agentAdapterNotInstalled": "{agent} 的 ACP 适配器尚未安装（与你本地的 CLI 无关）· 点击前往 Agents 设置安装"
       },
       "welcomePanel": {
-        "greeting": "今天准备<highlight>做些什么</highlight>呢？",
+        "greeting": "准备<highlight>做些什么</highlight>呢？",
         "tips": {
           "tileTabs": "右键点击会话标签选择「平铺显示」，可同屏对比多个会话",
           "pinTab": "双击会话标签可将其固定，避免被新打开的会话自动替换",
@@ -3791,7 +3852,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> 切换右侧面板，查看本次会话改动的文件与 Git 变更",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> 打开内置终端，<shortcut>{toggleSidebar}</shortcut> 切换侧边栏",
           "customShortcuts": "所有快捷键都可在「设置 → 快捷键」中自定义",
-          "webService": "开启「设置 → Web 服务」后，团队成员可从浏览器接入同一台 codeg",
+          "remoteAccess": "开启「设置 → 远程访问」后，可以在手机或其他电脑上使用这台电脑上的 codeg",
           "fusionMode": "打开文件或差异后，会自动与会话并排显示",
           "quickMessages": "点输入框旁的 + 按钮选择「快捷消息」，可一键插入预存片段（在「设置 → 快捷消息」中管理）",
           "experts": "通过 + 按钮里的「专家技能」可一键加载预设角色（调试 / 规划等）",
@@ -3810,23 +3871,14 @@
         },
         "quickActions": {
           "excel": "Excel 工作簿",
-          "excelDesc": "数据表、公式和图表",
           "word": "Word 文档",
-          "wordDesc": "报告、信函和备忘录",
           "ppt": "演示文稿",
-          "pptDesc": "专业设计的幻灯片",
           "pitchDeck": "融资路演",
-          "pitchDeckDesc": "含关键指标的路演 PPT",
           "morph": "Morph 动画",
-          "morphDesc": "电影级幻灯片转场",
           "morph3d": "3D Morph",
-          "morph3dDesc": "3D 模型与镜头运动",
           "academic": "学术论文",
-          "academicDesc": "含引用与结构的研究论文",
           "financial": "财务模型",
-          "financialDesc": "报表、DCF 与预测",
           "dashboard": "数据仪表盘",
-          "dashboardDesc": "从数据生成 KPI 与分析",
           "prompts": {
             "excel": "创建一个 Excel 工作簿，要求如下：\n\n[在此描述你的数据、表格、公式和图表]",
             "word": "创建一个 Word 文档，要求如下：\n\n[在此描述文档内容、结构和排版]",
@@ -3836,59 +3888,21 @@
             "morph3d": "创建一个带 GLB 模型和镜头运动的 3D Morph 演示文稿：\n\n[在此描述主题和 3D 视觉构想]",
             "academic": "用 Word 写一篇学术论文，要求如下：\n\n[在此描述研究主题、方法和主要发现]",
             "financial": "用 Excel 创建一个财务模型，要求如下：\n\n[在此描述财务报表、预测和分析]",
-            "dashboard": "用 Excel 创建一个数据仪表盘，要求如下：\n\n[在此描述数据来源、KPI 和图表]",
-            "scientific-brainstorming": "帮我进行科研头脑风暴：探索跨学科联系、挑战假设、发现有潜力的研究空白。我正在探索的方向：",
-            "hypothesis-generation": "帮我把这些观察转化为可检验的假设：给出明确预测、合理机制，并设计验证实验。我的观察：",
-            "experimental-design": "在采集数据前帮我设计严谨的实验：设计方案、随机化、对照，以及如何避免混杂。我想研究的问题：",
-            "statistical-power": "帮我确定所需样本量：为我的设计做功效分析（效应量、显著性水平、功效）。具体信息：",
-            "statistical-analysis": "帮我正确分析这份数据：选择合适的检验、检查假设、报告效应量并撰写结论。我的数据与问题：",
-            "exploratory-data-analysis": "对我的数据文件做探索性分析：概述其结构、质量与值得注意的模式，并建议后续步骤。文件是：",
-            "scientific-visualization": "帮我制作出版级图表：清晰布局、真实误差棒、色盲友好配色，以及期刊格式。我想展示的内容：",
-            "scientific-critical-thinking": "帮我批判性评估这项研究或主张：评估证据质量、识别偏倚与混杂，并权衡结论。内容如下：",
-            "paper-lookup": "帮我在学术数据库中查找相关论文与开放获取全文，并提供可复用的引用。我要找的是："
-          },
-          "paper-lookup": "论文检索",
-          "paper-lookupDesc": "检索 18 个学术 API（PubMed、arXiv、OpenAlex、Crossref…）查找论文、引用与开放获取全文。",
-          "scientific-critical-thinking": "批判性思维",
-          "scientific-critical-thinkingDesc": "评估科学主张与证据质量：识别偏倚与混杂，运用 GRADE 与偏倚风险框架。",
-          "scientific-visualization": "科学可视化",
-          "scientific-visualizationDesc": "真实、无障碍的出版级图表：多面板布局、不确定性呈现、配色与对比度审查及期刊导出规划。",
-          "exploratory-data-analysis": "探索性数据分析",
-          "exploratory-data-analysisDesc": "对受支持的科学数据文件做本地、有边界的探索：结构概览、缺失与离群审计，并输出 EDA 报告。",
-          "statistical-analysis": "统计分析",
-          "statistical-analysisDesc": "引导式统计分析：检验选择、假设检查、效应量与 APA 格式报告。",
-          "statistical-power": "统计功效",
-          "statistical-powerDesc": "样本量与统计功效分析：所需样本数、最小可检测效应与功效曲线。",
-          "experimental-design": "实验设计",
-          "experimental-designDesc": "在采集数据前设计严谨研究：随机化、区组、对照与析因/DOE 布局。",
-          "hypothesis-generation": "假设生成",
-          "hypothesis-generationDesc": "将观察转化为可检验的假设，给出预测、机制并设计验证实验。",
-          "scientific-brainstorming": "科学头脑风暴",
-          "scientific-brainstormingDesc": "开放式科研构思：探索跨学科联系、挑战假设、发现研究空白。",
-          "tabs": {
-            "office": "日常办公",
-            "coding": "代码开发",
-            "research": "科学研究"
-          },
-          "coding": {
-            "brainstormingDesc": "动手前先梳理意图与需求",
-            "debuggingDesc": "先定位根因再提出修复",
-            "writingSkillsDesc": "创建、编辑并验证可复用技能"
+            "dashboard": "用 Excel 创建一个数据仪表盘，要求如下：\n\n[在此描述数据来源、KPI 和图表]"
           },
           "notEnabled": {
             "title": "「{skill}」技能尚未对 {agent} 启用",
             "description": "前往驾驭工程 › 技能包 启用后即可在此使用。",
             "action": "去启用",
-            "hint": "技能未启用",
             "showPlugin": "查看插件"
-          },
-          "scrollPrev": "显示上一组技能",
-          "scrollNext": "显示下一组技能"
+          }
         }
       },
       "agentSelector": {
-        "noEnabledAgents": "暂无已启用的 Agent",
-        "openAgentsSettings": "打开 Agents 设置",
+        "noEnabledAgents": "暂无已启用的智能体",
+        "noEnabledAgentsHint": "启用一个智能体后即可开始会话",
+        "noAgent": "未启用智能体",
+        "openAgentsSettings": "打开智能体设置",
         "notInstalled": "未安装",
         "moreAgents": "更多 Agent（{count}）"
       },
@@ -3935,12 +3949,14 @@
         "changeScopeUser": "保存到用户设置",
         "changeScopeProject": "保存到项目设置",
         "changeScopeProjectLocal": "保存到本地项目设置",
-        "changeScopePersistent": "永久保存"
+        "changeScopePersistent": "永久保存",
+        "respondFailed": "没有响应成功，请重试。"
       },
       "questionDialog": {
         "title": "代理正在提问",
         "placeholder": "输入你的回答...",
-        "send": "发送"
+        "send": "发送",
+        "sendFailed": "回答没有发出去，已保留在这里，请重试。"
       },
       "messageBranch": {
         "previousBranchAria": "上一分支",
@@ -4202,6 +4218,7 @@
           "reply": "回复",
           "steps": "{count} 步",
           "commands": "{count} 条命令",
+          "tasks": "{count} 个任务",
           "edits": "{count} 次编辑",
           "agents": "{count} 个子智能体",
           "mcp": "{count} 次 MCP 调用",
@@ -4224,6 +4241,8 @@
           "exploring": "正在查看",
           "ranCommands": "运行了 {count} 条命令",
           "runningCommands": "正在运行 {count} 条命令",
+          "waitingTasks": "正在等待 {count} 个任务执行结果",
+          "waitedTasks": "等待了 {count} 个任务执行结果",
           "edited": "编辑",
           "editing": "正在编辑",
           "created": "新建",
@@ -4562,6 +4581,10 @@
       "proposedPlan": {
         "title": "计划提案",
         "planning": "规划中…"
+      },
+      "blockingCard": {
+        "expand": "展开",
+        "collapse": "收起"
       }
     },
     "diffPreview": {
@@ -4603,9 +4626,7 @@
       "push": "推送",
       "merge": "合并",
       "toasts": {
-        "folderChanged": "已切换到 {name}",
         "openFolderFailed": "打开文件夹失败",
-        "switchedToChatMode": "已切换到聊天模式",
         "openStashFailed": "打开贮藏窗口失败",
         "openMergeFailed": "打开合并窗口失败"
       }
@@ -4697,49 +4718,457 @@
     }
   },
   "WebServiceSettings": {
-    "addressSwitchHint": "切换只改变这里显示和打开的地址；服务监听所有网卡，每个地址都可访问。",
-    "sectionTitle": "Web 服务",
-    "sectionDescription": "启用后可通过浏览器远程访问 Codeg",
-    "port": "端口",
-    "status": "状态",
-    "autoStart": "自动启动",
-    "autoStartHint": "Codeg 启动时自动开启 Web 服务",
     "running": "运行中",
     "stopped": "已停止",
     "processing": "处理中...",
-    "start": "启动",
-    "stop": "停止",
     "startFailed": "启动失败",
     "stopFailed": "停止失败",
-    "saveConfigFailed": "保存 Web 服务设置失败",
-    "open": "打开",
-    "hide": "隐藏",
-    "show": "显示",
-    "copy": "复制",
-    "qrcode": "二维码",
-    "qrcodeTitle": "扫码打开",
-    "qrcodeHint": "用手机扫描，在浏览器中打开 Codeg",
-    "addressLabel": "访问地址",
-    "tokenLabel": "访问 Token",
-    "tokenHint": "Web 客户端首次访问时需输入此 Token",
-    "tokenPlaceholder": "留空则自动生成",
-    "regenerate": "重新生成",
-    "stalePortOccupiedTitle": "端口 {port} 已被其他进程占用",
-    "stalePortUnknownTitle": "端口 {port} 状态未知",
-    "stalePortHint": "在端口释放前 Codeg 无法绑定。可以更换上方的端口，或结束占用该端口的进程。",
     "errors": {
-      "alreadyRunning": "Web 服务已在运行",
+      "alreadyRunning": "直接访问已在运行",
       "invalidAddress": "主机或端口格式无效",
       "portInUse": "端口 {port} 已被占用，请关闭占用该端口的程序或更换其他端口",
       "permissionDenied": "权限不足，请使用 1024 以上的端口，或以更高权限运行",
       "addressUnavailable": "该地址在本机不可用",
       "bindFailed": "绑定地址失败"
+    }
+  },
+  "RemoteAccessSettings": {
+    "title": "远程访问",
+    "listSeparator": "、",
+    "manageOnComputer": {
+      "title": "请在电脑上管理",
+      "embedded": "你正在经中继访问这个 Codeg。开关访问方式、配对或移除设备，请不经中继、直接打开 Codeg 操作：在运行它的电脑上，或通过直接访问。",
+      "elsewhere": "这个窗口连接的是另一台主机。它的远程访问请在那台主机上管理。"
     },
-    "bindHost": "监听地址",
-    "bindHostAll": "所有网络接口（0.0.0.0）",
-    "bindHostLocal": "仅本机（127.0.0.1）",
-    "bindHostAllHint": "局域网中的设备可凭访问令牌连接此服务。",
-    "bindHostLocalHint": "只有本机能连接此服务，例如放在反向代理或 Tailscale Serve 之后使用。"
+    "dialogs": {
+      "cancel": "取消",
+      "rename": {
+        "deviceTitle": "重命名设备",
+        "relayTitle": "重命名中继",
+        "label": "名称",
+        "save": "保存",
+        "description": "名称只在这台电脑上使用。"
+      },
+      "removeDevice": {
+        "title": "移除「{name}」？",
+        "description": "移除后它会立即断开，之后需要重新扫码配对才能再访问。",
+        "descriptionBoth": "它会立即断开直连和中继两种连接，需要重新添加才能再次访问。",
+        "confirm": "移除"
+      },
+      "removeRelay": {
+        "title": "删除中继「{name}」？",
+        "description": "删除后不再经它连接；还能使用其他中继的设备不受影响。",
+        "confirm": "删除"
+      },
+      "rotateToken": {
+        "title": "重新生成访问令牌？",
+        "confirm": "重新生成",
+        "body": "旧令牌立即失效，之后添加设备要用新令牌。已添加的设备不受影响；要让某台设备失效，请在「设备」里移除它。"
+      },
+      "removeDirectDevice": {
+        "title": "移除「{name}」？",
+        "description": "它会立即断开，需要重新输入访问令牌才能再访问。",
+        "confirm": "移除"
+      },
+      "removeAllDirect": {
+        "title": "移除全部直接访问设备？",
+        "description": "这些浏览器会立即断开，需要重新输入访问令牌才能再次使用。经中继配对的设备不受影响。",
+        "confirm": "移除全部"
+      }
+    },
+    "errors": {
+      "generic": "操作失败：{message}"
+    },
+    "relay": {
+      "linkState": {
+        "off": "已停用",
+        "connecting": "连接中…",
+        "online": "在线",
+        "draining": "中继即将停机，正在切换…"
+      },
+      "linkError": {
+        "srn_signed_out": "需要登录 SpaceRing 账号",
+        "srn_needs_scope": "需要重新授权 SpaceRing 才能使用中继",
+        "srn_host_removed": "这台电脑已在 SpaceRing 控制台被移除；关闭后重新开启即可再次登记",
+        "srn_host_limit": "SpaceRing 账号的电脑数量已达上限",
+        "srn_host_taken": "这台电脑已登记在另一个 SpaceRing 账号下",
+        "key_rejected": "访问密钥被拒绝，请重新粘贴中继链接",
+        "not_a_relay": "不是 codeg-relay，或版本不兼容",
+        "unreachable": "连不上中继，正在重试…",
+        "other": "连接出错，正在重试…",
+        "identity_unavailable": "无法读取这台电脑的中继身份（钥匙串是否已锁定？），正在重试…"
+      },
+      "own": {
+        "problems": {
+          "invalid_link": "这不是有效的中继链接。请粘贴中继首次启动时打印的完整链接（含 #key=…）。",
+          "not_https": "自建中继必须使用 https:// 地址。",
+          "unreachable": "连不上这个地址。请确认中继正在运行，且这台电脑能访问到它。",
+          "certificate": "这个地址的证书不受信任。自建中继需要使用受信任的 HTTPS 证书。",
+          "not_a_relay": "这个地址不是 codeg-relay。",
+          "unsupported_version": "这个中继的协议版本与当前 Codeg 不兼容，请升级中继或 Codeg。",
+          "no_access_key_mode": "这个中继没有开启访问密钥模式，不能作为自建中继添加。",
+          "key_rejected": "中继拒绝了这个访问密钥，请重新复制它打印的链接。",
+          "duplicate": "这个中继已经添加过了。",
+          "too_many": "最多只能添加 {max} 个自建中继。"
+        },
+        "placeholder": "https://relay.example.org/#key=crk_…",
+        "pasteLabel": "粘贴中继链接",
+        "check": "检查并添加",
+        "checking": "正在检查：是否为 codeg-relay、协议版本、访问密钥…",
+        "deployLink": "还没有中继？用 Docker 一条命令部署 →",
+        "cancel": "取消",
+        "rename": "改名",
+        "remove": "删除",
+        "switchLabel": "启用 {name}",
+        "added": "已添加 {name}",
+        "badge": "自建",
+        "menu": "{name} 的更多操作",
+        "add": "添加",
+        "addTitle": "添加自建中继",
+        "linkHint": "粘贴中继首次启动时打印的链接。"
+      },
+      "hosted": {
+        "shortName": "SpaceRing 中继",
+        "recommended": "推荐",
+        "switchLabel": "SpaceRing 中继",
+        "needsScope": "已登录 {name}，但还没授权使用中继",
+        "needsScopeAnonymous": "已登录，但还没授权使用中继",
+        "reauthorize": "重新授权",
+        "off": "已关闭",
+        "tierFree": "免费版",
+        "tierPaid": "付费版",
+        "name": "SpaceRing 中继",
+        "unavailable": "读不到中继状态。",
+        "signInToUse": "登录 SpaceRing 后即可使用",
+        "signingIn": "请在浏览器中完成登录",
+        "signInAndTurnOn": "登录并开启",
+        "signInExpired": "登录已失效",
+        "signInAgain": "重新登录",
+        "limits": "最多 {hosts} 台电脑，每台最多 {devices} 个设备",
+        "account": "账号",
+        "manageAccount": "在系统设置中管理",
+        "details": "SpaceRing 中继设置",
+        "accountAutoApprove": "登录同一 SpaceRing 账号的设备无需确认",
+        "accountAutoApproveHint": "这些设备连接时不再在这里询问。一旦你的 SpaceRing 账号被他人盗用，对方即可完全控制这台电脑。"
+      },
+      "region": {
+        "label": "地域",
+        "selectLabel": "SpaceRing 地域",
+        "placeholder": "选择地域",
+        "rtt": "{ms} ms",
+        "unreachable": "不可达",
+        "retiring": "即将停止服务",
+        "refresh": "刷新",
+        "status": {
+          "switching": "正在切换到 {name}…",
+          "switchFailed": "切换失败，仍在使用 {name}",
+          "switchFailedTo": "未能切换到 {name}",
+          "retired": "{name} 即将停止服务，请选择其它地域",
+          "missing": "所选地域已停止服务，请选择其它地域",
+          "refreshFailed": "无法获取最新的地域列表，正在使用已保存的列表"
+        },
+        "dialogTitle": "选择地域",
+        "dialogDescription": "选离你和你的设备较近的地域。之后可以随时更换，已配对的设备会自动跟随。",
+        "dialogLatencyNote": "延迟为这台电脑到该地域。",
+        "measuring": "正在测量延迟…",
+        "recommended": "推荐",
+        "empty": "暂时没有可用的地域，请稍后再试。",
+        "confirm": "启用",
+        "hint": "选离你和你的设备较近的地域；更换后已配对的设备自动跟随",
+        "refreshHint": "重新测量这台电脑到各地域的延迟"
+      },
+      "commandError": {
+        "srn_signed_out": "请先登录 SpaceRing。",
+        "srn_needs_scope": "需要重新授权 SpaceRing 才能使用中继。",
+        "srn_host_removed": "这台电脑已在 SpaceRing 控制台被移除。",
+        "srn_host_limit": "SpaceRing 账号的电脑数量已达上限。",
+        "srn_host_taken": "这台电脑已登记在另一个 SpaceRing 账号下。",
+        "key_rejected": "访问密钥被拒绝，请重新粘贴中继链接。",
+        "not_a_relay": "不是 codeg-relay，或版本不兼容。",
+        "unreachable": "连不上中继，请检查网络后重试。",
+        "other": "中继暂时无法完成这项操作，请重试。",
+        "srn_region_unknown": "这个 SpaceRing 地区已不再提供，请选择其他地区。",
+        "srn_region_retired": "这个 SpaceRing 地区即将下线，不能再选，请选择其他地区。",
+        "relay_unavailable": "中继功能还在启动，请稍后再试。",
+        "shared_token_required": "这个浏览器是以已添加的设备身份登录的，不能更改谁可以连接。这需要访问令牌本身，或在运行 Codeg 的电脑上操作。",
+        "not_found": "它已经不在了，可能刚在别处被移除。",
+        "identity_unavailable": "无法读取这台电脑的中继身份（钥匙串是否已锁定？）。解锁后重试。"
+      },
+      "enableError": {
+        "srn_signed_out": "未能开启 SpaceRing 中继：请先登录 SpaceRing。",
+        "srn_needs_scope": "未能开启 SpaceRing 中继：需要重新授权 SpaceRing 才能使用中继。",
+        "srn_host_removed": "未能开启 SpaceRing 中继：这台电脑已在 SpaceRing 控制台被移除。",
+        "srn_host_limit": "未能开启 SpaceRing 中继：账号的电脑数量已达上限。",
+        "srn_host_taken": "未能开启 SpaceRing 中继：这台电脑已登记在另一个 SpaceRing 账号下。",
+        "key_rejected": "未能开启 SpaceRing 中继：中继拒绝了这台电脑的密钥。",
+        "not_a_relay": "未能开启 SpaceRing 中继：中继版本不兼容。",
+        "unreachable": "未能开启 SpaceRing 中继：连不上 SpaceRing，请检查网络后重试。",
+        "other": "未能开启 SpaceRing 中继，请稍后重试。",
+        "identity_unavailable": "未能开启 SpaceRing 中继：无法读取这台电脑的中继身份（钥匙串是否已锁定？）。"
+      }
+    },
+    "advanced": {
+      "title": "高级",
+      "identity": "远程访问身份",
+      "reset": "重置身份",
+      "resetTitle": "重置远程访问身份？",
+      "resetDescription": "所有扫码配对的设备会立即断开，需要重新扫码配对。直接访问不受影响。",
+      "resetConfirm": "重置",
+      "resetDone": "已重置远程访问身份",
+      "identityHint": "已配对的设备凭它认出这台电脑。怀疑泄露时重置，扫码配对的设备都要重新配对。"
+    },
+    "direct": {
+      "title": "直接访问",
+      "switchLabel": "直接访问",
+      "viaThis": "你正在通过它访问",
+      "tokenLabel": "访问令牌",
+      "copyToken": "复制访问令牌",
+      "listen": "监听",
+      "listenServerHint": "由启动参数 CODEG_PORT / CODEG_HOST 决定。",
+      "saveConfigFailed": "保存直接访问设置失败",
+      "stopFailed": "关闭直接访问失败",
+      "confirmTitle": "向局域网开放 Codeg？",
+      "confirmDescription": "直接访问将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",
+      "confirmStart": "开启",
+      "cancel": "取消",
+      "copy": "复制",
+      "open": "打开",
+      "hide": "隐藏",
+      "show": "显示",
+      "regenerate": "重新生成",
+      "tokenPlaceholder": "留空则自动生成",
+      "port": "端口",
+      "stalePortOccupiedTitle": "端口 {port} 已被其他进程占用",
+      "stalePortUnknownTitle": "端口 {port} 状态未知",
+      "bindHost": "监听地址",
+      "bindHostAll": "所有网络接口（0.0.0.0）",
+      "bindHostLocal": "仅本机（127.0.0.1）",
+      "bindHostAllHint": "局域网中的设备可凭访问令牌连接此服务。",
+      "bindHostLocalHint": "只有本机能连接此服务，例如放在反向代理或 Tailscale Serve 之后使用。",
+      "tokenOnComputer": "访问令牌请在这台电脑上查看",
+      "onLine": "已开启",
+      "offLine": "已关闭 · 同一网络或你自己的域名下用浏览器打开，凭访问令牌进入",
+      "details": "直接访问设置",
+      "addressSwitch": "选择显示的地址",
+      "addressSwitchHint": "只改变这里显示和打开的地址；每个地址都可访问。",
+      "regenerateHint": "重新生成（旧令牌立即失效）",
+      "portDefault": "默认 {port}",
+      "tokenHint": "新浏览器第一次用它进入，之后换成自己的设备令牌",
+      "lockedWhileRunning": "关闭直接访问后可修改",
+      "stalePortHint": "端口释放前无法开启：换一个端口，或结束占用它的进程"
+    },
+    "devices": {
+      "title": "设备",
+      "autoRemove": "90 天未使用的设备会被自动移除（只计这台电脑开着的时间）。",
+      "paired": {
+        "onlyVia": "仅可经 {relays} 连接：超出 {excluded} 的设备额度",
+        "noRelayRoom": "超出 {excluded} 的设备额度，暂时无法连接"
+      },
+      "online": "在线",
+      "onlineVia": "在线 · 经 {relay}",
+      "lastOnline": "{time}在线",
+      "neverConnected": "还没连接过",
+      "rename": "改名",
+      "remove": "移除",
+      "lastUsed": "最近使用 {time}",
+      "neverUsed": "还没使用过",
+      "addedAt": "{date}添加",
+      "current": "这台设备",
+      "selfRemoved": "这台浏览器也已移除，需要重新输入访问令牌才能继续使用。",
+      "full": "列表已满（{max} 个浏览器）。新浏览器仍可用访问令牌进入，但在你从这里删除一些之前，它不会单独列出，也无法单独删除。",
+      "refusedFull": "无法添加此浏览器：最多只能添加 {max} 个浏览器。请先在下方删除一些，再重新加载此页面。",
+      "refusedRoomNow": "现在有空位了。重新加载此页面即可添加此浏览器。",
+      "directUnavailable": "读不到直接访问的设备。",
+      "directBadge": "直接访问",
+      "description": "能访问这台电脑的手机和浏览器。",
+      "count": "{total} 台 · {online} 台在线",
+      "add": "添加设备",
+      "empty": "还没有添加设备",
+      "emptyHint": "手机扫码、在这台电脑上确认后，就会出现在这里。",
+      "emptyOffHint": "先在上面开启一种连接方式。",
+      "onlineDirect": "在线 · 直接访问",
+      "viaRelayBadge": "扫码配对",
+      "pushBadge": "通知",
+      "menu": "{name} 的更多操作",
+      "removeAllDirect": "移除全部直接访问的浏览器",
+      "loading": "正在读取设备…",
+      "relayUnavailable": "读不到扫码配对的设备。"
+    },
+    "description": "在手机或其他电脑上使用这台电脑上的 Codeg。",
+    "expand": "展开",
+    "collapse": "收起",
+    "methods": {
+      "title": "连接方式",
+      "description": "可以同时开启多种，设备会自动选能连上的那一个。",
+      "addOwnHint": "部署在你自己的服务器上，数据只经过你的机器（{count}/{max}）"
+    },
+    "status": {
+      "label": "远程访问状态",
+      "add": "添加设备",
+      "offTitle": "还没有开启远程访问",
+      "offDescription": "开启后，可以在手机或其他电脑上继续使用这台电脑上的 Codeg。推荐 SpaceRing 中继：任何网络都能用，端到端加密，不用开放端口。",
+      "turnOnSrn": "用 SpaceRing 中继开启",
+      "useDirect": "使用直接访问",
+      "turnOnSrnShort": "开启 SpaceRing 中继",
+      "inUse": "{count} 台设备正在使用",
+      "noneInUse": "现在没有设备在用",
+      "noneAdded": "还没有添加设备",
+      "anyNetworkTitle": "任何网络都能访问这台电脑",
+      "via": "经 {methods}",
+      "viaSrnRegion": "SpaceRing 中继（{region}）",
+      "directOnlyTitle": "只能通过直接访问连接",
+      "directOnly": "离开这个网络（且没有配置自己的域名）就连不上",
+      "unreachableTitle": "其他设备现在无法访问这台电脑",
+      "connecting": "已开启的中继还没有连通",
+      "issue": {
+        "signInTitle": "SpaceRing 中继需要重新登录",
+        "signIn": "SpaceRing 登录已失效，经它的设备现在连不上",
+        "scopeTitle": "SpaceRing 中继需要重新授权",
+        "scope": "登录还没有授权使用中继，经它的设备现在连不上",
+        "regionTitle": "SpaceRing 中继需要更换地域",
+        "stoppedTitle": "SpaceRing 中继已停止"
+      },
+      "signInAgain": "重新登录",
+      "reauthorize": "重新授权",
+      "chooseRegion": "选择地域",
+      "openConsole": "打开 SpaceRing 控制台",
+      "clockSkew": "这台电脑的时钟与 SpaceRing 相差约 {minutes} 分钟，配对和登录可能失败。请在系统设置中开启自动设置时间。"
+    }
+  },
+  "RemoteAccess": {
+    "spaceRing": "SpaceRing",
+    "connect": {
+      "title": "添加设备",
+      "description": "用手机上的 Codeg App 扫码，或在其他电脑的浏览器打开，就能在那台设备上使用这台电脑上的 Codeg。",
+      "appTitle": "下载 Codeg App",
+      "appDownload": "下载 {platform} 版",
+      "tabRelay": "任何网络 · 扫码配对",
+      "tabDirect": "直接访问",
+      "loading": "正在读取…",
+      "relayUnavailable": "无法读取中继状态。",
+      "openSettings": "打开设置",
+      "generating": "正在生成二维码…",
+      "pairingFailed": "无法生成配对二维码：{message}",
+      "retry": "重试",
+      "expired": "二维码已失效",
+      "regenerate": "重新生成",
+      "copyLink": "复制链接",
+      "copied": "已复制",
+      "address": "地址",
+      "copyAddress": "复制地址",
+      "copyToken": "复制访问令牌",
+      "directLoopback": "直接访问现在只监听本机（{address}），其他设备连不上。请在设置里把监听地址改为所有网络接口。",
+      "tokenOnComputer": "访问令牌请在这台电脑上查看",
+      "relayOffTitle": "经中继访问没有开启",
+      "relayOffDetail": "在设置里打开 SpaceRing 或自建中继后，就能在任何网络扫码添加设备。",
+      "relayNoneOnlineTitle": "现在没有在线的中继",
+      "relayNoneOnlineDetail": "已打开的中继还没连上，连上后这里会显示二维码。",
+      "relaySteps": {
+        "scan": {
+          "title": "用 Codeg App 扫码",
+          "detail": "没装 App 时，也可以用手机相机扫，在浏览器里打开"
+        },
+        "verify": {
+          "title": "核对数字",
+          "detail": "两边显示同一组 6 位数字时，在这里点「允许」"
+        },
+        "done": {
+          "title": "完成",
+          "detail": "以后在手机上直接打开，不用再扫"
+        }
+      },
+      "waiting": "等待扫码…",
+      "renewsIn": "{time} 后自动换新",
+      "disconnected": "中继连接中断，二维码已失效",
+      "relayChooser": "二维码经由的中继",
+      "via": "经 {relay}",
+      "directOffTitle": "直接访问没有开启",
+      "directOffDetail": "开启后，同一网络中的设备可以用 Codeg App 或浏览器打开这台电脑上的 Codeg。",
+      "turnOn": "开启",
+      "confirmStartTitle": "向局域网开放 Codeg？",
+      "confirmStartDescription": "直接访问将监听 {address}。同一网络中的任何设备都能凭访问令牌连上 Codeg，包括其中的终端和智能体。",
+      "cancel": "取消",
+      "directSteps": {
+        "network": {
+          "title": "连上同一网络",
+          "detail": "和这台电脑在同一 Wi-Fi，或能访问你配置的域名"
+        },
+        "open": {
+          "title": "扫码打开",
+          "detail": "在手机浏览器打开 <code>{address}</code>"
+        },
+        "token": {
+          "title": "输入访问令牌",
+          "detail": "只在第一次打开时需要"
+        }
+      },
+      "addedTitle": "已添加 {device}",
+      "addedDescription": "以后在手机上直接打开即可：用 Codeg App，或在添加它的浏览器里打开（建议“添加到主屏幕”）。随时可以在“设置 → 远程访问 → 设备”中移除。",
+      "addAnother": "再添加一台",
+      "finish": "完成",
+      "qrPairingLabel": "配对设备用的二维码",
+      "qrAddressLabel": "直接访问地址的二维码",
+      "needsAccessToken": "需要输入访问令牌确认",
+      "directScanSteps": {
+        "scan": {
+          "title": "用 Codeg App 扫码",
+          "detail": "在手机上的 App 里添加电脑，扫描这个二维码"
+        },
+        "allow": {
+          "title": "在这里允许",
+          "detail": "设备名称会显示在这里，点击「允许」"
+        },
+        "done": {
+          "title": "完成",
+          "detail": "以后它会自动连接，无需访问令牌"
+        }
+      },
+      "addManually": "手动添加",
+      "scanInstead": "用 App 扫码",
+      "qrDirectPairingLabel": "用 Codeg App 添加设备的二维码"
+    },
+    "approval": {
+      "title": "要添加这台设备吗？",
+      "description": "允许后，这台设备可以像你在电脑前一样使用 Codeg（查看与修改代码、运行智能体）。不是你本人操作就点「拒绝」。",
+      "checkCode": "核对手机上显示的数字",
+      "noCapacity": "中继上的设备名额已满，现在无法允许新设备。先在「设备」里移除一台不用的设备，再让对方重新扫码。",
+      "manageDevices": "管理设备",
+      "autoDeny": "{time} 后自动拒绝",
+      "queued": "还有 {count} 个请求",
+      "deny": "拒绝",
+      "allow": "允许",
+      "decideFailed": "操作失败：{message}",
+      "via": "经 {relay}",
+      "matchHint": "两边一致再点「允许」",
+      "fullControl": "此设备将能完全控制这台电脑；之后移除它只能切断访问，撤不掉它已经做过的改动。",
+      "answerFailed": "未能提交你的选择，请重试。",
+      "viaDirect": "直接访问",
+      "directAsk": "{device} 请求通过直接访问连接",
+      "directFrom": "来自 <code>{address}</code>",
+      "directHint": "仅当你刚在该设备上扫了码时才允许。",
+      "directDevicesFull": "直接访问设备已满。请在「设备」中移除不再使用的设备后重新扫码。",
+      "addsKnownDevice": "已是你的设备",
+      "addsLanAsk": "{device} 想要添加局域网访问",
+      "addsRelayAsk": "{device} 想要添加中继访问",
+      "addsHint": "它已经能通过一种方式访问这台电脑。允许后它也能用这种方式；以后移除该设备会同时移除两种方式。",
+      "accountAsk": "你的 SpaceRing 账号上的 {device} 请求连接这台电脑",
+      "accountHint": "仅当你刚在该设备上选择了这台电脑时才允许。"
+    },
+    "srnSignOut": {
+      "title": "退出 SpaceRing 登录？",
+      "description": "这台电脑开着 SpaceRing 中继。退出后，经 SpaceRing 连接的设备会断开，重新登录前都连不上。",
+      "confirm": "退出登录",
+      "cancel": "取消"
+    },
+    "sharedToken": {
+      "title": "输入访问令牌以确认这项操作",
+      "description": "这个浏览器是通过直接访问添加的设备，设备不能自行管理远程访问。输入这个 Codeg 的访问令牌来确认。令牌只用于这一次操作，不会保存。",
+      "label": "访问令牌",
+      "confirm": "确认",
+      "cancel": "取消",
+      "wrongToken": "访问令牌不正确，请检查后重试。",
+      "notSharedToken": "这是某台设备的令牌，不是这个 Codeg 的访问令牌。"
+    }
   },
   "DirectoryBrowser": {
     "title": "浏览目录",
@@ -4924,7 +5353,8 @@
       "fr": "法语",
       "pt": "葡萄牙语",
       "ar": "阿拉伯语"
-    }
+    },
+    "moreActions": "{name} 的更多操作"
   },
   "ModelProviderSettings": {
     "sectionTitle": "模型供应商",
@@ -5228,7 +5658,9 @@
       "save": "保存",
       "delete": "删除",
       "dragSort": "拖拽排序",
-      "dragSortMessage": "拖拽排序快捷消息：{name}"
+      "dragSortMessage": "拖拽排序快捷消息：{name}",
+      "editOrder": "编辑顺序",
+      "doneOrder": "完成"
     },
     "fields": {
       "title": "标题",
@@ -5251,7 +5683,8 @@
       "created": "已创建快捷消息",
       "saved": "已保存快捷消息",
       "deleted": "已删除快捷消息"
-    }
+    },
+    "noMatch": "没有匹配的快捷消息。"
   },
   "ConversationTags": {
     "tags": "标签",
@@ -5766,6 +6199,7 @@
     "disconnectedTitle": "连接已断开",
     "reconnectingDescription": "正在尝试重新连接服务器，通常会在几秒内自动恢复。",
     "reconnectNow": "立即重连",
+    "switchComputer": "切换电脑",
     "sessionExpiredTitle": "会话已过期",
     "sessionExpiredDescription": "登录状态已失效，请重新登录以继续。",
     "proxySignInTitle": "登录已过期",
@@ -5773,7 +6207,47 @@
     "goToLogin": "前往登录",
     "versionChangedTitle": "服务器已运行 Codeg {version}",
     "versionChangedDescription": "此页面仍是 {version}，刷新后即可使用服务器上的版本。",
-    "reloadPage": "刷新"
+    "reloadPage": "刷新",
+    "relayRefusedTitle": "连接被拒绝",
+    "relayRefusedDescription": "电脑上的 Codeg 拒绝了此设备。请刷新后重新连接；如果仍被拒绝，请在电脑上重新连接此设备。"
+  },
+  "RelayApp": {
+    "uploadTooLarge": "通过中继访问时单个文件不能超过 512 MB"
+  },
+  "RelayPushSettings": {
+    "title": "推送到这台设备",
+    "description": "页面关闭时也能在这台设备上收到通知。开启后，推送负责的事件只通过推送提醒，这个页面自己不再弹出通知。",
+    "loadFailed": "无法读取推送状态：{error}",
+    "enableFailed": "无法开启推送",
+    "disableFailed": "无法关闭推送",
+    "saveFailed": "无法保存推送设置",
+    "permissionDenied": "这个页面的通知已被禁止。请在浏览器设置里允许后再试。",
+    "permissionDismissed": "没有获得通知权限。",
+    "noServiceWorker": "这个页面没有可以接收推送的 Service Worker。请刷新页面后再试。",
+    "eventsTitle": "推送哪些事件",
+    "eventsHint": "选择要通知这台设备的智能体事件。",
+    "hideContent": "隐藏通知内容",
+    "hideContentHint": "通知只说明发生了什么，不带会话标题和智能体。",
+    "testTitle": "测试推送",
+    "testHint": "立即给这台设备发一条通知，确认推送能收到。",
+    "sendTest": "发送测试推送",
+    "testOk": "已发送，推送服务已接收",
+    "testFailed": "发送失败：{reason}",
+    "statusOnly": "推送服务返回 {status}",
+    "networkError": "无法连接推送服务",
+    "lastFailure": "上次推送失败：{time} · {reason}",
+    "expired": "订阅已失效，请重新开启",
+    "limitations": "iOS 需要 16.4 以上并先添加到主屏幕；Chrome 的推送走 FCM，电脑的网络要能访问它，国内网络下通常用不了。",
+    "homeScreenRequired": "在 iPhone 和 iPad 上，要先把这个页面添加到主屏幕才能收推送：点「分享」→「添加到主屏幕」，再从主屏幕打开 Codeg（需要 iOS 16.4 以上）。",
+    "unsupported": "这个浏览器收不到推送通知。",
+    "nativeDescription": "即使 Codeg App 已关闭或在后台，也能在这部手机上收到通知。",
+    "nativeExpired": "这部手机的推送注册已过期。App 下次打开这台电脑时会自动续上。",
+    "nativePermissionDenied": "系统设置里已关闭 Codeg 的通知。在那里重新打开后，推送会自动恢复。",
+    "nativeUnsupported": "这部手机没有 Google 推送服务，Codeg 只能在 App 打开时提醒你。",
+    "nativeNoToken": "手机的推送服务还没有响应，请稍后再试。",
+    "nativeRateLimited": "Codeg 推送服务要求稍等，请一分钟后再试。",
+    "nativeGatewayFailed": "无法连接 Codeg 推送服务，请稍后再试。",
+    "nativeLimitations": "推送经 Codeg 推送服务和 Apple 或 Google 送达手机，内容全程加密，只有这部手机能解开。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作时给它留言…",
@@ -5887,7 +6361,8 @@
     "eventsTitle": "事件",
     "eventsHint": "关掉不想被打断的事件。同一事件在数秒内重复触发时只通知一次。权限请求包含计划审批。",
     "eventBackgroundTask": "后台任务",
-    "eventWorkTask": "待办任务"
+    "eventWorkTask": "待办任务",
+    "nativeAppNote": "在 Codeg App 里，提醒以 App 推送通知的形式发到这部手机，这里不使用浏览器通知。"
   },
   "WindowAttentionSettings": {
     "title": "任务栏 / Dock 提醒",
@@ -6590,6 +7065,7 @@
     "requeueSessionLabel": "下次运行的会话",
     "requeueSessionContinue": "继续原会话",
     "requeueSessionFresh": "新会话从头开始",
+    "moreActions": "更多操作",
     "actionArchive": "归档",
     "actionUnarchive": "取消归档",
     "actionDefer": "以后处理",
@@ -7409,6 +7885,14 @@
     "title": "仓库面板",
     "pickFolder": "选择项目文件夹",
     "noRemote": "该文件夹没有可识别的代码托管远端（origin）",
+    "noRemoteTitle": "没有代码托管远端",
+    "unsupportedHostTitle": "不支持的代码托管平台",
+    "emptyOpenIssues": "没有开启中的议题",
+    "emptyOpenPrs": "没有开启中的拉取请求",
+    "emptyOpenMrs": "没有开启中的合并请求",
+    "emptyOpenIssuesHint": "新建一个议题，或在「全部」中查看已关闭的议题",
+    "emptyOpenChangesHint": "已关闭和已合并的可在「全部」中查看",
+    "showAllStates": "查看全部",
     "errors": {
       "noAccount": "还没有为 {host} 配置 {provider} 账号。请在「设置 → 版本控制」中添加后再加载该仓库。",
       "unsupportedHost": "仓库面板目前仅支持 GitHub、GitLab、Gitea 和 CNB，而 {host} 不是其中任何一种。如果它是自建的 GitHub Enterprise、GitLab、Gitea、Forgejo 或 CNB 实例，请在「设置 → 版本控制」中为它添加账号。",
@@ -7644,7 +8128,8 @@
     "autoWebhook": "事件触发（Webhook）",
     "autoWebhookHint": "仓库平台通知有 Issue 或 PR 变化时立即扫描。",
     "autoWebhookUrl": "Payload URL",
-    "autoWebhookUrlUnavailable": "桌面端只有在 Web 服务运行时才能接收 Webhook——请先在 设置 → Web 服务 中启动。",
+    "autoWebhookUrlUnavailable": "桌面端只有在直接访问开启时才能接收 Webhook——请先在 设置 → 远程访问 中开启。",
+    "autoWebhookUrlRelay": "经中继访问时无法给出代码托管平台可以投递 Webhook 的地址，请在电脑上的 Codeg 中复制。",
     "autoWebhookSecret": "密钥",
     "autoWebhookSecretPending": "保存时会自动生成密钥。",
     "autoWebhookShowSecret": "显示密钥",
@@ -11866,7 +12351,8 @@
         "hiddenMark": "已隐藏",
         "setUpPrimary": "初始化主助手",
         "filter": "筛选",
-        "showHidden": "显示已隐藏的助手（{count}）"
+        "showHidden": "显示已隐藏的助手（{count}）",
+        "primary": "主助手"
       },
       "choice": {
         "other": "其他",
@@ -13667,12 +14153,83 @@
       "invalidCallback": "登录返回的信息不完整，请重新开始。",
       "sessionUnreadable": "这个服务读不出你保存的登录，请重新登录。",
       "keyUnavailable": "服务无法打开它的登录密钥。",
-      "storage": "服务的数据库没有响应。"
+      "storage": "服务的数据库没有响应。",
+      "signInOnComputer": "请在运行这台 Codeg 的电脑上登录 SRN。"
     },
     "errorsPlain": {
       "rateLimited": "SRN 要求 Codeg 稍后再试。",
       "server": "SRN 返回了错误。"
     }
+  },
+  "SrnInstanceAccount": {
+    "title": "SpaceRing 账号",
+    "loading": "正在读取登录信息…",
+    "unreadable": "无法读取已保存的登录",
+    "signedOutText": "登录后，这台电脑可以使用 SpaceRing 提供的服务。",
+    "srn": "SRN {srn}",
+    "online": {
+      "confirmed": "已在线确认",
+      "unconfirmed": "未能在线确认（{reason}），仍保持登录",
+      "unconfirmedPlain": "未能在线确认，仍保持登录",
+      "checking": "正在确认…"
+    },
+    "pending": {
+      "desktop": {
+        "title": "请在浏览器中完成登录",
+        "text": "已在系统浏览器打开 SpaceRing 登录页，完成后会自动回到这里。"
+      },
+      "browser": {
+        "title": "请在 SpaceRing 标签页中完成登录",
+        "text": "已在新标签页打开 SpaceRing 登录页，完成后这里会自动更新。"
+      },
+      "completing": "正在完成登录…",
+      "waiting": "等待中"
+    },
+    "features": {
+      "relay": {
+        "title": "托管中继",
+        "text": "在任何网络用手机访问这台电脑，不用公网 IP、不开端口"
+      },
+      "encrypted": {
+        "title": "端到端加密",
+        "text": "连接端到端加密，中继只转发密文"
+      },
+      "regions": {
+        "title": "多地域",
+        "text": "选离你最近的地域，换地域时设备自动跟随"
+      }
+    },
+    "actions": {
+      "signIn": "登录 SpaceRing",
+      "openAgain": "重新打开登录页",
+      "cancel": "取消",
+      "checkAgain": "重新确认",
+      "signOut": "退出登录",
+      "tryAgain": "重试",
+      "console": "SpaceRing 控制台",
+      "more": "账号操作"
+    },
+    "manageOnComputer": {
+      "title": "SpaceRing 账号请在电脑上管理",
+      "text": "登录、退出 SpaceRing 只能在直接打开的 Codeg 里操作（在运行它的电脑上，或通过直接访问），经中继或远程窗口访问时不可用。"
+    },
+    "readOnly": {
+      "signedOut": "这台电脑未登录 SRN",
+      "pending": "电脑上正在登录",
+      "unreadable": "请在电脑上重新登录",
+      "manageOnComputer": "在电脑上登录或管理"
+    }
+  },
+  "SrnCallback": {
+    "documentTitle": "SpaceRing 登录",
+    "working": "正在完成登录…",
+    "success": "已登录为 {name}",
+    "successHint": "可以关闭这个标签页了。",
+    "declined": "登录已被拒绝。",
+    "invalid": "这个登录链接不完整或已被使用，请从设置中重新开始。",
+    "failed": "登录未能完成。",
+    "backToSettings": "返回设置",
+    "needsAccessToken": "在这个浏览器上完成登录需要这个 Codeg 的访问令牌。请回到设置重新登录。"
   },
   "UsageLimits": {
     "tabLimits": "额度",
@@ -14570,7 +15127,136 @@
         "usage": "输入 /codeg-extension-authoring 加上扩展要做的事，例如 /codeg-extension-authoring 在状态栏显示今天拦截了几条命令；Codex 用 $codeg-extension-authoring。智能体会用 codeg-cli extension validate 检查，用 codeg-cli extension dev 加载，后者需要打开「命令行访问」。启用后新建的会话里才有这个技能。",
         "nameTaken": "你有一项名为 codeg-extension-authoring 的技能挡着。在 技能 › Codeg 管理的 中把它改名后，才能使用内置的这一项。"
       }
+    }
+  },
+  "NativeShell": {
+    "saveFailed": "无法保存文件：{message}"
+  },
+  "Mobile": {
+    "tabs": {
+      "conversations": "会话",
+      "assistant": "助手",
+      "tasks": "任务",
+      "settings": "设置"
     },
-    "W1": {}
+    "tabBar": "主导航",
+    "back": "返回",
+    "linkNotFound": "未找到链接指向的会话",
+    "offer": {
+      "text": "在触屏设备上？移动版界面更顺手。",
+      "switch": "切换",
+      "dismiss": "关闭"
+    },
+    "conversations": {
+      "groups": {
+        "needs_you": "需要你处理",
+        "running": "运行中",
+        "pinned": "置顶",
+        "unread": "有新结果",
+        "recent": "最近"
+      },
+      "empty": "这里还没有会话",
+      "loadFailed": "会话加载失败",
+      "retry": "重试",
+      "untitled": "未命名会话",
+      "unread": "未读",
+      "open": "打开",
+      "markRead": "标为已读",
+      "markReadFailed": "标为已读失败",
+      "delete": "删除",
+      "deleteTitle": "删除这个会话？",
+      "deleteText": "会话及其消息将被删除。",
+      "deleteFailed": "删除会话失败",
+      "cancel": "取消",
+      "emptyFiltered": "这个筛选下没有会话",
+      "markAllRead": "全部已读"
+    },
+    "conversation": {
+      "newTitle": "新会话",
+      "untitled": "未命名会话",
+      "chat": "对话",
+      "files": "文件与改动",
+      "more": "更多操作",
+      "newConversation": "新建会话",
+      "rename": "重命名",
+      "renameTitle": "重命名会话",
+      "renameFailed": "重命名会话失败",
+      "save": "保存",
+      "cancel": "取消",
+      "pin": "置顶",
+      "unpin": "取消置顶",
+      "delete": "删除",
+      "deleteTitle": "删除这个会话？",
+      "deleteText": "会话及其消息将被删除。",
+      "deleteFailed": "删除会话失败",
+      "notFound": "这个会话已经不存在了",
+      "folderNotFound": "工作区里没有这个文件夹",
+      "terminal": "终端"
+    },
+    "files": {
+      "title": "文件与改动",
+      "close": "关闭"
+    },
+    "me": {
+      "machine": "电脑",
+      "thisMachine": "这台机器",
+      "current": "当前",
+      "addMachine": "添加其它机器",
+      "addMachineHint": "在这里切换你的多台电脑",
+      "switchMachine": "切换电脑",
+      "switchMachineHint": "打开你的其它电脑，或添加一台",
+      "comingSoon": "即将推出",
+      "workbench": "工作台",
+      "extensions": "扩展",
+      "status": "服务状态",
+      "projects": "项目",
+      "system": "系统",
+      "agentsModels": "智能体与模型",
+      "preferences": "偏好"
+    },
+    "newConversation": "新会话",
+    "row": {
+      "needs": {
+        "permission": "待批准",
+        "question": "待回答",
+        "plan": "待确认计划",
+        "other": "待处理"
+      },
+      "cancelled": "已取消"
+    },
+    "filter": {
+      "title": "筛选",
+      "tags": "标签",
+      "scope": "范围",
+      "all": "全部会话",
+      "chatHint": "不绑定项目",
+      "count": "{count} 个",
+      "branchWithWorktrees": "{branch} +{count} 工作树",
+      "ungrouped": "未分组"
+    },
+    "tasks": {
+      "modes": {
+        "todo": "待办",
+        "prs": "Pull Request",
+        "issues": "Issues"
+      },
+      "switchTo": "显示",
+      "closeMenu": "关闭菜单"
+    },
+    "split": {
+      "showList": "显示列表",
+      "hideList": "隐藏列表",
+      "emptyConversations": "选择一个会话",
+      "emptyConversationsHint": "从列表中选一个，或者新建会话。",
+      "emptyAssistant": "选择一个助手",
+      "emptyAssistantHint": "从列表中选一个助手开始对话。",
+      "emptySettings": "选择一个页面",
+      "emptySettingsHint": "从列表中选一个页面，在这里打开。"
+    }
+  },
+  "MobileAgentSettings": {
+    "editOrder": "编辑顺序",
+    "done": "完成",
+    "chooseAgent": "选择一个智能体查看详情。"
   }
 }

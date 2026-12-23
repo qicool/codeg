@@ -4714,6 +4714,11 @@ export interface LocalizedText9 {
 export interface StatusBarContribution {
   id: ContributionId9
   alignment?: StatusBarAlignment
+  /**
+   * Optional panel id (`contributes.panels`) opened as an anchored popover
+   * above this status bar item on click.
+   */
+  popover?: ContributionId4 | null
 }
 /**
  * A hook the extension handles.
@@ -5190,6 +5195,10 @@ export interface StatusBarItem {
    */
   text: string
   /**
+   * Shorter text shown in compact/narrow status bars.
+   */
+  compactText?: string | null
+  /**
    * A Lucide icon name.
    */
   icon?: string | null
@@ -5202,6 +5211,11 @@ export interface StatusBarItem {
    * The command a click runs.
    */
   command?: CommandRef | null
+  /**
+   * Panel id (`contributes.panels`) shown in an anchored popover on click
+   * (from the manifest).
+   */
+  popover?: string | null
   /**
    * Whether the item is hidden.
    */
@@ -5442,6 +5456,10 @@ export interface StatusBarItem1 {
    */
   text: string
   /**
+   * Shorter text shown in compact/narrow status bars.
+   */
+  compactText?: string | null
+  /**
    * A Lucide icon name.
    */
   icon?: string | null
@@ -5454,6 +5472,11 @@ export interface StatusBarItem1 {
    * The command a click runs.
    */
   command?: CommandRef | null
+  /**
+   * Panel id (`contributes.panels`) shown in an anchored popover on click
+   * (from the manifest).
+   */
+  popover?: string | null
   /**
    * Whether the item is hidden.
    */
@@ -8496,7 +8519,7 @@ export interface FrameTheme {
    * Codeg's CSS custom properties and their current values, e.g.
    * `{"--background": "oklch(1 0 0)"}`. Includes `--font-sans` (the
    * interface font) and, only while Codeg shows a workspace background,
-   * `--ws-surface-alpha` (the panels' opacity, 0.3–1).
+   * `--ws-surface-alpha` (the panels' opacity, 0–1).
    */
   variables: {
     [k: string]: string
@@ -8704,7 +8727,7 @@ export interface FrameTheme1 {
    * Codeg's CSS custom properties and their current values, e.g.
    * `{"--background": "oklch(1 0 0)"}`. Includes `--font-sans` (the
    * interface font) and, only while Codeg shows a workspace background,
-   * `--ws-surface-alpha` (the panels' opacity, 0.3–1).
+   * `--ws-surface-alpha` (the panels' opacity, 0–1).
    */
   variables: {
     [k: string]: string
@@ -9546,6 +9569,11 @@ export interface StatusBarItemUpdate {
    * The text, at most 64 characters.
    */
   text?: string
+  /**
+   * Shorter text shown in compact/narrow status bars instead of collapsing
+   * to an icon alone, at most 24 characters.
+   */
+  compactText?: string | null
   /**
    * A Lucide icon name shown before the text, e.g. `bug`.
    */
@@ -11335,7 +11363,7 @@ export interface WorkspaceBadgesResult {
 }
 
 /** The host API version (`x-codeg-api`): `codeg_extension::api::API_MAJOR` and `API_MINOR`. */
-export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 4 }
+export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 5 }
 
 /** The methods the Codeg window answers for a frame itself (`x-codeg-window-calls`). */
 export const FRAME_WINDOW_METHODS = [

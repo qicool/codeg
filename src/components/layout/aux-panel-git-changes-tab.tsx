@@ -18,6 +18,8 @@ import {
   CloudDownload,
   CloudSync,
   CloudUpload,
+  Folder,
+  FolderPen,
   GitBranch,
   GitCommitHorizontal,
   Loader2,
@@ -58,6 +60,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useTabStore } from "@/contexts/tab-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
+import { useAuxTabShown } from "@/hooks/use-aux-tab-active"
 import { useWorkspaceStateStore } from "@/hooks/use-workspace-state-store"
 import { useGitQuickActions } from "@/hooks/use-git-quick-actions"
 import { useImeGuard } from "@/hooks/use-ime-guard"
@@ -65,6 +68,7 @@ import {
   sameFiles,
   useCommitMessageGeneration,
 } from "@/hooks/use-commit-message-generation"
+import { AuxPanelEmptyState } from "@/components/layout/aux-panel-empty-state"
 import { AuxPanelNoFolderEmpty } from "@/components/layout/aux-panel-no-folder-empty"
 import { CommitMessageGenerateButton } from "@/components/layout/commit-message-generate-button"
 import { CommitMessageSettingsDialog } from "@/components/layout/commit-message-settings-dialog"
@@ -606,6 +610,16 @@ export function GitChangesTab() {
   const error =
     workspaceState.health === "degraded" ? workspaceState.error : null
 
+  // Coming on screen runs the actions menu's refresh: the body stays mounted
+  // behind other tabs, and changes the watcher misses would otherwise wait for
+  // a manual refresh. Not while the store's stream is still starting — that
+  // start loads a fresh snapshot itself.
+  useAuxTabShown("changes", () => {
+    void workspaceState.requestResync("git_action:tab_shown", {
+      ifStarted: true,
+    })
+  })
+
   const trackedChanges = useMemo(
     () => changes.filter((change) => !isUntrackedStatus(change.status)),
     [changes]
@@ -856,6 +870,9 @@ export function GitChangesTab() {
 
   // The box grows with its message. `field-sizing: content` does it where the
   // engine has it; elsewhere (older WebKitGTK) it is measured here.
+  // Nothing to commit: the body is the empty-state page and the toolbar loses
+  // its message box (see the render below).
+  const hasChanges = trackedChanges.length > 0 || untrackedChanges.length > 0
   const commitBoxRef = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     const box = commitBoxRef.current
@@ -864,7 +881,9 @@ export function GitChangesTab() {
       return
     box.style.height = "auto"
     box.style.height = `${box.scrollHeight}px`
-  }, [commitMessage])
+    // `hasChanges`: the box is mounted afresh when changes come back, holding
+    // whatever message was typed before the tree went clean.
+  }, [commitMessage, hasChanges])
 
   const commitFiles = useCallback(
     async (rawMessage: string, files: string[]) => {
@@ -1627,6 +1646,105 @@ export function GitChangesTab() {
     )
   }
 
+  // The git operations menu, at the end of the commit toolbar. Not on a
+  // non-repo folder, as the toolbar isn't.
+  const moreMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
+          title={t("actions.moreActions")}
+          aria-label={t("actions.moreActions")}
+        >
+          <MoreHorizontal className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      {/* Blocked like the branch selector's operation list: incoming |
+          outgoing | stash | working tree | refresh. */}
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuItem
+          disabled={gitActions.running}
+          onSelect={gitActions.pull}
+        >
+          <CloudDownload />
+          {tBranch("pullCode")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={gitActions.running}
+          onSelect={gitActions.fetchAll}
+        >
+          <CloudSync />
+          {tBranch("fetchRemoteBranches")}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={handleOpenCommitWindow}>
+          <GitCommitHorizontal />
+          {tBranch("openCommitWindow")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => generation.setSettingsOpen(true)}>
+          <Settings2 />
+          {tGenerate("settingsMenuItem")}
+        </DropdownMenuItem>
+        {/* Wrapped, not passed bare: onSelect hands the handler an Event,
+            which openPushWindow would read as the branch to push. */}
+        <DropdownMenuItem onSelect={() => gitActions.openPushWindow()}>
+          <CloudUpload />
+          {tBranch("pushCode")}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={gitActions.openStashDialog}>
+          <Archive />
+          {tBranch("stashChanges")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={gitActions.openUnstashWindow}>
+          <ArchiveRestore />
+          {tBranch("stashPop")}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {/* Both fan out to the existing file-picker dialog, so neither is
+            a blind bulk write. */}
+        <DropdownMenuItem
+          disabled={untrackedChanges.length === 0}
+          onSelect={() => {
+            void handleAddToVcs({
+              kind: "dir",
+              path: "",
+              name: folderName,
+            })
+          }}
+        >
+          <PlusCircle />
+          {t("actions.addAllToVcs")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          variant="destructive"
+          disabled={trackedChanges.length === 0}
+          onSelect={() => {
+            handleRequestRollback({
+              kind: "dir",
+              path: "",
+              name: folderName,
+            })
+          }}
+        >
+          <Undo2 />
+          {t("actions.rollbackAll")}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => {
+            void workspaceState.requestResync("git_action:manual_refresh")
+          }}
+        >
+          <RefreshCw />
+          {t("actions.refresh")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Toolbar: type a message and commit right here with Enter, or reach the
@@ -1642,7 +1760,25 @@ export function GitChangesTab() {
           1px border-b, so the bottom padding gives that pixel back — with a
           plain `py-1` the 2rem box plus padding filled the whole 2.5rem and the
           border pushed the bar 1px taller than its neighbours. */}
-      {workspaceState.isGitRepo && (
+      {/* A clean tree has nothing to commit, so the message box goes and the
+          band is the automations tab's: which folder, and the git operations
+          that still apply (pull, push, unstash, refresh). */}
+      {workspaceState.isGitRepo && !hasChanges && (
+        <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
+          <Folder
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          <span
+            className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            title={folder.path}
+          >
+            {folderName}
+          </span>
+          {moreMenu}
+        </div>
+      )}
+      {workspaceState.isGitRepo && hasChanges && (
         <div className="flex min-h-10 shrink-0 flex-wrap items-start gap-1 border-b border-border/50 px-2 pt-1 pb-[calc(0.25rem-1px)]">
           {/* Multi-line, because a message is: Enter commits, Shift+Enter
               starts a new line, and the box grows to about six lines before it
@@ -1687,102 +1823,7 @@ export function GitChangesTab() {
             onStop={stopGeneration}
             className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
           />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
-                title={t("actions.moreActions")}
-                aria-label={t("actions.moreActions")}
-              >
-                <MoreHorizontal className="size-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            {/* Blocked like the branch selector's operation list: incoming |
-                outgoing | stash | working tree | refresh. */}
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuItem
-                disabled={gitActions.running}
-                onSelect={gitActions.pull}
-              >
-                <CloudDownload />
-                {tBranch("pullCode")}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={gitActions.running}
-                onSelect={gitActions.fetchAll}
-              >
-                <CloudSync />
-                {tBranch("fetchRemoteBranches")}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={handleOpenCommitWindow}>
-                <GitCommitHorizontal />
-                {tBranch("openCommitWindow")}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() => generation.setSettingsOpen(true)}
-              >
-                <Settings2 />
-                {tGenerate("settingsMenuItem")}
-              </DropdownMenuItem>
-              {/* Wrapped, not passed bare: onSelect hands the handler an Event,
-                  which openPushWindow would read as the branch to push. */}
-              <DropdownMenuItem onSelect={() => gitActions.openPushWindow()}>
-                <CloudUpload />
-                {tBranch("pushCode")}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={gitActions.openStashDialog}>
-                <Archive />
-                {tBranch("stashChanges")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={gitActions.openUnstashWindow}>
-                <ArchiveRestore />
-                {tBranch("stashPop")}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              {/* Both fan out to the existing file-picker dialog, so neither is
-                  a blind bulk write. */}
-              <DropdownMenuItem
-                disabled={untrackedChanges.length === 0}
-                onSelect={() => {
-                  void handleAddToVcs({
-                    kind: "dir",
-                    path: "",
-                    name: folderName,
-                  })
-                }}
-              >
-                <PlusCircle />
-                {t("actions.addAllToVcs")}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                variant="destructive"
-                disabled={trackedChanges.length === 0}
-                onSelect={() => {
-                  handleRequestRollback({
-                    kind: "dir",
-                    path: "",
-                    name: folderName,
-                  })
-                }}
-              >
-                <Undo2 />
-                {t("actions.rollbackAll")}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onSelect={() => {
-                  void workspaceState.requestResync("git_action:manual_refresh")
-                }}
-              >
-                <RefreshCw />
-                {t("actions.refresh")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {moreMenu}
           {/* Enter commits more than the tracked changes once untracked files
               were picked for the message, so that is said here — on a line of
               its own under the box, where the panel's whole width fits it. */}
@@ -1829,27 +1870,22 @@ export function GitChangesTab() {
       {workspaceState.degraded && (
         <WorkspaceDegradedBanner onRetry={workspaceState.restart} />
       )}
-      <ScrollArea className="flex-1 min-h-0" x="scroll">
-        {trackedChanges.length === 0 && untrackedChanges.length === 0 ? (
-          !workspaceState.isGitRepo ? (
-            <div className="flex flex-col items-center justify-center h-full gap-1 p-6 text-center">
-              <GitBranch
-                className="size-5 text-muted-foreground/60"
-                aria-hidden
-              />
-              <p className="text-sm font-medium">{t("notAGitRepoTitle")}</p>
-              <p className="text-xs text-muted-foreground">
-                {t("notAGitRepoHint")}
-              </p>
-            </div>
-          ) : (
-            <div className="flex items-center justify-center h-full p-4">
-              <p className="text-xs text-muted-foreground text-center">
-                {t("noChanges")}
-              </p>
-            </div>
-          )
+      {!hasChanges ? (
+        !workspaceState.isGitRepo ? (
+          <AuxPanelEmptyState
+            icon={GitBranch}
+            title={t("notAGitRepoTitle")}
+            hint={t("notAGitRepoHint")}
+          />
         ) : (
+          <AuxPanelEmptyState
+            icon={FolderPen}
+            title={t("noChanges")}
+            hint={t("noChangesHint")}
+          />
+        )
+      ) : (
+        <ScrollArea className="flex-1 min-h-0" x="scroll">
           <div className="space-y-2 pb-2">
             {trackedChanges.length > 0 && (
               <section className="space-y-1">
@@ -2100,8 +2136,8 @@ export function GitChangesTab() {
               </section>
             )}
           </div>
-        )}
-      </ScrollArea>
+        </ScrollArea>
+      )}
 
       <Dialog
         open={Boolean(directoryGitActionType && directoryGitActionTarget)}

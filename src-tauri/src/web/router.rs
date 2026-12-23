@@ -13,10 +13,48 @@ use crate::web::handlers::files::UPLOAD_MAX_BYTES;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
+use super::relay_guard::RequestChannel;
 use super::shutdown::ShutdownSignal;
 use super::{auth, handlers, ws};
 use crate::app_state::AppState;
 use tracing::Instrument;
+
+/// Body limit of `upload_attachment`. `UPLOAD_MAX_BYTES` is the *file
+/// payload* limit; the raw multipart body also carries boundary markers, the
+/// `Content-Disposition` headers, and the `session_id` field — ~256-512 bytes
+/// of overhead. Without a limit of its own, axum's default 2MiB body limit
+/// would reject anything bigger before the handler ever sees a chunk. Padded
+/// by 64KiB so the handler's own chunk-summing check (in `files.rs`) stays the
+/// authoritative size boundary.
+pub const UPLOAD_ATTACHMENT_BODY_LIMIT: usize = UPLOAD_MAX_BYTES as usize + 64 * 1024;
+
+/// Body limit of `background_set`. A 64MiB image becomes ~85.4MiB once
+/// base64-encoded and wrapped in the JSON envelope; axum's default 2MiB body
+/// limit would 413 any real photo before the handler runs. This covers the
+/// advertised ceiling; `backgrounds::validate_background` stays the
+/// authoritative size boundary on the decoded bytes.
+///
+/// Every limit here that is not a `shellUpload` route must stay within what
+/// the relay Shell's service worker forwards (`SW_MAX_REQUEST_BODY`); a test
+/// in `relay_guard` holds every route to that.
+pub const BACKGROUND_SET_BODY_LIMIT: usize = 96 * 1024 * 1024;
+
+/// What one instance of the app router is built from.
+pub struct AppRouterConfig {
+    pub state: Arc<AppState>,
+    /// The access check every protected route and WebSocket takes.
+    pub auth: auth::WebAuth,
+    pub static_dir: std::path::PathBuf,
+    /// Ends this router's live WebSockets. Each router has its own: stopping
+    /// the web service must not end the sockets a relay tunnel carries, nor
+    /// the other way round.
+    pub shutdown_signal: Arc<ShutdownSignal>,
+    /// Codeg Web's SRN sign-in; `None` answers "not enabled".
+    pub srn_web: Option<Arc<crate::srn::web::SrnWeb>>,
+    /// Inserted into every request, so handlers can tell a direct-access
+    /// browser from a device that came in through a relay.
+    pub channel: RequestChannel,
+}
 
 /// Token-only authentication: the desktop app's web service and the tests.
 pub fn build_router(
@@ -59,18 +97,43 @@ pub fn build_router_with_srn(
     shutdown_signal: Arc<ShutdownSignal>,
     srn_web: Option<Arc<crate::srn::web::SrnWeb>>,
 ) -> Router {
+    // The direct-access listener is up from here: its unused-hour count
+    // (and the device sweeps) follow this router's lifetime.
+    super::direct_devices::DirectDevices::global().note_listener(&state.db.conn, &shutdown_signal);
+    build_app_router(AppRouterConfig {
+        state,
+        auth: auth::WebAuth {
+            token,
+            proxy: proxy_auth,
+        },
+        static_dir,
+        shutdown_signal,
+        srn_web,
+        channel: RequestChannel::Direct,
+    })
+}
+
+/// The app router: the API, the event WebSocket, the static pages. The web
+/// service (direct access) and every relay tunnel each build their own from
+/// the same runtime; see `web::runtime::build_relay_router` for the relay's.
+pub fn build_app_router(config: AppRouterConfig) -> Router {
+    let AppRouterConfig {
+        state,
+        auth: web_auth,
+        static_dir,
+        shutdown_signal,
+        srn_web,
+        channel,
+    } = config;
+
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
 
-    let web_auth = auth::WebAuth {
-        token: token.clone(),
-        proxy: proxy_auth,
-    };
     let web_auth_for_ws = web_auth.clone();
     let web_auth_for_srn = web_auth.clone();
-    let token_for_cli_hello = token.clone();
+    let token_for_cli_hello = web_auth.token.clone();
 
     let api = Router::new()
         .route("/health", post(health_check))
@@ -330,6 +393,10 @@ pub fn build_router_with_srn(
         .route(
             "/update_conversation_pinned",
             post(handlers::conversations::update_conversation_pinned),
+        )
+        .route(
+            "/mark_conversation_read",
+            post(handlers::conversations::mark_conversation_read),
         )
         .route(
             "/delete_conversation",
@@ -1075,16 +1142,9 @@ pub fn build_router_with_srn(
         )
         .route(
             "/upload_attachment",
-            // `UPLOAD_MAX_BYTES` is the *file payload* limit; the raw
-            // multipart body also carries boundary markers, the
-            // `Content-Disposition` headers, and the `session_id` field —
-            // ~256-512 bytes of overhead. Without this layer, axum's default
-            // 2MiB `DefaultBodyLimit` would reject anything bigger before our
-            // handler ever sees a chunk. Pad by 64KiB so the handler's own
-            // chunk-summing check (in `files.rs`) stays the authoritative
-            // size boundary.
+            // See `UPLOAD_ATTACHMENT_BODY_LIMIT`.
             post(handlers::files::upload_attachment)
-                .layer(DefaultBodyLimit::max(UPLOAD_MAX_BYTES as usize + 64 * 1024)),
+                .layer(DefaultBodyLimit::max(UPLOAD_ATTACHMENT_BODY_LIMIT)),
         )
         // ─── Workspace files (web upload/download) ───
         //
@@ -1292,6 +1352,29 @@ pub fn build_router_with_srn(
         .route("/harness_prompt", post(handlers::harness::harness_prompt))
         .route("/harness_blob", post(handlers::harness::harness_blob))
         .route("/srn_asset", post(handlers::harness::srn_asset))
+        // ─── SpaceRing account (this Codeg's, both runtimes; refused through a relay but the summary) ───
+        .route("/srn_account", post(handlers::srn_account::srn_account))
+        .route(
+            "/srn_account_summary",
+            post(handlers::srn_account::srn_account_summary),
+        )
+        .route(
+            "/srn_check_online",
+            post(handlers::srn_account::srn_check_online),
+        )
+        .route(
+            "/srn_cancel_sign_in",
+            post(handlers::srn_account::srn_cancel_sign_in),
+        )
+        .route("/srn_sign_out", post(handlers::srn_account::srn_sign_out))
+        .route(
+            "/srn_instance_begin_login",
+            post(handlers::srn_account::srn_instance_begin_login),
+        )
+        .route(
+            "/srn_instance_complete",
+            post(handlers::srn_account::srn_instance_complete),
+        )
         // ─── Harness MCP installs and the record of what was installed ───
         .route(
             "/harness_mcp_plan",
@@ -1547,6 +1630,10 @@ pub fn build_router_with_srn(
         .route(
             "/acp_list_connections",
             post(handlers::acp::acp_list_connections),
+        )
+        .route(
+            "/get_inbox_summary",
+            post(handlers::acp::get_inbox_summary),
         )
         .route(
             "/acp_get_session_snapshot",
@@ -2011,6 +2098,141 @@ pub fn build_router_with_srn(
             "/probe_web_service_port",
             post(handlers::web_server::probe_web_service_port),
         )
+        .route(
+            "/web_service_online_clients",
+            post(handlers::web_server::web_service_online_clients),
+        )
+        // ─── Direct access devices ───
+        // Each browser's own token; refused through a relay like the rest of
+        // direct access (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
+        .route(
+            "/direct_devices_list",
+            post(handlers::direct_devices::direct_devices_list),
+        )
+        .route(
+            "/direct_devices_register",
+            post(handlers::direct_devices::direct_devices_register),
+        )
+        .route(
+            "/direct_devices_remove",
+            post(handlers::direct_devices::direct_devices_remove),
+        )
+        .route(
+            "/direct_devices_remove_all",
+            post(handlers::direct_devices::direct_devices_remove_all),
+        )
+        // Pairing by scanning the "Add device" dialog's code: the dialog's
+        // hold on it, and the person's answers to the devices that scanned.
+        .route(
+            "/direct_devices_pairing_start",
+            post(handlers::direct_devices::direct_devices_pairing_start),
+        )
+        .route(
+            "/direct_devices_pairing_cancel",
+            post(handlers::direct_devices::direct_devices_pairing_cancel),
+        )
+        .route(
+            "/direct_devices_list_approvals",
+            post(handlers::direct_devices::direct_devices_list_approvals),
+        )
+        .route(
+            "/direct_devices_decide_approval",
+            post(handlers::direct_devices::direct_devices_decide_approval),
+        )
+        // ─── The Codeg app adding its other way in ───
+        // A phone that came in one way (directly, or through a relay) gets
+        // the other for itself, in the same device group
+        // (`web::device_groups`). `direct-route` is called through a relay,
+        // the one exception to direct access being refused there.
+        .route(
+            "/native/direct-route",
+            post(handlers::native_routes::direct_route),
+        )
+        .route(
+            "/native/relay-route",
+            post(handlers::native_routes::relay_route),
+        )
+        .route("/native/group", post(handlers::native_routes::group))
+        .route("/native/forget", post(handlers::native_routes::forget))
+        // ─── Relay access ───
+        // Every one is refused when the request itself came in through a
+        // relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
+        .route("/relay_get_status", post(handlers::relay::relay_get_status))
+        .route(
+            "/relay_set_srn_enabled",
+            post(handlers::relay::relay_set_srn_enabled),
+        )
+        .route(
+            "/relay_set_srn_region",
+            post(handlers::relay::relay_set_srn_region),
+        )
+        .route(
+            "/relay_refresh_srn_regions",
+            post(handlers::relay::relay_refresh_srn_regions),
+        )
+        .route(
+            "/relay_measure_srn_regions",
+            post(handlers::relay::relay_measure_srn_regions),
+        )
+        .route(
+            "/relay_get_srn_account_auto_approve",
+            post(handlers::relay::relay_get_srn_account_auto_approve),
+        )
+        .route(
+            "/relay_set_srn_account_auto_approve",
+            post(handlers::relay::relay_set_srn_account_auto_approve),
+        )
+        .route("/relay_add_own", post(handlers::relay::relay_add_own))
+        .route("/relay_update_own", post(handlers::relay::relay_update_own))
+        .route("/relay_remove_own", post(handlers::relay::relay_remove_own))
+        .route(
+            "/relay_start_pairing",
+            post(handlers::relay::relay_start_pairing),
+        )
+        .route(
+            "/relay_cancel_pairing",
+            post(handlers::relay::relay_cancel_pairing),
+        )
+        .route(
+            "/relay_list_devices",
+            post(handlers::relay::relay_list_devices),
+        )
+        .route(
+            "/relay_rename_device",
+            post(handlers::relay::relay_rename_device),
+        )
+        .route(
+            "/relay_remove_device",
+            post(handlers::relay::relay_remove_device),
+        )
+        .route(
+            "/relay_list_approvals",
+            post(handlers::relay::relay_list_approvals),
+        )
+        .route(
+            "/relay_decide_approval",
+            post(handlers::relay::relay_decide_approval),
+        )
+        .route(
+            "/relay_reset_identity",
+            post(handlers::relay::relay_reset_identity),
+        )
+        // ─── Push to paired devices ───
+        // Only for a request from a device: through a relay tunnel, or with
+        // a direct-access device token (the Codeg app's native push); the
+        // handlers answer 403 to anyone else. Web Push (`push_vapid_key`,
+        // `push_subscribe`) is for relay devices alone. Not under `relay_*`,
+        // which the tunnel refuses.
+        .route("/push_get_status", post(handlers::push::push_get_status))
+        .route("/push_vapid_key", post(handlers::push::push_vapid_key))
+        .route("/push_subscribe", post(handlers::push::push_subscribe))
+        .route(
+            "/push_native_subscribe",
+            post(handlers::push::push_native_subscribe),
+        )
+        .route("/push_unsubscribe", post(handlers::push::push_unsubscribe))
+        .route("/push_settings", post(handlers::push::push_settings))
+        .route("/push_test", post(handlers::push::push_test))
         .route(
             "/check_app_update",
             post(handlers::web_server::check_app_update),
@@ -2477,13 +2699,9 @@ pub fn build_router_with_srn(
         )
         .route(
             "/background_set",
-            // A 64MiB image becomes ~85.4MiB once base64-encoded and wrapped in
-            // the JSON envelope; axum's default 2MiB `DefaultBodyLimit` would
-            // 413 any real photo before the handler runs. Raise it to cover the
-            // advertised ceiling; `backgrounds::validate_background` stays the
-            // authoritative size boundary on the decoded bytes.
+            // See `BACKGROUND_SET_BODY_LIMIT`.
             post(handlers::background::background_set)
-                .layer(DefaultBodyLimit::max(96 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(BACKGROUND_SET_BODY_LIMIT)),
         )
         .route(
             "/background_clear",
@@ -2761,6 +2979,15 @@ pub fn build_router_with_srn(
             "/get_system_language_settings",
             post(handlers::system_settings::get_system_language_settings),
         )
+        // The Codeg app pairing over direct access: finding which address
+        // reaches this Codeg, then presenting the scanned pairing code (the
+        // code is the credential) and waiting for the person's answer.
+        // Refused through a relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
+        .route(
+            "/direct/pair",
+            get(handlers::direct_devices::direct_pair_probe)
+                .post(handlers::direct_devices::direct_pair),
+        )
         // The CLI's challenge, answered before any token is sent; signed with
         // the main token here (no port: a proxy may hide it).
         .merge(crate::cli_run::http::public_routes(
@@ -2919,6 +3146,10 @@ pub fn build_router_with_srn(
         .layer(middleware::from_fn(
             crate::web::browser_bridge::route_by_host,
         ))
+        // Which way the request came in, for every handler (the event
+        // WebSocket counts only direct-access browsers). Outermost, so nothing
+        // inside can run without it.
+        .layer(Extension(channel))
 }
 
 /// Only `/_next/static/` is fingerprinted: a new build puts its scripts and
@@ -2949,16 +3180,35 @@ async fn static_cache_control(
     response
 }
 
-async fn health_check() -> impl IntoResponse {
+async fn health_check(Extension(state): Extension<Arc<AppState>>) -> impl IntoResponse {
     // Include the running version so the upgrade UI can confirm — using only a
     // local signal — that a restart actually landed on the new version (and
     // wasn't auto-rolled-back by the supervisor) without depending on the
     // remote update manifest.
-    Json(serde_json::json!({
+    //
+    // `nativeContract`: the version of the contract between this computer's
+    // `/mobile` page and the Codeg mobile app, which shows the page in its
+    // WebView (`apps/codeg-mobile`, `codeg_mobile_core::NATIVE_CONTRACT`).
+    // The app refuses a computer that reports none, or a lower one.
+    //
+    // `relayHostId`: this computer's relay identity, when it has one, so the
+    // app can tell that a computer it reaches directly is one it also paired
+    // through a relay (`web::device_groups`). Only callers already let in
+    // see it, and it is no secret to them: the relay pairing link has it.
+    let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
-    }))
+        "nativeContract": NATIVE_CONTRACT,
+    });
+    if let Some(host_id) = handlers::direct_devices::relay_host_id(&state) {
+        body["relayHostId"] = serde_json::Value::String(host_id);
+    }
+    Json(body)
 }
+
+/// See `health_check`. Raised together with `codeg_mobile_core::NATIVE_CONTRACT`
+/// when the page starts relying on something new from the app.
+const NATIVE_CONTRACT: u32 = 1;
 
 async fn api_not_found(uri: axum::http::Uri) -> impl IntoResponse {
     // A mistyped frame resource URL carries a capability: never logged.
@@ -2972,4 +3222,73 @@ async fn api_not_found(uri: axum::http::Uri) -> impl IntoResponse {
             "message": format!("API endpoint '{}' is not available in web mode", command),
         })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::web::relay_guard::is_relay_forbidden;
+
+    const ROUTER: &str = include_str!("router.rs");
+
+    /// Each `(module, name)` is the route `/api/<name>`, answered by
+    /// `handlers::<module>::<name>`.
+    fn assert_routed(routes: &[(&str, &str)]) {
+        for (module, name) in routes {
+            assert!(
+                ROUTER.contains(&format!("\"/{name}\"")),
+                "`{name}` has no route"
+            );
+            assert!(
+                ROUTER.contains(&format!("handlers::{module}::{name})")),
+                "`/{name}` is not answered by handlers::{module}::{name}"
+            );
+        }
+    }
+
+    /// Push serves requests from devices, those that came in through a
+    /// relay tunnel among them, so the tunnel must let it through. (Direct
+    /// access reaches every route; the handlers tell the devices apart.)
+    #[test]
+    fn push_routes_are_reachable_through_a_relay() {
+        let names = [
+            "push_get_status",
+            "push_vapid_key",
+            "push_subscribe",
+            "push_native_subscribe",
+            "push_unsubscribe",
+            "push_settings",
+            "push_test",
+        ];
+        assert_routed(&names.map(|name| ("push", name)));
+        for name in names {
+            assert!(
+                !is_relay_forbidden(&format!("/api/{name}")),
+                "`{name}` must be reachable through a relay"
+            );
+        }
+    }
+
+    /// Managing direct access, or the SpaceRing region, is never done from a
+    /// device that came in through a relay.
+    #[test]
+    fn direct_device_and_region_routes_are_refused_through_a_relay() {
+        let routes = [
+            ("direct_devices", "direct_devices_list"),
+            ("direct_devices", "direct_devices_register"),
+            ("direct_devices", "direct_devices_remove"),
+            ("direct_devices", "direct_devices_remove_all"),
+            ("relay", "relay_set_srn_region"),
+            ("relay", "relay_refresh_srn_regions"),
+            ("relay", "relay_measure_srn_regions"),
+            ("relay", "relay_get_srn_account_auto_approve"),
+            ("relay", "relay_set_srn_account_auto_approve"),
+        ];
+        assert_routed(&routes);
+        for (_, name) in routes {
+            assert!(
+                is_relay_forbidden(&format!("/api/{name}")),
+                "`{name}` must be refused through a relay"
+            );
+        }
+    }
 }

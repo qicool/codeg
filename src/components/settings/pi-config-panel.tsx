@@ -1338,7 +1338,7 @@ export function PiConfigPanel({
               value={model}
               onChange={setModel}
               state={providerModels}
-              placeholder="claude-sonnet-5-5"
+              placeholder="claude-sonnet-5-6"
               disabled={savingCreds || loadingCreds}
             />
           </div>
@@ -1412,7 +1412,7 @@ export function PiConfigPanel({
                           }
                           aria-pressed={active}
                           className={cn(
-                            "rounded-full border px-2 py-0.5 font-mono text-2xs transition-colors",
+                            "rounded-4xl border px-2 py-0.5 font-mono text-2xs transition-colors",
                             active
                               ? "border-primary/40 bg-primary/10 text-foreground"
                               : "border-border text-muted-foreground hover:bg-muted"

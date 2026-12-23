@@ -419,6 +419,21 @@ pub struct SessionState {
     /// Kiro has said nothing yet. Backend-internal — not serialized.
     pub kiro_reasoning: Option<crate::acp::types::KiroReasoning>,
 
+    /// TRAE CLI only: whether the session runs its model's max (long-context)
+    /// backend variant, which the composer's Max Mode switch shows and which
+    /// TRAE's `configOptions` do not carry (see
+    /// `acp::connection::TRAE_MAX_MODE_OPTION_ID`). Set by each establishment
+    /// and each switch; cleared whenever the model in force has no such
+    /// variant. Backend-internal — not serialized.
+    pub trae_max_mode: bool,
+
+    /// TRAE CLI only: the session-model ids the establishing answer lists in
+    /// its legacy `models.availableModels` (`<model>/<effort>`,
+    /// `<model>/max/<effort>`) — the only ids its `session/set_model` acts on:
+    /// it answers any other with `{}` and changes nothing. Empty when the
+    /// answer listed none. Backend-internal — not serialized.
+    pub trae_session_model_ids: Vec<String>,
+
     /// pi only: the session prelude pi-acp reports as `_meta.piAcp.startupInfo`
     /// on `session/new`, held until the matching `agent_message_chunk` arrives
     /// so that chunk can be recognized and dropped instead of rendering as the
@@ -696,6 +711,16 @@ pub struct SessionState {
     /// answer, is never recorded, so its placeholder row still settles.
     /// Backend-only.
     pub antigravity_answered_interactions: BTreeSet<String>,
+
+    /// Call ids of `agy acp` `ask_question` elicitations whose synthesized
+    /// answered card has already been emitted via `handle_elicitation_request`.
+    /// `agy acp` follows its RPC reply with trailing `tool_call_update` frames
+    /// (`in_progress` and `completed`, with `rawOutput: null`) that would
+    /// regress the card status or overwrite its trimmed input/output, so live
+    /// updates for ids in this set are dropped until a terminal update
+    /// (`Completed | Failed`), a fresh wire `SessionUpdate::ToolCall` for the
+    /// same id, or turn end clears the id. Backend-only.
+    pub antigravity_answered_elicitations: BTreeSet<String>,
 
     /// Whether the adapter on this connection is antigravity-acp, so that its
     /// `interaction_<hex>` questions are bridged into the question card
@@ -1111,6 +1136,8 @@ impl SessionState {
             atlas_context_model: None,
             grok_catalog_broadcast: None,
             kiro_reasoning: None,
+            trae_max_mode: false,
+            trae_session_model_ids: Vec::new(),
             pi_startup_banner: None,
             asserted_config_values: BTreeMap::new(),
             agent_chosen_config_values: BTreeMap::new(),
@@ -1151,6 +1178,7 @@ impl SessionState {
             feedback_tool_available: false,
             result_tool_available: false,
             antigravity_answered_interactions: BTreeSet::new(),
+            antigravity_answered_elicitations: BTreeSet::new(),
             antigravity_interactions: agent_type == AgentType::Antigravity,
             antigravity_skip_cancels_turn: false,
             antigravity_sessions_dir: None,
@@ -1861,6 +1889,7 @@ impl SessionState {
                 self.live_message = None;
                 self.active_tool_calls.clear();
                 self.qoder_ask_replies.clear();
+                self.antigravity_answered_elicitations.clear();
                 self.permission_matched_calls.clear();
                 // The turn's user prompt is no longer "in flight" — the
                 // assistant reply is done and the transcript is the source of
@@ -2194,9 +2223,9 @@ impl SessionState {
                     // snapshot taken before `TurnComplete` must not hand it to
                     // an attaching client as one (the frontend reducer drops it
                     // the same way for the clients already watching).
-                    if record.echoed_in_reply && record.severity == "error" {
+                    if let Some(echo) = record.echo().filter(|_| record.severity == "error") {
                         if let Some(live) = self.live_message.as_mut() {
-                            drop_echoed_failure_text(&mut live.content, &record.title, false);
+                            drop_echoed_failure_text(&mut live.content, echo, false);
                         }
                     }
                     // A terminal record told during the turn closes it: the
@@ -2259,6 +2288,7 @@ impl SessionState {
             AcpEvent::TurnRetrying {
                 message,
                 echoed_in_reply: true,
+                echoed_text,
                 ..
             } => {
                 // The banner itself stays out of the snapshot (below), but the
@@ -2266,7 +2296,8 @@ impl SessionState {
                 // way as a terminal record's echo, and as the frontend reducer
                 // does for the clients already watching.
                 if let Some(live) = self.live_message.as_mut() {
-                    drop_echoed_failure_text(&mut live.content, message, true);
+                    let echo = echoed_text.as_deref().unwrap_or(message);
+                    drop_echoed_failure_text(&mut live.content, echo, true);
                 }
             }
             AcpEvent::ClaudeSdkMessage { .. }
@@ -2426,6 +2457,7 @@ impl SessionState {
         self.live_message = None;
         self.active_tool_calls.clear();
         self.qoder_ask_replies.clear();
+        self.antigravity_answered_elicitations.clear();
         self.permission_matched_calls.clear();
         true
     }
@@ -3079,7 +3111,7 @@ pub fn owner_composes_prompts(owner_window_label: &str) -> bool {
         && !owner_window_label.starts_with("chat_channel:")
 }
 
-/// `content` without the failure account `title` a reply chunk told (see
+/// `content` without the failure account `echo` a reply chunk told (see
 /// `SessionFailureRecord::echoed_in_reply`): its LAST occurrence in the last
 /// main-thread text block is cut out — anything the agent appended after it
 /// (Antigravity's citation notice) stays — and the block goes once nothing is
@@ -3093,11 +3125,11 @@ pub fn owner_composes_prompts(owner_window_label: &str) -> bool {
 /// The frontend's `dropEchoedFailureText` is the same rule; keep them in step.
 fn drop_echoed_failure_text(
     content: &mut Vec<LiveContentBlock>,
-    title: &str,
+    echo: &str,
     continued: bool,
 ) -> bool {
-    let title = title.trim();
-    if title.is_empty() {
+    let echo = echo.trim();
+    if echo.is_empty() {
         return false;
     }
     let Some(index) = content.iter().rposition(|block| {
@@ -3114,11 +3146,11 @@ fn drop_echoed_failure_text(
     let LiveContentBlock::Text { text, .. } = &mut content[index] else {
         return false;
     };
-    let Some(at) = text.rfind(title) else {
+    let Some(at) = text.rfind(echo) else {
         return false;
     };
     let before = text[..at].trim_end();
-    let after = text[at + title.len()..].trim_start();
+    let after = text[at + echo.len()..].trim_start();
     let rest = match (before.is_empty(), after.is_empty()) {
         (true, _) => after.to_string(),
         (false, true) => before.to_string(),
@@ -3606,6 +3638,7 @@ mod tests {
                     actions: vec!["retry".into()],
                     resolved: false,
                     echoed_in_reply: false,
+                    echoed_text: None,
                 },
             }
         }
@@ -4032,6 +4065,7 @@ mod tests {
                 actions: Vec::new(),
                 resolved: false,
                 echoed_in_reply: echoed,
+                echoed_text: None,
             },
         };
         let texts = |s: &SessionState| -> Vec<String> {
@@ -4086,6 +4120,22 @@ mod tests {
         s.apply_event(&text("Let me look.Not eligible.\n\nSources: x"));
         s.apply_event(&failure("a:3", true));
         assert_eq!(texts(&s), vec!["Let me look.\n\nSources: x".to_string()]);
+
+        // Streamed in words that are not the title: those go.
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.turn_in_flight = true;
+        s.apply_event(&text("Let me look."));
+        s.apply_event(&text("\n⚠ Error 403, Message: Not eligible.\n"));
+        let mut told_raw = failure("a:4", true);
+        if let AcpEvent::SessionFailure { record } = &mut told_raw {
+            record.echoed_text = Some("⚠ Error 403, Message: Not eligible.".into());
+        }
+        s.apply_event(&told_raw);
+        assert_eq!(texts(&s), vec!["Let me look.".to_string()]);
+        assert_eq!(lines(&s), vec!["Not eligible.".to_string()]);
     }
 
     /// The failure a terminal record told during the turn outlives its
@@ -4105,6 +4155,7 @@ mod tests {
                 actions: vec!["retry".into()],
                 resolved: false,
                 echoed_in_reply: false,
+                echoed_text: None,
             },
         };
         let turn_complete = || AcpEvent::TurnComplete {
@@ -4162,6 +4213,7 @@ mod tests {
             max_retries: Some(3),
             retry_delay_ms: Some(2_000),
             echoed_in_reply: echoed,
+            echoed_text: None,
         };
         let texts = |s: &SessionState| -> Vec<String> {
             s.live_message
@@ -4218,6 +4270,7 @@ mod tests {
                     actions: vec!["new_session".into()],
                     resolved: false,
                     echoed_in_reply: false,
+                    echoed_text: None,
                 },
             }
         }
@@ -4280,6 +4333,7 @@ mod tests {
                     actions: vec![],
                     resolved: false,
                     echoed_in_reply: false,
+                    echoed_text: None,
                 },
             }
         }

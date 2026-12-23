@@ -23,8 +23,29 @@
 # `tauri-runtime` feature: the server build (`codeg-server`, without that
 # feature) must not contain tauri at all.
 #
-# Checks the normal and build dependencies (not dev-dependencies) of every
-# target platform, so a macOS- or Windows-only edge is caught on Linux too.
+# The relay (`apps/codeg-relay`) and its protocol crate
+# (`crates/codeg-relay-proto`) are released on their own and are meant to be
+# movable to a repository of their own: they reach no other codeg crate. The
+# protocol crate is pure (codecs, Noise, signatures), linked into the app as
+# well as the relay, and stays free of any runtime: no tokio, no axum, no
+# database, no tauri. The relay is a web server (axum, tokio) but has no
+# database and no tauri.
+#
+# The push gateway (`apps/codeg-push`) is released on its own like the relay
+# and reaches no other workspace package at all: it only seals tokens and
+# forwards ciphertext to APNs and FCM. No database, no tauri. Nothing depends
+# on it but the app's package, as a dev-dependency of its end-to-end tests
+# (`tests/push_e2e.rs`, which also drive the phone's `codeg-mobile-core`):
+# neither the desktop nor the server build contains the gateway or the
+# phone's core.
+#
+# The Device side of the relay protocol (`crates/codeg-relay-client`) is
+# linked into the mobile app (iOS, Android): it builds on the protocol crate
+# (and may use `codeg-base`) and reaches no other codeg crate, no web
+# server, no database and no tauri.
+#
+# Checks the normal and build dependencies (not dev-dependencies, but for who
+# may use the gateway) of every target platform, so a macOS- or Windows-only edge is caught on Linux too.
 # Only resolves the graph: nothing is compiled.
 #
 # Run from anywhere; CI runs it in the Linux `crates` cell.
@@ -37,6 +58,8 @@ cd "$(dirname "$0")/.."
 mid='codeg(-core|-acp|-work|-harness|-personal-agent)? v'
 forbidden="^($mid|tauri|wry v|axum|sea-orm)"
 forbidden_with_sea_orm="^($mid|tauri|wry v|axum)"
+# Every codeg crate other than the relay's own two.
+other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|push))? v'
 
 status=0
 
@@ -62,6 +85,59 @@ for pkg in codeg-db-schema codeg-history; do
   check "$pkg" "$forbidden_with_sea_orm"
 done
 
+# The relay and its protocol crate.
+check codeg-relay-proto "^($other_codeg|tauri|wry v|axum|sea-orm|tokio)"
+check codeg-relay "^($other_codeg|tauri|wry v|sea-orm)"
+check codeg-relay-client "^(codeg(-(protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|relay|push))? v|tauri|wry v|axum|sea-orm)"
+
+# The push gateway: no codeg package but itself (its own line starts the
+# tree), no tauri, no database.
+push_tree="$(cargo tree --locked -p codeg-push -e normal,build --target all --prefix none)"
+push_hits="$(grep -E '^(codeg|tauri|wry v|sea-orm)' <<<"$push_tree" | grep -v '^codeg-push v' | sort -u || true)"
+if [ -n "$push_hits" ]; then
+  echo "::error::codeg-push depends on crates it must not reach (see the workspace section of CLAUDE.md):"
+  echo "$push_hits"
+  status=1
+else
+  echo "codeg-push: ok"
+fi
+
+# Who depends on the gateway: through normal or build edges nobody; through a
+# dev edge only the app's package (its end-to-end tests). `-i … --depth 1`
+# lists the gateway and the packages that name it directly.
+push_rdeps="$(cargo tree --locked --workspace -i codeg-push -e normal,build --target all --prefix none --depth 1)"
+push_dev_rdeps="$(cargo tree --locked --workspace -i codeg-push -e normal,build,dev --target all --prefix none --depth 1)"
+push_users="$(grep -v '^codeg-push v' <<<"$push_rdeps" | sort -u || true)"
+push_dev_users="$(grep -Ev '^codeg(-push)? v' <<<"$push_dev_rdeps" | sort -u || true)"
+if [ -n "$push_users$push_dev_users" ]; then
+  echo "::error::only the app's package may depend on codeg-push, and only as a dev-dependency:"
+  printf '%s\n' "$push_users" "$push_dev_users" | grep -v '^$' | sort -u
+  status=1
+else
+  echo "codeg-push dependents: ok"
+fi
+
+# The desktop build (default features) contains neither the gateway nor the
+# phone's core; the server build is checked with its tauri check below.
+desktop_tree="$(cargo tree --locked -p codeg -e normal,build --target all --prefix none)"
+desktop_hits="$(grep -E '^codeg-(push|mobile-core) v' <<<"$desktop_tree" | sort -u || true)"
+if [ -n "$desktop_hits" ]; then
+  echo "::error::the desktop build (codeg) contains test-only packages:"
+  echo "$desktop_hits"
+  status=1
+else
+  echo "codeg (desktop build): ok"
+fi
+
+# The mobile app (`apps/codeg-mobile`, a Tauri app of its own) and its core
+# (`crates/codeg-mobile-core`, the loopback proxy, free of Tauri so the
+# crates cell tests it) reach no codeg crate but the relay's device side
+# (`codeg-relay-client`, `codeg-relay-proto`): the app shows each computer's
+# own page and never links the computer's code (nor the relay server's).
+mobile_other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|relay|push))? v'
+check codeg-mobile-core "^($mobile_other_codeg|tauri|wry v|axum|sea-orm)"
+check codeg-mobile "^($mobile_other_codeg|axum|sea-orm)"
+
 # The middle layer: no edge upward or sideways. Each pattern is what the
 # crate must not reach (its own line in `cargo tree` starts the tree, so the
 # crate itself is never in its pattern).
@@ -71,11 +147,12 @@ check codeg-work '^codeg(-harness|-personal-agent)? v'
 check codeg-harness '^codeg(-work|-personal-agent)? v'
 check codeg-personal-agent '^codeg(-harness)? v'
 
-# The server build: no tauri anywhere in it.
+# The server build: no tauri anywhere in it, nor the test-only push gateway
+# and phone core.
 server_tree="$(cargo tree --locked -p codeg --no-default-features --features server-bin -e normal,build --target all --prefix none)"
-tauri_hits="$(grep -E '^(tauri|wry v)' <<<"$server_tree" | sort -u || true)"
+tauri_hits="$(grep -E '^(tauri|wry v|codeg-push v|codeg-mobile-core v)' <<<"$server_tree" | sort -u || true)"
 if [ -n "$tauri_hits" ]; then
-  echo "::error::the server build (codeg --no-default-features --features server-bin) contains the desktop runtime:"
+  echo "::error::the server build (codeg --no-default-features --features server-bin) contains the desktop runtime or test-only packages:"
   echo "$tauri_hits"
   status=1
 else

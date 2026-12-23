@@ -2,6 +2,7 @@
 
 import {
   type ReactElement,
+  type ReactNode,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -97,6 +98,7 @@ import { subscribe } from "@/lib/platform"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
+import { useAuxTabShown } from "@/hooks/use-aux-tab-active"
 import { useWorkspaceStateStore } from "@/hooks/use-workspace-state-store"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useImeGuard } from "@/hooks/use-ime-guard"
@@ -754,14 +756,14 @@ function BranchSelector({
     // card border + 4px), flush with each commit's leading push glyph. The
     // All branches view shows just the "Branch" label; a clear button appears
     // for HEAD or a named branch to return to All branches.
-    <div className="-ml-1 flex min-w-0 shrink items-center rounded-full transition-colors hover:bg-foreground/10 has-data-[state=open]:bg-foreground/10">
+    <div className="-ml-1 flex min-w-0 shrink items-center rounded-4xl transition-colors hover:bg-foreground/10 has-data-[state=open]:bg-foreground/10">
       <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
             size="sm"
             className={cn(
-              "h-8 max-w-[12rem] min-w-0 shrink justify-start gap-1.5 rounded-full pl-1 text-sm font-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent",
+              "h-8 max-w-[12rem] min-w-0 shrink justify-start gap-1.5 rounded-4xl pl-1 text-sm font-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent",
               // Selected: the trailing chevron is gone (replaced by the sibling
               // ✕ button), so drop the trailing padding to pr-0.5. The ✕ button's
               // own ~5px of internal padding then leaves a tight ~7px gap from the
@@ -1017,14 +1019,14 @@ function AuthorFilter({
     // control as one pill, mirroring the bottom status-bar branch selector.
     // pl-1 pr-2 matches the branch trigger so the user glyph sits the same 5px
     // inside its pill (13px guide), keeping both selectors' glyphs on one column.
-    <div className="flex min-w-0 shrink items-center rounded-full transition-colors hover:bg-foreground/10 has-data-[state=open]:bg-foreground/10">
+    <div className="flex min-w-0 shrink items-center rounded-4xl transition-colors hover:bg-foreground/10 has-data-[state=open]:bg-foreground/10">
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
             size="sm"
             className={cn(
-              "h-8 max-w-[9rem] min-w-0 shrink justify-start gap-1.5 rounded-full pl-1 text-sm font-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent",
+              "h-8 max-w-[9rem] min-w-0 shrink justify-start gap-1.5 rounded-4xl pl-1 text-sm font-normal hover:bg-transparent aria-expanded:bg-transparent dark:hover:bg-transparent",
               // Selected: chevron gone (replaced by the sibling ✕), so drop the
               // trailing padding to pr-0.5 — matches the branch trigger so the ✕
               // sits the same tight ~7px gap from the author name.
@@ -1198,8 +1200,6 @@ function LogHeader({
   currentBranch,
   selectedBranch,
   onBranchChange,
-  onRefresh,
-  refreshing,
   meName,
   recentAuthors,
   selectedAuthor,
@@ -1207,16 +1207,12 @@ function LogHeader({
   onAuthorChange,
   onRemoveRecent,
   isMobile,
-  gitActions,
-  gitActionsStale,
-  onManageRemotes,
+  actions,
 }: {
   branchList: GitBranchList
   currentBranch: string | null
   selectedBranch: string | null
   onBranchChange: (branch: string | null) => void
-  onRefresh: () => void
-  refreshing: boolean
   meName: string | null
   recentAuthors: string[]
   selectedAuthor: string | null
@@ -1224,10 +1220,8 @@ function LogHeader({
   onAuthorChange: (author: string | null) => void
   onRemoveRecent: (name: string) => void
   isMobile: boolean
-  gitActions: GitQuickActions
-  /** Deferred render still on the PREVIOUS folder — see the call sites. */
-  gitActionsStale: boolean
-  onManageRemotes: () => void
+  /** The actions menu, at the row's end. */
+  actions: ReactNode
 }) {
   // The FILTERS need refs to filter, the actions don't — so an empty branch list
   // hides the two pills, not the whole header. A repo created by `git init` has
@@ -1270,14 +1264,7 @@ function LogHeader({
           />
         </>
       )}
-      <GitActionsMenu
-        actions={gitActions}
-        disabled={gitActionsStale}
-        onManageRemotes={onManageRemotes}
-        onRefresh={onRefresh}
-        refreshing={refreshing}
-        className="-mr-1 ml-auto"
-      />
+      {actions}
     </div>
   )
 }
@@ -1771,6 +1758,14 @@ export function GitLogTab() {
     void refreshCurrentUser()
   }, [fetchLog, refreshCurrentUser])
 
+  // Coming on screen runs the actions menu's refresh: the body stays mounted
+  // behind other tabs, and a commit made in a terminal emits no git event.
+  // Not while a load is already running — which also skips the mount, whose
+  // own fetch is the fresh read — nor outside a repository.
+  useAuxTabShown("git_log", () => {
+    if (isGitRepo && !loading && !refreshing) handleRefresh()
+  })
+
   // Append the next page (older commits) via the backend `skip` offset. Reads
   // live length/flags from refs; a generation mismatch means a page-0 reload
   // (refresh / branch switch) superseded us, so the result is discarded.
@@ -2097,8 +2092,21 @@ export function GitLogTab() {
     return <AuxPanelNoFolderEmpty />
   }
 
-  // The header — and so its actions menu — is live in every branch below, so the
-  // dialog that menu opens has to mount alongside each of them. Saving rewrites
+  // The git operations menu, refresh included, at the end of the filter row.
+  // Inert while the deferred render is still on the previous folder.
+  const actionsMenu = (
+    <GitActionsMenu
+      actions={gitActions}
+      disabled={folderStale}
+      onManageRemotes={() => setManageRemotesOpen(true)}
+      onRefresh={handleRefresh}
+      refreshing={loading || refreshing}
+      className="-mr-1 ml-auto"
+    />
+  )
+
+  // The filter row — and so its actions menu — is live while the log loads as
+  // well, so the dialog that menu opens mounts alongside both. Saving rewrites
   // the repo's remotes, which the log's push status is computed against, so it
   // runs the same refresh as an incoming git event.
   //
@@ -2130,8 +2138,6 @@ export function GitLogTab() {
           currentBranch={currentBranch}
           selectedBranch={selectedBranch}
           onBranchChange={handleBranchChange}
-          onRefresh={handleRefresh}
-          refreshing={loading || refreshing}
           meName={meName}
           recentAuthors={recentAuthors}
           selectedAuthor={selectedAuthor}
@@ -2139,15 +2145,13 @@ export function GitLogTab() {
           onAuthorChange={handleAuthorChange}
           onRemoveRecent={handleRemoveRecent}
           isMobile={isMobile}
-          gitActions={gitActions}
-          gitActionsStale={folderStale}
-          onManageRemotes={() => setManageRemotesOpen(true)}
+          actions={actionsMenu}
         />
         <ScrollArea className="min-h-0 flex-1 px-3 py-3">
           <div className="space-y-4">
             {Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="flex gap-2.5">
-                <Skeleton className="size-6 shrink-0 rounded-full" />
+                <Skeleton className="size-6 shrink-0 rounded-4xl" />
                 <div className="flex-1 space-y-1.5">
                   <Skeleton className="h-3.5 w-3/4" />
                   <Skeleton className="h-2.5 w-1/2" />
@@ -2166,6 +2170,8 @@ export function GitLogTab() {
   }
 
   if (!isGitRepo || notAGitRepo) {
+    // No actions menu here, as there is no filter row: nothing to pull,
+    // fetch or push in a folder that isn't a repository.
     return (
       <ScrollArea className="h-full px-3 py-3">
         <div className="flex flex-col items-center justify-center min-h-full gap-1 p-6 text-center">
@@ -2198,8 +2204,6 @@ export function GitLogTab() {
         currentBranch={currentBranch}
         selectedBranch={selectedBranch}
         onBranchChange={handleBranchChange}
-        onRefresh={handleRefresh}
-        refreshing={loading || refreshing}
         meName={meName}
         recentAuthors={recentAuthors}
         selectedAuthor={selectedAuthor}
@@ -2207,9 +2211,7 @@ export function GitLogTab() {
         onAuthorChange={handleAuthorChange}
         onRemoveRecent={handleRemoveRecent}
         isMobile={isMobile}
-        gitActions={gitActions}
-        gitActionsStale={folderStale}
-        onManageRemotes={() => setManageRemotesOpen(true)}
+        actions={actionsMenu}
       />
       {error ? (
         <ScrollArea className="min-h-0 flex-1 px-3 py-3">

@@ -1640,6 +1640,34 @@ describe("AcpConnectionsProvider failed-turn line", () => {
     ])
   })
 
+  // `agy acp` streams the raw executor error behind a mark, not the words the
+  // line shows.
+  it("takes the place of an account streamed in other words", async () => {
+    const handlers = await promptingOwner()
+    const account = "Requested entity was not found."
+    const raw = `⚠ agent executor error: Error 404, Message: ${account}, Status: NOT_FOUND, Details: []`
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text: `Let me look first.\n${raw}\n`,
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "session_failure",
+      record: {
+        ...failureRecord(1, "error", account),
+        echoed_in_reply: true,
+        echoed_text: raw,
+      },
+    })
+    expect(h.store!.getConnection(TAB)!.liveMessage!.content).toEqual([
+      { type: "text", text: "Let me look first." },
+      { type: "turn_error", message: account, fromAgent: true },
+    ])
+  })
+
   // An AIR adapter's own record carries no such mark: prose that happens to
   // say the same words is the model's, and stays.
   it("keeps reply text an unmarked record merely repeats", async () => {
@@ -11645,6 +11673,23 @@ describe("AcpConnectionsProvider permission answer settlement", () => {
         description: "an extension is still deciding",
       })
     )
+  })
+
+  it("rejects when there is no connection, so a waiting card can fail", async () => {
+    await mountProvider()
+    vi.mocked(acpRespondPermission).mockClear()
+    let thrown: unknown
+    await act(async () => {
+      try {
+        await h.actions!.respondPermission("no-such-tab", "req-1", "allow-once")
+      } catch (e) {
+        thrown = e
+      }
+    })
+    // As `answerQuestion` does: a quiet resolve would leave the card sending.
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message).toContain("no connection")
+    expect(vi.mocked(acpRespondPermission)).not.toHaveBeenCalled()
   })
 
   it("keeps the card on any other failure, as before", async () => {

@@ -48,7 +48,9 @@ export function ForgeAuxTab({
     setRoute("forge")
   }, [folderId, forgeTab, setRoute])
 
-  if (folderId == null) return <AuxPanelNoFolderEmpty />
+  if (folderId == null) {
+    return <AuxPanelNoFolderEmpty />
+  }
 
   return (
     // Keyed by project: another repository is another list, not a page of

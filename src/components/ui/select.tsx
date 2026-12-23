@@ -3,6 +3,7 @@
 import * as React from "react"
 import { Select as SelectPrimitive } from "radix-ui"
 
+import { useOverlaySafeArea } from "@/components/ui/overlay-safe-area"
 import { cn } from "@/lib/utils"
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react"
 
@@ -64,10 +65,12 @@ function SelectContent({
   align = "center",
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
+  const safeArea = useOverlaySafeArea()
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
         data-slot="select-content"
+        collisionBoundary={safeArea}
         data-align-trigger={position === "item-aligned"}
         className={cn(
           "bg-popover text-popover-foreground data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 ring-foreground/5 min-w-36 rounded-2xl shadow-2xl ring-1 duration-100 relative z-50 max-h-(--radix-select-content-available-height) origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto data-[align-trigger=true]:animate-none",
@@ -149,7 +152,7 @@ function SelectItem({
       {badge ? (
         <span className="flex items-center gap-1.5">
           <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
-          <span className="bg-muted text-muted-foreground rounded-full px-1.5 py-px text-[0.625rem] leading-none">
+          <span className="bg-muted text-muted-foreground rounded-4xl px-1.5 py-px text-[0.625rem] leading-none">
             {badge}
           </span>
         </span>

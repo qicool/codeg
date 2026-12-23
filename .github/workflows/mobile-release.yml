@@ -1,0 +1,510 @@
+name: Mobile release
+
+# The Codeg mobile app (`src-tauri/apps/codeg-mobile`, iOS and Android) is
+# versioned and released on its own: `apps/codeg-mobile/tauri.conf.json`
+# carries its version (2.x, not the product version the rest of the
+# workspace shares), and a `mobile-v<version>` tag publishes it.
+#
+# Produces:
+# - Android: a signed APK (+ sha256) on a GitHub Release named
+#   `Codeg Mobile v<version>`, and the AAB as a workflow artifact for Google
+#   Play. Signed with the key of the earlier native app (`app.codeg.android`)
+#   so existing installs upgrade in place.
+# - iOS: an App Store Connect build uploaded to TestFlight (`app.codeg.ios`),
+#   the IPA kept as a workflow artifact.
+#
+# The release is never marked as the repository's latest: Codeg's updater and
+# install scripts read `releases/latest`, which must stay a Codeg release.
+#
+# Secrets:
+# - Android: ANDROID_RELEASE_KEYSTORE_BASE64, ANDROID_RELEASE_STORE_PASSWORD,
+#   ANDROID_RELEASE_KEY_ALIAS, ANDROID_RELEASE_KEY_PASSWORD (the names the
+#   earlier codeg-android repository used); ANDROID_GOOGLE_SERVICES_JSON,
+#   the base64 of the Firebase project's `google-services.json` (with a
+#   client for `app.codeg.android`; `app.codeg.android.dev` too for debug
+#   builds) for push notifications. Never committed: other builds use a
+#   placeholder.
+# - iOS: APPLE_API_ISSUER, APPLE_API_KEY (the key id), APPLE_API_KEY_P8 (the
+#   .p8 private key's contents), and APPLE_TEAM_ID (shared with the desktop
+#   release, same team). Xcode signs
+#   automatically with the App Store Connect API key.
+on:
+  push:
+    tags:
+      - "mobile-v*"
+  # Rehearsal: builds and signs everything a tag would, at the version in
+  # tauri.conf.json, but uploads nothing to TestFlight and creates no release.
+  workflow_dispatch:
+
+env:
+  RUST_BACKTRACE: short
+
+concurrency:
+  group: mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: meta
+        name: Tag must equal the version in apps/codeg-mobile/tauri.conf.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -r '.version' src-tauri/apps/codeg-mobile/tauri.conf.json)
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Cannot read a version for the mobile app (got '${VERSION}')"
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="mobile-v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "${TAG}" != "mobile-v${VERSION}" ]]; then
+              echo "Tag ${TAG} does not match the mobile app's version ${VERSION} (apps/codeg-mobile/tauri.conf.json)"
+              exit 1
+            fi
+          fi
+          # A pre-release version (`2.1.0-rc.1`) is published as a
+          # pre-release.
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "prerelease=${PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Tag commit must be on the default branch
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "${{ github.event.repository.default_branch }}"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "Tag ${GITHUB_REF_NAME} points at a commit that is not on ${{ github.event.repository.default_branch }}"
+            exit 1
+          fi
+
+  android:
+    name: Android (APK + AAB)
+    needs: meta
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Launcher bundle matches its source
+        # The launcher (`apps/codeg-mobile/launcher/`) is committed: the app
+        # build embeds it as is.
+        run: pnpm relay:shell:check
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          # The action's default also asks for `tools`, which current SDK
+          # repositories no longer carry (sdkmanager fails on it). The
+          # runner's preinstalled NDK and platforms are used as they are.
+          packages: platform-tools
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: mobile-release-android
+
+      - name: Restore release signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for value in "$KEYSTORE_BASE64" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD"; do
+            if [[ -z "$value" ]]; then
+              echo "Android release-signing secrets are not configured." >&2
+              exit 1
+            fi
+          done
+          keystore="$RUNNER_TEMP/codeg-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+          properties=src-tauri/apps/codeg-mobile/gen/android/keystore.properties
+          {
+            printf 'storeFile=%s\n' "$keystore"
+            printf 'storePassword=%s\n' "$STORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+          } > "$properties"
+          chmod 600 "$properties"
+
+      - name: Restore the Firebase configuration
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GOOGLE_SERVICES_JSON" ]]; then
+            echo "The Firebase configuration (ANDROID_GOOGLE_SERVICES_JSON) is not configured." >&2
+            exit 1
+          fi
+          target=src-tauri/apps/codeg-mobile/gen/android/app/google-services.json
+          printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode > "$target"
+          # A release must never ship the placeholder: push would be off.
+          project=$(jq -r '.project_info.project_id' "$target")
+          if [[ -z "$project" || "$project" == "null" || "$project" == "codeg-placeholder" ]]; then
+            echo "ANDROID_GOOGLE_SERVICES_JSON is not a Firebase project's configuration." >&2
+            exit 1
+          fi
+          if ! jq -e '.client[] | select(.client_info.android_client_info.package_name == "app.codeg.android")' "$target" > /dev/null; then
+            echo "ANDROID_GOOGLE_SERVICES_JSON has no client for app.codeg.android." >&2
+            exit 1
+          fi
+
+      - name: Build
+        working-directory: src-tauri/apps/codeg-mobile
+        # The runner image sets ANDROID_NDK_LATEST_HOME in the shell; the
+        # `env` expression context only sees variables this file defines.
+        shell: bash
+        run: NDK_HOME="$ANDROID_NDK_LATEST_HOME" pnpm exec tauri android build --ci --apk --aab --target aarch64 armv7 x86_64
+
+      - name: Verify and package
+        id: package
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          outputs=src-tauri/apps/codeg-mobile/gen/android/app/build/outputs
+          source_apk=$(find "$outputs/apk" -name '*-release.apk' | head -n 1)
+          source_aab=$(find "$outputs/bundle" -name '*-release.aab' | head -n 1)
+          test -f "$source_apk"
+          test -f "$source_aab"
+
+          apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          if [[ -z "$apksigner" ]]; then
+            echo "Android apksigner was not found." >&2
+            exit 1
+          fi
+          signature_report=$("$apksigner" verify --verbose --print-certs "$source_apk")
+          printf '%s\n' "$signature_report"
+          if ! grep -Fqx 'Verified using v2 scheme (APK Signature Scheme v2): true' <<< "$signature_report"; then
+            echo "Release APK is not signed with APK Signature Scheme v2." >&2
+            exit 1
+          fi
+
+          aapt="$(dirname "$apksigner")/aapt"
+          badging=$("$aapt" dump badging "$source_apk")
+          version_name=$(sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" <<< "$badging")
+          package_name=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")
+          if [[ "$version_name" != "$VERSION" ]]; then
+            echo "Tag ${TAG} does not match the APK version ${version_name}." >&2
+            exit 1
+          fi
+          if [[ "$package_name" != "app.codeg.android" ]]; then
+            echo "The APK is ${package_name}, not app.codeg.android." >&2
+            exit 1
+          fi
+
+          release_dir="$RUNNER_TEMP/release"
+          mkdir -p "$release_dir"
+          apk="$release_dir/codeg-mobile-${VERSION}-android.apk"
+          aab="$release_dir/codeg-mobile-${VERSION}-android.aab"
+          cp "$source_apk" "$apk"
+          cp "$source_aab" "$aab"
+          (
+            cd "$release_dir"
+            sha256sum "$(basename "$apk")" > "$(basename "$apk").sha256"
+          )
+          {
+            echo "apk=$apk"
+            echo "checksum=$apk.sha256"
+            echo "aab=$aab"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Remove signing material
+        if: always()
+        run: rm -f src-tauri/apps/codeg-mobile/gen/android/keystore.properties "$RUNNER_TEMP/codeg-release.jks" src-tauri/apps/codeg-mobile/gen/android/app/google-services.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codeg-mobile-android
+          path: |
+            ${{ steps.package.outputs.apk }}
+            ${{ steps.package.outputs.checksum }}
+            ${{ steps.package.outputs.aab }}
+          retention-days: 30
+
+  ios:
+    name: iOS (TestFlight)
+    needs: meta
+    # iOS lays an app out by the SDK it was built with: an iPhone Duo gives
+    # one built before iOS 27.1's a phone-sized box in the middle of its inner
+    # display. `macos-latest` still has only Xcode 26.
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # Xcode 27 hides the plugins' Swift entry points in release builds;
+          # swift-rs makes them visible to the linker again with llvm-objcopy.
+          components: llvm-tools
+          targets: aarch64-apple-ios
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          # The Swift libraries in it are built by one Xcode.
+          shared-key: mobile-release-ios-xcode27
+
+      - name: Restore the App Store Connect API key
+        shell: bash
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for value in "$APPLE_API_KEY_P8" "$APPLE_API_KEY" "$APPLE_API_ISSUER" "$APPLE_DEVELOPMENT_TEAM"; do
+            if [[ -z "$value" ]]; then
+              echo "iOS signing secrets are not configured." >&2
+              exit 1
+            fi
+          done
+          # altool looks for the key in ~/.appstoreconnect/private_keys.
+          key_dir="$HOME/.appstoreconnect/private_keys"
+          mkdir -p "$key_dir"
+          key_path="$key_dir/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s' "$APPLE_API_KEY_P8" > "$key_path"
+          chmod 600 "$key_path"
+          echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+
+      - name: Archive
+        working-directory: src-tauri/apps/codeg-mobile
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        # With an API key the Tauri CLI archives without signing, and its own
+        # export would then sign the app with the entitlements file as
+        # written (`$(CODEG_APS_ENVIRONMENT)` unresolved, so no push) and the
+        # notification extension with none (no keychain group). So it only
+        # archives here; the steps below sign and export.
+        #
+        # The build number (CFBundleVersion) is the run number, an integer:
+        # App Store Connect wants it to grow with every upload of a version,
+        # and takes at most three parts (`--build-number` would append it to
+        # the version: 2.0.0.N).
+        run: >-
+          pnpm exec tauri ios build --ci --archive-only
+          --config '{"bundle":{"iOS":{"bundleVersion":"${{ github.run_number }}"}}}'
+
+      - name: Sign the archive with its entitlements
+        shell: bash
+        run: |
+          set -euo pipefail
+          apple=src-tauri/apps/codeg-mobile/gen/apple
+          archive=$(find "$apple/build" -maxdepth 1 -name 'codeg-mobile_iOS.xcarchive' | head -n 1)
+          test -n "$archive"
+          app="$archive/Products/Applications/Codeg.app"
+          extension="$app/PlugIns/NotificationService.appex"
+          test -d "$extension"
+          # The export re-signs every bundle for the App Store and keeps the
+          # entitlements its signature carries, so each is signed here (ad hoc)
+          # with its own: the extension's keychain group, the app's with
+          # `aps-environment` resolved as the release configuration has it.
+          entitlements="$RUNNER_TEMP/codeg-mobile_iOS.entitlements"
+          sed 's/\$(CODEG_APS_ENVIRONMENT)/production/' \
+            "$apple/codeg-mobile_iOS/codeg-mobile_iOS.entitlements" > "$entitlements"
+          if grep -q '\$(' "$entitlements"; then
+            echo "The app's entitlements still name a build setting:" >&2
+            cat "$entitlements" >&2
+            exit 1
+          fi
+          codesign --force --sign - --entitlements "$apple/NotificationService/NotificationService.entitlements" "$extension"
+          codesign --force --sign - --entitlements "$entitlements" "$app"
+          echo "archive=$archive" >> "$GITHUB_ENV"
+
+      - name: Export for App Store Connect
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          options="$RUNNER_TEMP/ExportOptions.plist"
+          cat > "$options" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${APPLE_DEVELOPMENT_TEAM}</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath "$archive" \
+            -exportOptionsPlist "$options" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$APPLE_API_KEY_PATH" \
+            -authenticationKeyID "$APPLE_API_KEY" \
+            -authenticationKeyIssuerID "$APPLE_API_ISSUER"
+
+      - name: Find and check the IPA
+        id: ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          ipa=$(find "$RUNNER_TEMP/export" -name '*.ipa' | head -n 1)
+          test -f "$ipa"
+          # A build without these has no push: check what was signed.
+          unpacked="$RUNNER_TEMP/ipa"
+          rm -rf "$unpacked"
+          mkdir -p "$unpacked"
+          unzip -q "$ipa" -d "$unpacked"
+          app="$unpacked/Payload/Codeg.app"
+          app_entitlements=$(codesign -d --entitlements :- "$app" 2>/dev/null)
+          extension_entitlements=$(codesign -d --entitlements :- "$app/PlugIns/NotificationService.appex" 2>/dev/null)
+          aps=$(plutil -extract aps-environment raw - <<< "$app_entitlements" || true)
+          if [[ "$aps" != "production" ]]; then
+            echo "The app is signed without aps-environment=production (got '${aps}')." >&2
+            exit 1
+          fi
+          for signed in "$app_entitlements" "$extension_entitlements"; do
+            if ! grep -q '9L8S788XMV.app.codeg.ios.shared' <<< "$signed"; then
+              echo "A bundle is signed without the shared keychain group:" >&2
+              echo "$signed" >&2
+              exit 1
+            fi
+          done
+          build=$(plutil -extract CFBundleVersion raw "$app/Info.plist")
+          if [[ "$build" != "${{ github.run_number }}" ]]; then
+            echo "CFBundleVersion is '${build}', not the run number." >&2
+            exit 1
+          fi
+          echo "path=$ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to TestFlight
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: xcrun altool --upload-app --type ios --file "${{ steps.ipa.outputs.path }}" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+
+      - name: Remove signing material
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect/private_keys"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codeg-mobile-ios
+          path: ${{ steps.ipa.outputs.path }}
+          retention-days: 30
+
+  release:
+    name: GitHub release
+    needs: [meta, android, ios]
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: codeg-mobile-android
+          path: dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --latest=false
+            --title "Codeg Mobile v${VERSION}"
+            --notes "Codeg Mobile ${VERSION}. iOS: TestFlight / App Store. Android: the APK below.")
+          if [[ "$PRERELEASE" == "true" ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" "${flags[@]}" \
+            "dist/codeg-mobile-${VERSION}-android.apk#Android APK" \
+            "dist/codeg-mobile-${VERSION}-android.apk.sha256#SHA-256 checksum"

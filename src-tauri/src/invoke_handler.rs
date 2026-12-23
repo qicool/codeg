@@ -90,7 +90,7 @@ fn command_names(commands: &'static str) -> impl Iterator<Item = &'static str> {
 groups![
     group_01, group_02, group_03, group_04, group_05, group_06, group_07, group_08, group_09,
     group_10, group_11, group_12, group_13, group_14, group_15, group_16, group_17, group_18,
-    group_19, group_20, group_21, group_22, group_23, group_24, extensions,
+    group_19, group_20, group_21, group_22, group_23, group_24, extensions, relay, direct,
 ];
 
 /// `crate::commands::browser`
@@ -167,6 +167,7 @@ mod group_02 {
         crate::commands::conversations::update_conversation_status,
         crate::commands::conversations::update_conversation_title,
         crate::commands::conversations::update_conversation_pinned,
+        crate::commands::conversations::mark_conversation_read,
         crate::commands::conversations::delete_conversation,
         crate::commands::conversations::move_conversations,
         crate::commands::assistants::assistant_list,
@@ -607,7 +608,7 @@ mod group_13 {
     }
 }
 
-/// `crate::commands::acp`
+/// `crate::commands::acp`, `crate::commands::inbox`
 mod group_14 {
     command_group! {
         crate::commands::acp::acp_preflight,
@@ -631,6 +632,7 @@ mod group_14 {
         crate::commands::acp::acp_disconnect,
         crate::commands::acp::acp_touch_connection,
         crate::commands::acp::acp_list_connections,
+        crate::commands::inbox::get_inbox_summary,
         crate::commands::acp::acp_get_session_snapshot,
         crate::commands::acp::acp_get_session_snapshot_by_conversation,
         crate::commands::acp::acp_find_connection_for_conversation,
@@ -950,6 +952,7 @@ mod group_22 {
         crate::commands::file_io::save_pasted_attachment,
         crate::commands::clipboard::copy_files_to_clipboard,
         crate::commands::clipboard::read_clipboard_files,
+        crate::commands::clipboard::read_primary_selection,
         crate::commands::config_sync::config_sync_export_file,
         crate::commands::config_sync::config_sync_peek_file,
         crate::commands::config_sync::config_sync_import_file,
@@ -1023,6 +1026,7 @@ mod group_24 {
         crate::web::get_web_service_config,
         crate::web::update_web_service_config,
         crate::web::probe_web_service_port,
+        crate::web::web_service_online_clients,
         crate::commands::cli_access::cli_access_status,
         crate::commands::cli_access::cli_access_set_enabled,
         crate::commands::cli_access::cli_tool_status,
@@ -1074,6 +1078,44 @@ mod extensions {
         crate::commands::extensions::extensions_dev_unlink,
         crate::commands::extensions::extensions_contrib_request,
         crate::commands::extensions::extensions_timeline_items,
+    }
+}
+
+/// `crate::commands::relay`, relay access (remote access through a relay)
+mod relay {
+    command_group! {
+        crate::commands::relay::relay_get_status,
+        crate::commands::relay::relay_set_srn_enabled,
+        crate::commands::relay::relay_set_srn_region,
+        crate::commands::relay::relay_refresh_srn_regions,
+        crate::commands::relay::relay_measure_srn_regions,
+        crate::commands::relay::relay_get_srn_account_auto_approve,
+        crate::commands::relay::relay_set_srn_account_auto_approve,
+        crate::commands::relay::relay_add_own,
+        crate::commands::relay::relay_update_own,
+        crate::commands::relay::relay_remove_own,
+        crate::commands::relay::relay_start_pairing,
+        crate::commands::relay::relay_cancel_pairing,
+        crate::commands::relay::relay_list_devices,
+        crate::commands::relay::relay_rename_device,
+        crate::commands::relay::relay_remove_device,
+        crate::commands::relay::relay_list_approvals,
+        crate::commands::relay::relay_decide_approval,
+        crate::commands::relay::relay_reset_identity,
+    }
+}
+
+/// `crate::commands::direct_devices`, the direct-access browsers with their
+/// own token (registering one is web only: it takes the shared token)
+mod direct {
+    command_group! {
+        crate::commands::direct_devices::direct_devices_list,
+        crate::commands::direct_devices::direct_devices_remove,
+        crate::commands::direct_devices::direct_devices_remove_all,
+        crate::commands::direct_devices::direct_devices_pairing_start,
+        crate::commands::direct_devices::direct_devices_pairing_cancel,
+        crate::commands::direct_devices::direct_devices_list_approvals,
+        crate::commands::direct_devices::direct_devices_decide_approval,
     }
 }
 

@@ -84,6 +84,9 @@ interface DelegationStatusRowProps {
   onStatusChange?: (status: ResolvedBadge["status"]) => void
   /** Told whether the row's panel is open, so the rail can run beside it. */
   onOpenChange?: (open: boolean) => void
+  /** `child`: a member of a group of checks, in the smaller type of the rows
+   *  inside an open group. */
+  variant?: "main" | "child"
 }
 
 // Memoized: the rows of a card that keeps its polls are the same objects
@@ -98,6 +101,7 @@ export const DelegationStatusRow = memo(function DelegationStatusRow({
   latestPollId = null,
   onStatusChange,
   onOpenChange,
+  variant = "main",
 }: DelegationStatusRowProps) {
   const t = useTranslations("Folder.chat.delegation")
   const elapsedLabel = useElapsedLabel()
@@ -262,8 +266,11 @@ export const DelegationStatusRow = memo(function DelegationStatusRow({
       </RowFigure>
     </>
   )
-  const headerClass =
-    "group/row flex w-full min-w-0 items-start py-0.5 text-start text-sm leading-6"
+  // The line height goes after the font size (see `ActivityRow`).
+  const headerClass = cn(
+    "group/row flex w-full min-w-0 items-start py-0.5 text-start",
+    variant === "main" ? "text-sm leading-6" : "text-[0.8125rem] leading-6"
+  )
 
   return (
     <>
@@ -289,7 +296,7 @@ export const DelegationStatusRow = memo(function DelegationStatusRow({
       {expandable && expanded && (
         <div
           id={panelId}
-          className="mt-1 mb-1.5 overflow-hidden rounded-[0.625rem] border border-border bg-background ws-msg-card"
+          className="mt-1 mb-1.5 overflow-hidden rounded-lg border border-border bg-background ws-msg-card"
         >
           {/* Above the results and outside their scroll area: the decision is
               why the row opened, and its buttons must not scroll away. */}

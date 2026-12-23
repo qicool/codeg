@@ -94,6 +94,9 @@ describe("ConversationShell chat-width handles", () => {
     renderShell()
     expect(screen.queryByTestId("width-handles")).toBeNull()
     expect(shellRoot().style.getPropertyValue("--chat-gutter")).toBe("")
+    // Nor the container that trims the column's own padding when narrow: with
+    // no gutter behind it, a phone's text and composer would touch the edge.
+    expect(shellRoot()).not.toHaveClass("@container/chat-shell")
   })
 
   it("adds the handles and the window-edge gutter when resizable", () => {
@@ -104,6 +107,7 @@ describe("ConversationShell chat-width handles", () => {
     expect(host).toContainElement(screen.getByTestId("width-handles"))
     expect(host).toHaveClass("relative")
     expect(shellRoot().style.getPropertyValue("--chat-gutter")).toBe("12px")
+    expect(shellRoot()).toHaveClass("@container/chat-shell")
   })
 })
 
@@ -114,10 +118,13 @@ describe("who turns the handles on", () => {
   it("is the conversation tab, not the zoomable canvas card", () => {
     // Canvas cards render the shell under the board's scale transform, where
     // the handles' pointer maths would be off by the zoom factor.
-    // Boolean shorthand only: `resizableWidth={false}` must not pass.
+    // On everywhere but the phone UI, which has no width to drag: a literal
+    // `resizableWidth={false}` must not pass.
     expect(
       read("src/components/conversations/conversation-detail-panel.tsx")
-    ).toMatch(/<ConversationShell\s+resizableWidth\s/)
+    ).toMatch(
+      /<ConversationShell\s+(?:\/\/[^\n]*\n\s*)*resizableWidth=\{!mobileUi\}/
+    )
     expect(
       read("src/components/canvas/canvas-conversation-surface.tsx")
     ).not.toContain("resizableWidth")

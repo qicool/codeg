@@ -351,16 +351,55 @@ pub fn antigravity_knob_args(runtime_env: &BTreeMap<String, String>) -> Vec<Stri
 }
 
 /// Everything an Antigravity launch appends after `acp`, in one place so a
-/// managed copy and a system install cannot drift apart: the panel's knobs
-/// ([`antigravity_knob_args`]) and the `--gemini-dir` that carries a relocated
-/// tree (see [`antigravity_gemini_dir_arg`]; the CLI rejects `GEMINI_HOME`).
+/// managed copy, a system install and a custom agent wrapping the same CLI
+/// cannot drift apart: the panel's knobs ([`antigravity_knob_args`]) and the
+/// `--gemini-dir` that carries a relocated tree (see
+/// [`antigravity_gemini_dir_arg`]; the CLI rejects `GEMINI_HOME`).
 ///
 /// Both distribution branches call this. `--gemini-dir` is a flag of the `acp`
 /// subcommand in the release codeg pins (1.5.20), same as the knobs, so the
 /// order it is appended in does not matter to the CLI.
+///
+/// A flag the recipe already carries is left alone: a custom agent's `args` are
+/// hand-written and may pin its own `--gemini-dir` (a second account's tree) or
+/// already pass a knob's flag, and `agy` takes the LAST occurrence — appending
+/// codeg's would silently override the user's.
 fn antigravity_launch_args(cmd_args: &mut Vec<String>, runtime_env: &BTreeMap<String, String>) {
-    cmd_args.extend(antigravity_knob_args(runtime_env));
-    if let Some(dir) = antigravity_gemini_dir_arg(runtime_env) {
+    antigravity_launch_args_with(cmd_args, runtime_env, std::env::var_os("GEMINI_HOME"));
+}
+
+/// [`antigravity_launch_args`] for a CUSTOM agent.
+///
+/// Same flags, one difference: `--gemini-dir` is passed only when the agent's
+/// own env names the tree. The built-in launch inherits a `GEMINI_HOME` the
+/// codeg process itself was started with — that process IS the built-in agent's
+/// owner. A custom agent's owner is its own env row: forcing codeg's variable
+/// onto it would relocate a tree the user never configured, so nothing is
+/// inherited here (an agent that needs a relocated tree sets `GEMINI_HOME` or
+/// writes `--gemini-dir` into its own recipe, which the dedupe above honors).
+fn antigravity_custom_launch_args(
+    cmd_args: &mut Vec<String>,
+    runtime_env: &BTreeMap<String, String>,
+) {
+    antigravity_launch_args_with(cmd_args, runtime_env, None);
+}
+
+fn antigravity_launch_args_with(
+    cmd_args: &mut Vec<String>,
+    runtime_env: &BTreeMap<String, String>,
+    inherited_gemini_home: Option<std::ffi::OsString>,
+) {
+    for arg in antigravity_knob_args(runtime_env) {
+        if !args_carry_flag(cmd_args, &arg) {
+            cmd_args.push(arg);
+        }
+    }
+    if args_carry_flag(cmd_args, "--gemini-dir") {
+        return;
+    }
+    if let Some(dir) =
+        antigravity_gemini_dir_arg_with_inherited(runtime_env, inherited_gemini_home)
+    {
         cmd_args.push("--gemini-dir".to_string());
         cmd_args.push(dir);
     }
@@ -911,7 +950,9 @@ fn apply_codex_env_policy(
     initial_agent_mode: Option<&str>,
     inherited_codex_config: Option<&str>,
 ) {
-    if agent_type != AgentType::Codex {
+    // A custom agent wrapping codex-acp is the same CLI and reads the same
+    // variables (see `acp::agent_family`).
+    if crate::acp::agent_family::builtin_family(agent_type) != AgentType::Codex {
         return;
     }
     let key = "DISABLE_MCP_CONFIG_FILTERING";
@@ -975,7 +1016,7 @@ const DEEPSEEK_PROMPT_SUGGESTIONS_ENV: &str = "DEEPSEEK_ACP_PROMPT_SUGGESTIONS";
 /// The process-wide variable an adapter reads to stop predicting the next
 /// prompt, for the adapters that have one and no per-session switch.
 fn prompt_suggestions_env_key(agent_type: AgentType) -> Option<&'static str> {
-    match agent_type {
+    match crate::acp::agent_family::builtin_family(agent_type) {
         AgentType::Codex => Some(CODEX_PROMPT_SUGGESTIONS_ENV),
         AgentType::DeepSeek => Some(DEEPSEEK_PROMPT_SUGGESTIONS_ENV),
         _ => None,
@@ -1075,7 +1116,10 @@ fn prepend_dir_to_path_env(
 /// and `merge_agent_env` is deliberately agent-agnostic (it is also called from
 /// the settings panel, with no agent process in hand).
 fn prepend_agent_install_dirs_path(env: &mut Vec<(String, String)>, agent_type: AgentType) {
-    let dirs = registry::binary_system_dirs(agent_type);
+    // The dirs are the vendor's own install locations, so a custom agent that
+    // launches that vendor's CLI needs them for the same reason the built-in
+    // does: to find itself when it re-execs.
+    let dirs = registry::binary_system_dirs(crate::acp::agent_family::builtin_family(agent_type));
     if dirs.is_empty() {
         return;
     }
@@ -1622,7 +1666,7 @@ fn tag_cursor_workspace_untrusted(
     err: &agent_client_protocol::Error,
     agent_type: AgentType,
 ) -> Option<agent_client_protocol::Error> {
-    if agent_type != AgentType::Cursor {
+    if crate::acp::agent_family::builtin_family(agent_type) != AgentType::Cursor {
         return None;
     }
     let path = crate::acp::cursor_workspace_trust::untrusted_workspace(err)?;
@@ -1869,7 +1913,7 @@ fn pi_launch_preflight(launch_env: &BTreeMap<String, String>, cwd: &Path) -> Opt
 /// keeps this exact: it is the one failure that proves the capability is
 /// missing, whatever version a custom build reports.
 fn pi_runtime_is_outdated(err: &agent_client_protocol::Error, agent_type: AgentType) -> bool {
-    agent_type == AgentType::Pi
+    crate::acp::agent_family::builtin_family(agent_type) == AgentType::Pi
         && err
             .to_string()
             .contains("Unknown command: get_available_thinking_levels")
@@ -2272,11 +2316,11 @@ pub(crate) fn agent_debug_callback(
 /// codeg's own question and result tools ([`codeg_tool_auto_allow_option`]),
 /// and the history parser. So codeg turns lazy loading off, as it was through
 /// 1.1.83 (which takes the flag too). An option `qoder --acp` does not know
-/// makes it exit, but each release tried from 1.1.0 to 1.1.112 (1.1.0, 1.1.30,
+/// makes it exit, but each release tried from 1.1.0 to 1.2.3 (1.1.0, 1.1.30,
 /// 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83, 1.1.84, 1.1.86, 1.1.87, 1.1.88,
 /// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104, 1.1.105, 1.1.106,
-/// 1.1.107, 1.1.112) takes `--settings`, and 1.1.30 and 1.1.64 open sessions
-/// with this one as without it.
+/// 1.1.107, 1.1.112, 1.2.1, 1.2.3) takes `--settings`, and 1.1.30 and 1.1.64
+/// open sessions with this one as without it.
 pub const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 
 /// The arguments codeg adds after an npx agent's registry `args`: for Qoder,
@@ -2295,10 +2339,230 @@ pub const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 ///
 /// [`crate::acp::qoder`] is the Windows-only resolver the launch below uses.
 fn npx_launch_extra_args(agent_type: AgentType) -> &'static [&'static str] {
-    match agent_type {
+    match crate::acp::agent_family::builtin_family(agent_type) {
         AgentType::Qoder => &["--settings", QODER_LAUNCH_SETTINGS],
         _ => &[],
     }
+}
+
+/// Whether `args` already pass `flag`, in either spelling a CLI accepts:
+/// `--flag [value]` or `--flag=value`.
+fn args_carry_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|arg| {
+        arg == flag
+            || arg
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+    })
+}
+
+/// Append `extra` to `args`, skipping any `--flag value` pair the recipe
+/// already carries. A custom agent's `args` are hand-edited, so one can pin
+/// its own `--settings`, `--model`, `--force` or `--gemini-dir`; appending a
+/// second copy would have the CLI read the last one and silently override what
+/// the user wrote.
+fn push_missing_launch_args(args: &mut Vec<String>, extra: &[String]) {
+    let mut index = 0;
+    while index < extra.len() {
+        let flag = extra[index].as_str();
+        // A value flag owns the next entry; a bare switch owns only itself.
+        let takes_value = extra
+            .get(index + 1)
+            .is_some_and(|value| !value.starts_with('-'));
+        if args_carry_flag(args, flag) {
+            index += if takes_value { 2 } else { 1 };
+            continue;
+        }
+        args.push(extra[index].clone());
+        if takes_value {
+            args.push(extra[index + 1].clone());
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+}
+
+/// The launch-credential policies, for the two branches that never ran them.
+///
+/// The `Binary` and `System` branches each apply the policy of the family they
+/// launch; the `npx` and `uvx` ones apply none, and a BUILT-IN launched through
+/// them has never needed one. A custom agent does: its env row can hold a panel
+/// knob exactly like a built-in's (`CURSOR_AUTH_MODE`, `GROK_AUTH_MODE`,
+/// `AGY_AUTH_METHOD`, `GEMINI_HOME`). Guarded on `is_custom()` so the built-in
+/// behaviour on those two paths is untouched.
+fn apply_launch_env_policy_for_custom(
+    agent_type: AgentType,
+    family: AgentType,
+    merged: &mut Vec<(String, String)>,
+    runtime_env: &BTreeMap<String, String>,
+) {
+    if !agent_type.is_custom() {
+        return;
+    }
+    match family {
+        AgentType::Cursor => apply_cursor_env_policy(merged, runtime_env),
+        AgentType::Grok => apply_grok_env_policy(merged, runtime_env),
+        AgentType::Antigravity => apply_antigravity_env_policy(merged, runtime_env),
+        _ => {}
+    }
+}
+
+/// Cursor's ROOT-level launch flags, which must precede its subcommand:
+/// `--model <id>` (the panel's default model) and `--force` (Run Everything).
+///
+/// Prepended for the branches that carry a registry recipe with a subcommand in
+/// it (npx/uvx, where `acp` is the first arg), the same way the `Binary` branch
+/// inserts them. A recipe that pins one of its own keeps it — the CLI reads the
+/// last occurrence, so codeg's copy would override the user's.
+///
+/// Only for the Cursor family: `CURSOR_MODEL`/`CURSOR_FORCE` in any other
+/// agent's env (a custom agent codeg cannot identify included) are not knobs
+/// of the CLI it launches, so they add nothing.
+fn prepend_cursor_launch_args(
+    family: AgentType,
+    cmd_args: &mut Vec<String>,
+    runtime_env: &BTreeMap<String, String>,
+) {
+    if family != AgentType::Cursor {
+        return;
+    }
+    let mut root: Vec<String> = Vec::new();
+    if cursor_force_enabled(runtime_env.get("CURSOR_FORCE").map(String::as_str))
+        && !args_carry_flag(cmd_args, "--force")
+    {
+        root.push("--force".to_string());
+    }
+    if let Some(model) = runtime_env
+        .get("CURSOR_MODEL")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+    {
+        if !args_carry_flag(cmd_args, "--model") {
+            root.push("--model".to_string());
+            root.push(model.to_string());
+        }
+    }
+    if !root.is_empty() {
+        root.append(cmd_args);
+        *cmd_args = root;
+    }
+}
+
+/// The flags the codeg-side knobs turn into arguments for the families whose
+/// flags ride at the END of the recipe (Antigravity's `acp` subcommand flags,
+/// Kiro's `--trust-all-tools`).
+///
+/// Only the npx/uvx branches call this: their recipes are user-edited, so a flag
+/// already present wins (see [`push_missing_launch_args`]).
+fn append_knob_launch_args(
+    agent_type: AgentType,
+    family: AgentType,
+    cmd_args: &mut Vec<String>,
+    runtime_env: &BTreeMap<String, String>,
+) {
+    match family {
+        AgentType::Antigravity if agent_type.is_custom() => {
+            antigravity_custom_launch_args(cmd_args, runtime_env)
+        }
+        AgentType::Antigravity => antigravity_launch_args(cmd_args, runtime_env),
+        AgentType::Kiro
+            if kiro_trust_all_tools_enabled(
+                runtime_env.get(KIRO_TRUST_ALL_TOOLS_ENV).map(String::as_str),
+            ) && !args_carry_flag(cmd_args, "--trust-all-tools") =>
+        {
+            cmd_args.push("--trust-all-tools".to_string());
+        }
+        _ => {}
+    }
+}
+
+/// The value a recipe pins for `flag`, as `--flag value` or `--flag=value`.
+/// The LAST occurrence, which is the one the CLI acts on.
+fn recipe_flag_value(args: &[&str], flag: &str) -> Option<String> {
+    let prefix = format!("{flag}=");
+    args.iter().enumerate().rev().find_map(|(index, arg)| {
+        if *arg == flag {
+            args.get(index + 1).map(|value| (*value).to_string())
+        } else {
+            arg.strip_prefix(prefix.as_str()).map(str::to_string)
+        }
+    })
+}
+
+/// The variables a launch's codeg-side knobs are read from.
+///
+/// For a built-in that is its settings row (`runtime_env`), unchanged. A custom
+/// agent's owner writes variables in two places — the recipe's own `env` and
+/// the settings row — and both reach the child, so its knobs are read from both
+/// (the row wins, as it does in the child's environment).
+///
+/// For the Antigravity family the map also names the tree the launch really
+/// opens as `GEMINI_HOME`: a recipe-pinned `--gemini-dir`, else what the env
+/// names, else `""` (a custom agent never takes codeg's own inherited
+/// `GEMINI_HOME`, see [`antigravity_custom_launch_args`]). The launch flags and
+/// the handshake's cached-auth read then agree on one directory.
+fn launch_knob_env<'a>(
+    agent_type: AgentType,
+    family: AgentType,
+    distribution: &AgentDistribution,
+    runtime_env: &'a BTreeMap<String, String>,
+) -> std::borrow::Cow<'a, BTreeMap<String, String>> {
+    if !agent_type.is_custom() {
+        return std::borrow::Cow::Borrowed(runtime_env);
+    }
+    let (env, args): (&[(&str, &str)], &[&str]) = match distribution {
+        AgentDistribution::Npx { env, args, .. }
+        | AgentDistribution::Binary { env, args, .. }
+        | AgentDistribution::Uvx { env, args, .. }
+        | AgentDistribution::System { env, args, .. } => (env, args),
+    };
+    let mut knobs: BTreeMap<String, String> = env
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect();
+    knobs.extend(
+        runtime_env
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    if family == AgentType::Antigravity {
+        match recipe_flag_value(args, "--gemini-dir") {
+            Some(dir) => {
+                knobs.insert("GEMINI_HOME".to_string(), dir);
+            }
+            None => {
+                knobs.entry("GEMINI_HOME".to_string()).or_default();
+            }
+        }
+    }
+    std::borrow::Cow::Owned(knobs)
+}
+
+/// The adapter policies the `npx` branch runs for every Codex/DeepSeek launch,
+/// for a CUSTOM agent that reaches the same adapter through a `Binary`,
+/// `System` or `uvx` recipe (no built-in Codex or DeepSeek ships that way, so
+/// built-ins are untouched): codeg-mcp kept, `CODEX_CONFIG` merged, the launch
+/// preset from the agent's own home, and the prediction switch.
+fn apply_custom_adapter_env_policy(
+    agent_type: AgentType,
+    family: AgentType,
+    merged: &mut Vec<(String, String)>,
+    knob_env: &BTreeMap<String, String>,
+    prompt_suggestions: bool,
+) {
+    if !agent_type.is_custom() {
+        return;
+    }
+    if family == AgentType::Codex {
+        apply_codex_env_policy(
+            family,
+            merged,
+            crate::commands::acp::codex_launch_initial_agent_mode_for_env(knob_env).as_deref(),
+            std::env::var(CODEX_CONFIG_ENV).ok().as_deref(),
+        );
+    }
+    apply_prompt_suggestion_env_policy(family, merged, prompt_suggestions);
 }
 
 async fn build_agent(
@@ -2341,13 +2605,25 @@ async fn build_agent(
         agent_type,
         &meta.distribution,
     );
+    // Which built-in CLI this launch runs. For a built-in that is `agent_type`
+    // itself; for a custom agent it is the product its recipe launches (see
+    // `acp::agent_family`) — the only thing that lets the codeg-side knobs in
+    // its env_json (a panel flag, a policy, an extra argument) take effect.
+    // Everything that identifies the AGENT — cache and scratch directories,
+    // transcripts, settings rows, metadata — keeps using `agent_type`.
+    let family = crate::acp::agent_family::builtin_family(agent_type);
+    // Where this launch's knobs are read from: `runtime_env` itself for a
+    // built-in, the recipe's env plus the row for a custom agent (see
+    // `launch_knob_env`).
+    let knob_env = launch_knob_env(agent_type, family, &meta.distribution, runtime_env);
+    let knob_env: &BTreeMap<String, String> = &knob_env;
 
     let agent = match meta.distribution {
         AgentDistribution::Npx { cmd, args, env, .. } => {
             let mut merged_env = merge_agent_env(env, runtime_env, scratch);
             let mut zcode_runtime = None;
-            if agent_type == AgentType::ZCode {
-                let runtime = crate::acp::zcode::resolve_runtime(runtime_env, cwd)
+            if family == AgentType::ZCode {
+                let runtime = crate::acp::zcode::resolve_runtime(knob_env, cwd)
                     .await
                     .map_err(|error| AcpError::protocol(error.to_string()))?;
                 runtime.apply(&mut merged_env);
@@ -2357,7 +2633,7 @@ async fn build_agent(
             // install-prompt-routable error if it (or a BYO-pi override) isn't
             // resolvable, rather than letting pi-acp die mid-connection on a raw
             // ENOENT that surfaces as an opaque protocol error.
-            if agent_type == AgentType::Pi {
+            if family == AgentType::Pi {
                 let launch_env: BTreeMap<String, String> = merged_env.iter().cloned().collect();
                 if let Some(message) = pi_launch_preflight(&launch_env, cwd) {
                     return Err(AcpError::SdkNotInstalled(message));
@@ -2380,35 +2656,53 @@ async fn build_agent(
                 // immediately, an unconfirmed grant has to stop the launch here —
                 // a notice shown once the connection is up comes after the code it
                 // warns about has already run.
-                if let Some(message) =
-                    crate::commands::acp::pi_project_trust_launch_block(cwd, runtime_env)
-                {
-                    return Err(AcpError::PiProjectTrustRequired(message));
+                //
+                // Built-in Pi only, as before the family lookup: the way past
+                // this refusal is the in-chat trust banner (shown for the
+                // built-in `pi` agent only) and Settings → Agents → Pi (which
+                // lists the built-in's own `trust.json`). A custom agent that
+                // launches pi-acp has neither, so refusing it would leave the
+                // folder unusable with nothing on screen to answer.
+                if !agent_type.is_custom() {
+                    if let Some(message) =
+                        crate::commands::acp::pi_project_trust_launch_block(cwd, runtime_env)
+                    {
+                        return Err(AcpError::PiProjectTrustRequired(message));
+                    }
                 }
             }
             // Resolve the config-derived preset HERE (like Grok's
             // `grok_launch_permission_mode` below) so the policy helper stays a
             // pure function over the env list.
-            let (codex_initial_mode, inherited_codex_config) = if agent_type == AgentType::Codex {
+            let (codex_initial_mode, inherited_codex_config) = if family == AgentType::Codex {
                 (
-                    crate::commands::acp::codex_launch_initial_agent_mode(),
+                    // A custom agent's preset comes from the `config.toml` the
+                    // codex it launches reads (its own `CODEX_HOME`), never the
+                    // built-in's.
+                    if agent_type.is_custom() {
+                        crate::commands::acp::codex_launch_initial_agent_mode_for_env(knob_env)
+                    } else {
+                        crate::commands::acp::codex_launch_initial_agent_mode()
+                    },
                     std::env::var(CODEX_CONFIG_ENV).ok(),
                 )
             } else {
                 (None, None)
             };
             apply_codex_env_policy(
-                agent_type,
+                family,
                 &mut merged_env,
                 codex_initial_mode.as_deref(),
                 inherited_codex_config.as_deref(),
             );
-            apply_prompt_suggestion_env_policy(agent_type, &mut merged_env, prompt_suggestions);
+            apply_prompt_suggestion_env_policy(family, &mut merged_env, prompt_suggestions);
+            apply_launch_env_policy_for_custom(agent_type, family, &mut merged_env, knob_env);
+            prepend_agent_install_dirs_path(&mut merged_env, agent_type);
             // codex-acp 1.0.0 honors APP_SERVER_LOGS as a directory for its
             // adapter-side logs. Surface it only under CODEG_ACP_DEBUG so
             // default runs are unchanged; a directory-creation failure silently
             // skips injection (diagnostics must never block a connect).
-            let want_codex_logs = agent_type == AgentType::Codex
+            let want_codex_logs = family == AgentType::Codex
                 && std::env::var("CODEG_ACP_DEBUG")
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false);
@@ -2423,7 +2717,7 @@ async fn build_agent(
             }
             let resolved_command =
                 crate::commands::acp::resolve_npx_command_for(agent_type, cmd).await;
-            let qoder_direct = if agent_type == AgentType::Qoder && cfg!(windows) {
+            let qoder_direct = if family == AgentType::Qoder && cfg!(windows) {
                 // Windows reaches Qoder through cmd wrappers that would strip
                 // the inline `--settings` JSON's quotes (see
                 // `npx_launch_extra_args`); resolve the wrapper to the real
@@ -2487,38 +2781,83 @@ async fn build_agent(
             //    `session/set_mode`, is the control point;
             //    since 1.0.98 a `plan` launch alone advertises `default`/`plan`
             //    modes, which codeg does not drive.)
-            if agent_type == AgentType::Grok {
-                parts.push("--no-auto-update".into());
-                if let Some(mode) = crate::commands::acp::grok_launch_permission_mode() {
+            //
+            // A recipe that already carries either flag keeps its own: grok
+            // rejects a repeated root flag (1.0.97, see the registry entry), so
+            // a second copy would stop a custom agent from starting at all.
+            if family == AgentType::Grok {
+                let recipe_has = |flag: &str| {
+                    let prefix = format!("{flag}=");
+                    args.iter().any(|a| *a == flag || a.starts_with(prefix.as_str()))
+                };
+                if !recipe_has("--no-auto-update") {
+                    parts.push("--no-auto-update".into());
+                }
+                // Same rule as Codex's preset above: a custom agent reads the
+                // `config.toml` of the `GROK_HOME` it launches with.
+                let mode = if agent_type.is_custom() {
+                    crate::commands::acp::grok_launch_permission_mode_for_env(knob_env)
+                } else {
+                    crate::commands::acp::grok_launch_permission_mode()
+                };
+                if let Some(mode) = mode.filter(|_| !recipe_has("--permission-mode")) {
                     parts.push("--permission-mode".into());
                     parts.push(mode);
                 }
             }
-            for a in args.iter().chain(npx_launch_extra_args(agent_type)) {
-                parts.push((*a).into());
+            let mut recipe_args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+            // Qoder's `--settings` rides after the registry args. A custom
+            // agent's recipe may already carry one; the CLI reads the LAST
+            // occurrence, so appending a second would override what the user
+            // wrote (see `push_missing_launch_args`).
+            push_missing_launch_args(
+                &mut recipe_args,
+                &npx_launch_extra_args(family)
+                    .iter()
+                    .map(|a| (*a).to_string())
+                    .collect::<Vec<_>>(),
+            );
+            // The knobs whose flags ride at the end of the recipe (Antigravity's
+            // `acp` flags, Kiro's `--trust-all-tools`), and Cursor's root-level
+            // ones (which must precede whatever subcommand the recipe carries).
+            append_knob_launch_args(agent_type, family, &mut recipe_args, knob_env);
+            prepend_cursor_launch_args(family, &mut recipe_args, knob_env);
+            // OpenClaw's flags below are skipped when the recipe pins its own.
+            let recipe_flags = recipe_args.clone();
+            let recipe_has = |flag: &str| {
+                let prefix = format!("{flag}=");
+                recipe_flags
+                    .iter()
+                    .any(|a| a == flag || a.starts_with(prefix.as_str()))
+            };
+            for a in recipe_args {
+                parts.push(a);
             }
             // Translate OpenClaw-specific env vars to CLI flags
-            if agent_type == AgentType::OpenClaw {
-                if let Some(url) = runtime_env
+            if family == AgentType::OpenClaw {
+                if let Some(url) = knob_env
                     .get("OPENCLAW_GATEWAY_URL")
-                    .filter(|v| !v.is_empty())
+                    .filter(|v| !v.is_empty() && !recipe_has("--url"))
                 {
                     parts.push("--url".into());
                     parts.push(url.clone());
                 }
-                if let Some(key) = runtime_env
+                if let Some(key) = knob_env
                     .get("OPENCLAW_SESSION_KEY")
-                    .filter(|v| !v.is_empty())
+                    .filter(|v| !v.is_empty() && !recipe_has("--session"))
                 {
                     parts.push("--session".into());
                     parts.push(key.clone());
                 }
                 // When creating a new conversation (no session_id to resume),
                 // pass --reset-session so OpenClaw mints a fresh transcript
-                // instead of appending to the previous one.
-                if runtime_env
+                // instead of appending to the previous one. (Set by codeg for
+                // the built-in only — `build_runtime_env_for_agent`; a custom
+                // agent gets it only from its own env.)
+                if knob_env
                     .get("OPENCLAW_RESET_SESSION")
                     .is_some_and(|v| v == "1")
+                    && !recipe_has("--reset-session")
                 {
                     parts.push("--reset-session".into());
                 }
@@ -2616,14 +2955,20 @@ async fn build_agent(
             // the Cursor panel's default-model control (env_json key
             // CURSOR_MODEL — a codeg-side launch knob; the CLI itself reads
             // no model env var).
-            if agent_type == AgentType::Cursor {
-                if let Some(model) = runtime_env
+            if family == AgentType::Cursor {
+                // A recipe that pins its own `--model`/`--force` keeps it: the
+                // CLI reads the last occurrence, so prepending codeg's would
+                // silently override the user's (`insert(0, ..)` below keeps the
+                // built-in order untouched).
+                if let Some(model) = knob_env
                     .get("CURSOR_MODEL")
                     .map(|v| v.trim())
                     .filter(|v| !v.is_empty())
                 {
-                    cmd_args.insert(0, "--model".to_string());
-                    cmd_args.insert(1, model.to_string());
+                    if !args_carry_flag(&cmd_args, "--model") {
+                        cmd_args.insert(0, "--model".to_string());
+                        cmd_args.insert(1, model.to_string());
+                    }
                 }
                 // Root `--force` = Run Everything: the ACP session swaps its
                 // permission prompter for an auto-allow one, so tool calls
@@ -2633,13 +2978,24 @@ async fn build_agent(
                 // control (env_json key CURSOR_FORCE — codeg-side knob; the
                 // CLI reads no such env var). Unset means Ask; see
                 // `cursor_force_enabled`.
-                if cursor_force_enabled(runtime_env.get("CURSOR_FORCE").map(String::as_str)) {
+                if cursor_force_enabled(knob_env.get("CURSOR_FORCE").map(String::as_str))
+                    && !args_carry_flag(&cmd_args, "--force")
+                {
                     cmd_args.insert(0, "--force".to_string());
                 }
             }
+            // The two dedupes above only ever change a custom agent's outcome:
+            // the built-in Cursor's recipe is `["acp"]`, which carries neither
+            // flag, so its argv is the `["--force", "--model", <id>, "acp"]` it
+            // has always been.
             // codeg configures OpenCode in OpenCode 2's terms, which 1.x does
             // not read, so a 1.x build is refused with the way to upgrade
             // rather than started half-configured (see `opencode_launch`).
+            // Deliberately keyed on the built-in type, not the family: this
+            // refusal exists because codeg configures OpenCode in OpenCode 2's
+            // terms and its message sends the user to Settings → OpenCode. A
+            // custom agent is configured by its own recipe, and refusing to
+            // start it would be codeg deciding something it did not write.
             if agent_type == AgentType::OpenCode {
                 if let Some(version) = crate::acp::opencode_launch::pre_v2_runtime(
                     &binary_path,
@@ -2666,8 +3022,26 @@ async fn build_agent(
             // — otherwise the settings panel would do nothing for every user who
             // installed through codeg. Same arguments, same order, same
             // default-off semantics as the `System` branch below.
-            if agent_type == AgentType::Antigravity {
-                antigravity_launch_args(&mut cmd_args, runtime_env);
+            if family == AgentType::Antigravity {
+                if agent_type.is_custom() {
+                    // A custom agent's tree comes from its own env only, so
+                    // nothing is inherited from codeg's process (see
+                    // `antigravity_custom_launch_args`).
+                    antigravity_custom_launch_args(&mut cmd_args, knob_env);
+                } else {
+                    antigravity_launch_args(&mut cmd_args, runtime_env);
+                }
+            }
+            // Kiro's `--trust-all-tools`, for a custom agent that runs kiro-cli
+            // from a binary recipe (the built-in is a `System` agent; see that
+            // branch).
+            if family == AgentType::Kiro
+                && kiro_trust_all_tools_enabled(
+                    knob_env.get(KIRO_TRUST_ALL_TOOLS_ENV).map(String::as_str),
+                )
+                && !args_carry_flag(&cmd_args, "--trust-all-tools")
+            {
+                cmd_args.push("--trust-all-tools".to_string());
             }
             let cmd_args_for_log = cmd_args.clone();
             if !cmd_args.is_empty() {
@@ -2680,16 +3054,23 @@ async fn build_agent(
             // desktop launch never inherits the shell rc line the vendor's
             // installer appended.
             prepend_agent_install_dirs_path(&mut merged_env, agent_type);
-            if agent_type == AgentType::Cursor {
-                apply_cursor_env_policy(&mut merged_env, runtime_env);
-            } else if agent_type == AgentType::Grok {
-                apply_grok_env_policy(&mut merged_env, runtime_env);
-            } else if agent_type == AgentType::Antigravity {
+            apply_custom_adapter_env_policy(
+                agent_type,
+                family,
+                &mut merged_env,
+                knob_env,
+                prompt_suggestions,
+            );
+            if family == AgentType::Cursor {
+                apply_cursor_env_policy(&mut merged_env, knob_env);
+            } else if family == AgentType::Grok {
+                apply_grok_env_policy(&mut merged_env, knob_env);
+            } else if family == AgentType::Antigravity {
                 // Same policy as the system-install fallback: the panel's auth
                 // method decides which credential the CLI may see, and
                 // `GEMINI_HOME` is translated to `--gemini-dir` (the CLI
                 // rejects the variable outright).
-                apply_antigravity_env_policy(&mut merged_env, runtime_env);
+                apply_antigravity_env_policy(&mut merged_env, knob_env);
             }
             let env_key_list: Vec<&str> = merged_env.iter().map(|(k, _)| k.as_str()).collect();
             if !merged_env.is_empty() {
@@ -2747,7 +3128,28 @@ async fn build_agent(
             system_cmd,
             ..
         } => {
-            let merged_env = merge_agent_env(env, runtime_env, scratch);
+            // The knob handling every other branch does, which this one used to
+            // skip entirely: a Python agent (fast-agent, goose, …) got its env
+            // passed through but never the flags or policies codeg reads out of
+            // it. No built-in ships through uvx today, so `family` here is a
+            // custom agent's CLI identity (or the custom agent itself).
+            let mut merged_env = merge_agent_env(env, runtime_env, scratch);
+            apply_launch_env_policy_for_custom(agent_type, family, &mut merged_env, knob_env);
+            apply_custom_adapter_env_policy(
+                agent_type,
+                family,
+                &mut merged_env,
+                knob_env,
+                prompt_suggestions,
+            );
+            prepend_agent_install_dirs_path(&mut merged_env, agent_type);
+            // The end-of-recipe flags the knob asks for (Antigravity's `acp`
+            // flags, Kiro's `--trust-all-tools`), and Qoder's `--settings`.
+            let mut extra_args: Vec<String> = npx_launch_extra_args(family)
+                .iter()
+                .map(|a| (*a).to_string())
+                .collect();
+            append_knob_launch_args(agent_type, family, &mut extra_args, knob_env);
             let mut parts: Vec<String> = Vec::new();
             for (k, v) in &merged_env {
                 parts.push(format!("{k}={v}"));
@@ -2762,8 +3164,11 @@ async fn build_agent(
                 parts.push("--from".into());
                 parts.push(package.to_string());
                 parts.push(cmd.to_string());
-                for a in args {
-                    parts.push((*a).into());
+                let mut recipe_args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+                push_missing_launch_args(&mut recipe_args, &extra_args);
+                prepend_cursor_launch_args(family, &mut recipe_args, knob_env);
+                for a in recipe_args {
+                    parts.push(a);
                 }
             } else if let Some((sys_path, sys_args)) = system_cmd.and_then(|(c, a)| {
                 crate::commands::acp::resolve_command_on_path(c).map(|path| (path, a))
@@ -2778,8 +3183,12 @@ async fn build_agent(
                 // `system_cmd` is a complete launch recipe for the PATH binary;
                 // the uvx entry-script `args` don't necessarily apply to it.
                 parts.push(sys_path.to_string_lossy().to_string());
-                for a in sys_args {
-                    parts.push((*a).into());
+                let mut recipe_args: Vec<String> =
+                    sys_args.iter().map(|a| (*a).to_string()).collect();
+                push_missing_launch_args(&mut recipe_args, &extra_args);
+                prepend_cursor_launch_args(family, &mut recipe_args, knob_env);
+                for a in recipe_args {
+                    parts.push(a);
                 }
             } else {
                 // INVARIANT: the substring "is not installed" is matched
@@ -2828,15 +3237,23 @@ async fn build_agent(
             // card. Sourced from the Kiro panel's permission-mode control
             // (env_json key KIRO_TRUST_ALL_TOOLS — a codeg-side knob; the CLI
             // reads no such env var). Unset means ask, the CLI's own default.
-            if agent_type == AgentType::Kiro
+            if family == AgentType::Kiro
                 && kiro_trust_all_tools_enabled(
-                    runtime_env.get(KIRO_TRUST_ALL_TOOLS_ENV).map(String::as_str),
+                    knob_env.get(KIRO_TRUST_ALL_TOOLS_ENV).map(String::as_str),
                 )
+                && !args_carry_flag(&cmd_args, "--trust-all-tools")
             {
                 cmd_args.push("--trust-all-tools".to_string());
             }
             let mut merged_env = merge_agent_env(env, runtime_env, scratch);
             prepend_agent_install_dirs_path(&mut merged_env, agent_type);
+            apply_custom_adapter_env_policy(
+                agent_type,
+                family,
+                &mut merged_env,
+                knob_env,
+                prompt_suggestions,
+            );
             // Antigravity's panel choice decides which credential the CLI is
             // allowed to see. `agy acp` itself reads `GEMINI_API_KEY` /
             // `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` for the
@@ -2844,12 +3261,19 @@ async fn build_agent(
             // method could silently change the auth path. The policy also
             // drops `GEMINI_HOME`, which the CLI rejects; the tree's location
             // rides on `--gemini-dir` below.
-            if agent_type == AgentType::Antigravity {
-                apply_antigravity_env_policy(&mut merged_env, runtime_env);
+            if family == AgentType::Antigravity {
+                apply_antigravity_env_policy(&mut merged_env, knob_env);
                 // Panel knobs: Turbo (`--dangerously-skip-permissions`; explicit
                 // deny rules and the system denylist still apply), the terminal
                 // sandbox and telemetry — see `antigravity_knob_args`.
-                antigravity_launch_args(&mut cmd_args, runtime_env);
+                if agent_type.is_custom() {
+                    // A custom agent's tree comes from its own env only, so
+                    // nothing is inherited from codeg's process (see
+                    // `antigravity_custom_launch_args`).
+                    antigravity_custom_launch_args(&mut cmd_args, knob_env);
+                } else {
+                    antigravity_launch_args(&mut cmd_args, runtime_env);
+                }
             }
             let mut server = McpServerStdio::new(meta.name, &binary_str);
             if !cmd_args.is_empty() {
@@ -2985,24 +3409,48 @@ pub async fn spawn_agent_connection(
     // installer. The receiver is returned to `spawn_agent`, which holds the
     // per-session dedup lock until this rx fires (or times out / aborts).
     let session_started_rx = initial_state.install_session_started_signal();
+    // The built-in CLI this launch runs: `agent_type` itself for a built-in,
+    // the product a custom agent's recipe launches for a custom one (see
+    // `acp::agent_family`). The knob decisions below read it; everything that
+    // identifies the AGENT (`agent_type`, the scratch dir, the settings row)
+    // keeps the custom identity.
+    let family = crate::acp::agent_family::builtin_family(agent_type);
+    // The same knob view `build_agent` launches with (the recipe's env plus the
+    // row for a custom agent, `runtime_env` itself for a built-in), so what
+    // the handshake assumes matches what the child was started with.
+    //
+    // For a custom agent that view starts from the env `build_agent` is handed
+    // (the row plus the launch's extension overrides, `ext_launch::agent_env`),
+    // so the auth method the handshake asks for is the one the child was
+    // started with.
+    let knob_env = if agent_type.is_custom() {
+        let meta = registry::get_agent_meta(agent_type);
+        let launch_env = crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch);
+        launch_knob_env(agent_type, family, &meta.distribution, &launch_env).into_owned()
+    } else {
+        runtime_env.clone()
+    };
     // Record what this launch's environment freezes before the state is shared:
     // the emit path and the preference replay both read it, and both run after
     // this point.
     initial_state.env_pinned_config_option_ids =
-        env_pinned_config_option_ids(agent_type, &runtime_env);
+        env_pinned_config_option_ids(agent_type, &knob_env);
     initial_state.trae_pat_sign_in =
-        agent_type == AgentType::Trae && crate::acp::trae::pat_sign_in_requested(&runtime_env);
-    initial_state.antigravity_auth_method = if agent_type == AgentType::Antigravity {
-        antigravity_handshake_auth_method_for_env(&runtime_env)
+        family == AgentType::Trae && crate::acp::trae::pat_sign_in_requested(&knob_env);
+    initial_state.antigravity_auth_method = if family == AgentType::Antigravity {
+        antigravity_handshake_auth_method_for_env(&knob_env)
     } else {
         None
     };
     // The `/model` picker rows codeg adds for this Claude, named by every
     // session request of the connection.
-    if agent_type == AgentType::ClaudeCode {
+    if family == AgentType::ClaudeCode {
         initial_state.claude_settings =
-            crate::acp::claude_model_picker::launch_settings(&runtime_env);
+            crate::acp::claude_model_picker::launch_settings(&knob_env);
     }
+    // Deliberately the built-in type, not the family: this locates the
+    // built-in agent's own conversation store for history readback, which a
+    // custom agent does not share (its history is codeg's own transcript).
     if agent_type == AgentType::Antigravity {
         initial_state.antigravity_sessions_dir = Some(
             crate::parsers::antigravity::resolve_antigravity_sessions_dir_for_env(
@@ -3023,9 +3471,12 @@ pub async fn spawn_agent_connection(
     // the row (resuming a saved conversation).
     initial_state.opened_conversation_id = seed.conversation_id;
     initial_state.opened_folder_id = seed.folder_id;
-    if agent_type == AgentType::Pi {
+    if family == AgentType::Pi {
+        // Which of the agent dir's models the picker offers (the Pi panel's
+        // enabled-model knob). Read from the launch env's agent dir, so a custom
+        // agent running pi-acp follows it too.
         initial_state.pi_enabled_model_patterns =
-            crate::commands::acp::pi_enabled_model_patterns_for_env(&runtime_env, &launch_cwd);
+            crate::commands::acp::pi_enabled_model_patterns_for_env(&knob_env, &launch_cwd);
     }
     // Fixed by the owner at creation; codex reads it from its launch
     // environment (`apply_prompt_suggestion_env_policy`).
@@ -5327,7 +5778,7 @@ fn env_pinned_config_option_ids(
     agent_type: AgentType,
     runtime_env: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    if agent_type != AgentType::Cline {
+    if crate::acp::agent_family::builtin_family(agent_type) != AgentType::Cline {
         return Vec::new();
     }
     // Emptiness is judged the way the agent judges it. cline's guard is a bare
@@ -5369,6 +5820,10 @@ pub fn config_option_never_replayed(
     env_pinned: &[String],
     config_id: &str,
 ) -> bool {
+    // The unconditional half is the BUILT-IN Cline's only: it exists because
+    // that agent's settings panel owns the provider. A custom agent running
+    // cline has no such panel, so its saved pick is replayed unless its own
+    // launch env pinned the provider (the first half).
     env_pinned.iter().any(|id| id == config_id)
         || (agent_type == AgentType::Cline && config_id == CLINE_PROVIDER_CONFIG_OPTION_ID)
 }
@@ -5804,12 +6259,14 @@ async fn emit_config_options(
         .await;
         return;
     }
+    let mut config_options = map_session_config_options(&visible);
+    if agent_type == AgentType::Trae {
+        attach_trae_max_mode(state, &visible, &mut config_options).await;
+    }
     emit_with_state(
         state,
         emitter,
-        AcpEvent::SessionConfigOptions {
-            config_options: map_session_config_options(&visible),
-        },
+        AcpEvent::SessionConfigOptions { config_options },
     )
     .await;
 }
@@ -7045,6 +7502,9 @@ async fn set_config_option_for_agent(
         AgentType::Hermes => {
             set_hermes_config_option(cx, session_id, state, emitter, config_id, value_id).await
         }
+        AgentType::Trae => {
+            set_trae_config_option(cx, session_id, state, emitter, config_id, value_id).await
+        }
         _ => set_session_config_option(cx, session_id, state, emitter, config_id, value_id).await,
     }
 }
@@ -7112,6 +7572,480 @@ async fn set_kiro_config_option(
     Ok(outcome)
 }
 
+/// TRAE CLI's Max Mode switch (#1503): the long-context backend variant of a
+/// model (`max`: 1M tokens where the standard variant has 200K), which
+/// `traecli` itself takes as `model_backend_variant = "max"` in
+/// `traecli.toml` or as `/model … --context-window=max`.
+///
+/// Its ACP server keeps the variant out of `configOptions`: the `model`
+/// selector lists bare models and marks the ones that have the variant with
+/// `_meta.trae.supportsMaxMode` (beside `contextWindow` / `maxContextWindow`),
+/// and the variant is reachable only through the legacy session-model API —
+/// the session reply's `models.availableModels` lists `<model>/<effort>` and
+/// `<model>/max/<effort>`, its `currentModelId` names the one in force (the
+/// `max` one when `traecli.toml` asks for it), and `session/set_model` takes
+/// either (verified against 0.223.0). So codeg builds the switch itself, after
+/// the reasoning-effort selector, sends it as `session/set_model`, and keeps
+/// the session's variant in [`SessionState::trae_max_mode`].
+const TRAE_MAX_MODE_OPTION_ID: &str = "max_mode";
+const TRAE_MAX_MODE_ON: &str = "on";
+const TRAE_MAX_MODE_OFF: &str = "off";
+/// The variant segment of a TRAE session-model id.
+const TRAE_MAX_VARIANT: &str = "max";
+/// TRAE CLI's own context-window (variant) selector, from 0.225.0: values
+/// `standard` and [`TRAE_MAX_VARIANT`].
+const TRAE_CONTEXT_WINDOW_OPTION_ID: &str = "context_window";
+const TRAE_STANDARD_CONTEXT_WINDOW: &str = "standard";
+
+/// The parts of a TRAE session-model id the composer's selectors hold: the
+/// bare model, and the reasoning effort when the model takes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TraeModelSelection {
+    model: String,
+    effort: Option<String>,
+}
+
+impl TraeModelSelection {
+    /// Read off the selectors: the model selector's value and the
+    /// thought-level selector's, if there is one.
+    fn from_options(options: &[SessionConfigOptionInfo]) -> Option<Self> {
+        let current = |option: &SessionConfigOptionInfo| match &option.kind {
+            SessionConfigKindInfo::Select(select) => {
+                Some(select.current_value.clone()).filter(|value| !value.is_empty())
+            }
+            SessionConfigKindInfo::Boolean(_) => None,
+        };
+        let model = options
+            .iter()
+            .find(|o| o.id == MODEL_CONFIG_OPTION_ID || o.category.as_deref() == Some("model"))
+            .and_then(current)?;
+        let effort = options
+            .iter()
+            .find(|o| o.category.as_deref() == Some("thought_level"))
+            .and_then(current);
+        Some(Self { model, effort })
+    }
+
+    /// The `session/set_model` id of this selection in the standard or the
+    /// max variant: `<model>[/max][/<effort>]`.
+    fn session_model_id(&self, max: bool) -> String {
+        let mut id = self.model.clone();
+        if max {
+            id.push('/');
+            id.push_str(TRAE_MAX_VARIANT);
+        }
+        if let Some(effort) = &self.effort {
+            id.push('/');
+            id.push_str(effort);
+        }
+        id
+    }
+
+    /// The `session/set_model` id that runs this selection's model in its max
+    /// variant, and the effort it runs at there (#1541). TRAE lists a max id
+    /// only for the efforts the variant takes — its catalog keeps those apart
+    /// from the standard variant's (`max_supported_reasoning_levels`), so a
+    /// model can offer `xhigh` but have no `<model>/max/xhigh` — and answers an
+    /// id it does not list with `{}` while changing nothing. So an effort the
+    /// variant lacks moves to the nearest one it has (the lower on a tie), as
+    /// TRAE's own variant switch does. `None` when `listed` holds no max id for
+    /// the model; with nothing listed at all, the id is built as is.
+    fn max_session_model(&self, listed: &[String]) -> Option<(String, Option<String>)> {
+        let exact = self.session_model_id(true);
+        if listed.is_empty() || listed.contains(&exact) {
+            return Some((exact, self.effort.clone()));
+        }
+        let prefix = format!("{}/{TRAE_MAX_VARIANT}/", self.model);
+        let efforts: Vec<&str> = listed
+            .iter()
+            .filter_map(|id| id.strip_prefix(prefix.as_str()))
+            .filter(|effort| !effort.is_empty() && !effort.contains('/'))
+            .collect();
+        let wanted = self.effort.as_deref().and_then(trae_effort_rank);
+        // `min_by_key` keeps the first of equals, and TRAE lists efforts
+        // lowest first.
+        let effort = efforts.iter().copied().min_by_key(|effort| {
+            match (wanted, trae_effort_rank(effort)) {
+                (Some(wanted), Some(rank)) => rank.abs_diff(wanted),
+                _ => usize::MAX,
+            }
+        })?;
+        Some((format!("{prefix}{effort}"), Some(effort.to_string())))
+    }
+
+    /// Whether `current_model_id` (the reply's `models.currentModelId`) runs
+    /// this selection's model in its max variant.
+    fn runs_max(&self, current_model_id: &str) -> bool {
+        let Some(rest) = current_model_id
+            .strip_prefix(self.model.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            return false;
+        };
+        match rest.split_once('/') {
+            Some((variant, _effort)) => variant == TRAE_MAX_VARIANT,
+            // A lone `max` is the variant only for a model without an effort;
+            // with one it is the standard variant at effort `max`.
+            None => self.effort.is_none() && rest == TRAE_MAX_VARIANT,
+        }
+    }
+}
+
+/// TRAE's reasoning efforts, lowest first, as its catalog orders them.
+const TRAE_EFFORT_ORDER: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+fn trae_effort_rank(effort: &str) -> Option<usize> {
+    TRAE_EFFORT_ORDER
+        .iter()
+        .position(|known| known.eq_ignore_ascii_case(effort))
+}
+
+/// Put the session in `selection`'s max or standard variant with
+/// `session/set_model`. Returns the effort the max variant runs at when it is
+/// not the one the selector shows (see
+/// [`TraeModelSelection::max_session_model`]), for the caller to show; an
+/// error when TRAE lists no max variant of the model.
+async fn set_trae_variant(
+    cx: &ConnectionTo<Agent>,
+    session_id: &SessionId,
+    state: &Arc<RwLock<SessionState>>,
+    selection: &TraeModelSelection,
+    max: bool,
+) -> Result<Option<String>, agent_client_protocol::Error> {
+    if !max {
+        set_legacy_session_model(cx, session_id, &selection.session_model_id(false)).await?;
+        return Ok(None);
+    }
+    let listed = state.read().await.trae_session_model_ids.clone();
+    let (model_id, effort) = selection.max_session_model(&listed).ok_or_else(|| {
+        agent_client_protocol::util::internal_error(format!(
+            "TRAE CLI lists no max variant of model `{}`",
+            selection.model
+        ))
+    })?;
+    // TRAE answers `{}`; an id it lists but cannot run is an error.
+    set_legacy_session_model(cx, session_id, &model_id).await?;
+    Ok(effort.filter(|effort| selection.effort.as_ref() != Some(effort)))
+}
+
+/// Show `effort` in the session's reasoning-effort selector: the one a max
+/// variant runs at in place of the effort picked (TRAE says nothing of the
+/// move). The effort set on connect stops being one to defend (see
+/// `SessionState::asserted_config_values`): codeg moved it itself.
+async fn show_trae_effort(state: &Arc<RwLock<SessionState>>, emitter: &EventEmitter, effort: &str) {
+    let id = {
+        let mut guard = state.write().await;
+        let id = guard.config_options.as_deref().and_then(|options| {
+            options
+                .iter()
+                .find(|o| o.category.as_deref() == Some("thought_level"))
+                .map(|o| o.id.clone())
+        });
+        if let Some(id) = &id {
+            guard.asserted_config_values.remove(id);
+        }
+        id
+    };
+    if let Some(id) = id {
+        update_emitted_option(state, emitter, &id, effort).await;
+    }
+}
+
+/// The max variant's context window when the model the session's `model`
+/// selector holds offers one (`_meta.trae.supportsMaxMode`); `None` when it
+/// does not, or the agent is not TRAE CLI. The inner `None` is a window the
+/// agent did not state.
+fn trae_max_mode_support(options: &[SessionConfigOption]) -> Option<Option<u64>> {
+    // TRAE CLI 0.225.0 offers the variant itself, as a `context_window`
+    // select (`standard` 200K / `max` 1M): that one is the composer's, and a
+    // second switch beside it could only disagree with it.
+    if options
+        .iter()
+        .any(|option| option.id.to_string() == TRAE_CONTEXT_WINDOW_OPTION_ID)
+    {
+        return None;
+    }
+    let select = options.iter().find_map(|option| match &option.kind {
+        SessionConfigKind::Select(select) if is_model_config_option(option) => Some(select),
+        _ => None,
+    })?;
+    let current = select.current_value.to_string();
+    let row = match &select.options {
+        SessionConfigSelectOptions::Ungrouped(rows) => {
+            rows.iter().find(|row| row.value.to_string() == current)
+        }
+        SessionConfigSelectOptions::Grouped(groups) => groups
+            .iter()
+            .flat_map(|group| group.options.iter())
+            .find(|row| row.value.to_string() == current),
+        _ => None,
+    }?;
+    let trae = row.meta.as_ref()?.get("trae")?;
+    if trae.get("supportsMaxMode").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(trae.get("maxContextWindow").and_then(serde_json::Value::as_u64))
+}
+
+/// A token count the way TRAE's model picker writes it: `1M`, `256K`.
+fn short_token_count(tokens: u64) -> String {
+    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
+        format!("{}M", tokens / 1_000_000)
+    } else if tokens >= 1_000 {
+        format!("{}K", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// The Max Mode switch: an `on`/`off` select, which the composer shows as a
+/// switch (as it does Claude's and Codex's fast mode).
+fn trae_max_mode_option(on: bool, max_context_window: Option<u64>) -> SessionConfigOptionInfo {
+    let choice = |value: &str, name: &str| SessionConfigSelectOptionInfo {
+        value: value.to_string(),
+        name: name.to_string(),
+        description: None,
+        reasoning_efforts: None,
+    };
+    let description = match max_context_window {
+        Some(tokens) => format!(
+            "Long-context variant of the model, up to {} tokens",
+            short_token_count(tokens)
+        ),
+        None => "Long-context variant of the model".to_string(),
+    };
+    SessionConfigOptionInfo {
+        id: TRAE_MAX_MODE_OPTION_ID.to_string(),
+        name: "Max mode".to_string(),
+        description: Some(description),
+        category: None,
+        kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+            current_value: if on { TRAE_MAX_MODE_ON } else { TRAE_MAX_MODE_OFF }.to_string(),
+            options: vec![
+                choice(TRAE_MAX_MODE_ON, "On"),
+                choice(TRAE_MAX_MODE_OFF, "Off"),
+            ],
+            groups: Vec::new(),
+        }),
+        recommended_value: None,
+    }
+}
+
+/// Append the Max Mode switch to a TRAE option list on its way out, or — when
+/// the model now in the list has no max variant — record that the session
+/// runs the standard one, as TRAE CLI itself falls back to it.
+async fn attach_trae_max_mode(
+    state: &Arc<RwLock<SessionState>>,
+    raw: &[SessionConfigOption],
+    options: &mut Vec<SessionConfigOptionInfo>,
+) {
+    match trae_max_mode_support(raw) {
+        Some(max_context_window) => {
+            let on = state.read().await.trae_max_mode;
+            options.push(trae_max_mode_option(on, max_context_window));
+        }
+        None => state.write().await.trae_max_mode = false,
+    }
+}
+
+/// Apply a composer selector change for TRAE CLI. The Max Mode switch goes out
+/// as `session/set_model`; every other selector is a standard config option.
+/// A model or effort change re-sends the max variant afterwards while it is
+/// on: `set_config_option` names neither the variant nor the session-model id
+/// it lands on, so codeg does not rely on the variant surviving it.
+async fn set_trae_config_option(
+    cx: &ConnectionTo<Agent>,
+    session_id: &SessionId,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    config_id: String,
+    value_id: String,
+) -> Result<SetterOutcome, agent_client_protocol::Error> {
+    if config_id == TRAE_MAX_MODE_OPTION_ID {
+        let on = match value_id.as_str() {
+            TRAE_MAX_MODE_ON => true,
+            TRAE_MAX_MODE_OFF => false,
+            _ => return Ok(SetterOutcome::NotExecuted),
+        };
+        let selection = {
+            let guard = state.read().await;
+            guard
+                .config_options
+                .as_deref()
+                .and_then(TraeModelSelection::from_options)
+        };
+        let Some(selection) = selection else {
+            return Ok(SetterOutcome::NotExecuted);
+        };
+        let moved_effort = set_trae_variant(cx, session_id, state, &selection, on).await?;
+        state.write().await.trae_max_mode = on;
+        update_emitted_option(state, emitter, TRAE_MAX_MODE_OPTION_ID, &value_id).await;
+        if let Some(effort) = moved_effort {
+            show_trae_effort(state, emitter, &effort).await;
+        }
+        return Ok(SetterOutcome::Accepted);
+    }
+    let reassert_max = {
+        let guard = state.read().await;
+        guard.trae_max_mode
+            && guard.config_options.as_deref().is_some_and(|options| {
+                options.iter().any(|o| {
+                    o.id == config_id
+                        && (o.id == MODEL_CONFIG_OPTION_ID
+                            || matches!(o.category.as_deref(), Some("model" | "thought_level")))
+                })
+            })
+    };
+    let outcome =
+        set_session_config_option(cx, session_id, state, emitter, config_id, value_id).await?;
+    // The answer's list has been emitted by now: when its model has no max
+    // variant, `attach_trae_max_mode` has already switched the session to the
+    // standard one, and there is nothing to re-send.
+    if reassert_max {
+        let selection = {
+            let guard = state.read().await;
+            guard
+                .trae_max_mode
+                .then(|| {
+                    guard
+                        .config_options
+                        .as_deref()
+                        .and_then(TraeModelSelection::from_options)
+                })
+                .flatten()
+        };
+        if let Some(selection) = selection {
+            match set_trae_variant(cx, session_id, state, &selection, true).await {
+                Ok(Some(effort)) => show_trae_effort(state, emitter, &effort).await,
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(target: "codeg_lib::acp::connection",
+                        "[ACP][{}] failed to keep max mode on for '{}': {e}",
+                        AgentType::Trae,
+                        selection.model
+                    );
+                    state.write().await.trae_max_mode = false;
+                    update_emitted_option(
+                        state,
+                        emitter,
+                        TRAE_MAX_MODE_OPTION_ID,
+                        TRAE_MAX_MODE_OFF,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Establish TRAE CLI's selectors: replay the saved standard options, then put
+/// the session in the variant the user asked for — the saved Max Mode pick,
+/// or else the one TRAE CLI started in (`traecli.toml`'s
+/// `model_backend_variant`, which `session/new` honours) — re-sending it when
+/// the replay moved the model or effort under it.
+#[allow(clippy::too_many_arguments)]
+async fn apply_and_emit_trae_config_options(
+    cx: &ConnectionTo<Agent>,
+    session: &mut AgentSession,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    session_models: Option<&serde_json::Value>,
+    preferred_mode_id: Option<&str>,
+    preferred_config_values: &BTreeMap<String, String>,
+    initial_config_options: Vec<SessionConfigOption>,
+) {
+    state.write().await.trae_session_model_ids = session_model_ids(session_models)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let initial = map_session_config_options(&initial_config_options);
+    let initial_selection = TraeModelSelection::from_options(&initial);
+    let started_max = trae_max_mode_support(&initial_config_options).is_some()
+        && initial_selection.as_ref().is_some_and(|selection| {
+            session_models
+                .and_then(|models| models.get("currentModelId"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|current| selection.runs_max(current))
+        });
+    // What the agent picked on its own, read before the replay below rewrites
+    // it (see `SessionState::agent_chosen_config_values`), its variant
+    // included.
+    let mut agent_chosen = current_config_option_values(&initial);
+    if trae_max_mode_support(&initial_config_options).is_some() {
+        let value = if started_max { TRAE_MAX_MODE_ON } else { TRAE_MAX_MODE_OFF };
+        agent_chosen.insert(TRAE_MAX_MODE_OPTION_ID.to_string(), value.to_string());
+    }
+    state.write().await.agent_chosen_config_values = agent_chosen;
+    // The switch is no TRAE config option: replayed by the shared pipeline it
+    // would go out as a `session/set_config_option` TRAE rejects.
+    let mut standard_prefs: BTreeMap<String, String> = preferred_config_values
+        .iter()
+        .filter(|(id, _)| id.as_str() != TRAE_MAX_MODE_OPTION_ID)
+        .map(|(id, value)| (id.clone(), value.clone()))
+        .collect();
+    // Where TRAE has its own `context_window` option (0.225.0), a Max Mode
+    // pick saved before it is that option's pick, unless one was saved for it.
+    let native_window = initial_config_options
+        .iter()
+        .any(|option| option.id.to_string() == TRAE_CONTEXT_WINDOW_OPTION_ID);
+    if native_window && !standard_prefs.contains_key(TRAE_CONTEXT_WINDOW_OPTION_ID) {
+        if let Some(saved) = preferred_config_values.get(TRAE_MAX_MODE_OPTION_ID) {
+            let window = if saved == TRAE_MAX_MODE_ON {
+                TRAE_MAX_VARIANT
+            } else {
+                TRAE_STANDARD_CONTEXT_WINDOW
+            };
+            standard_prefs.insert(TRAE_CONTEXT_WINDOW_OPTION_ID.to_string(), window.to_string());
+        }
+    }
+    let updated = apply_preferred_session_options(
+        cx,
+        session,
+        state,
+        emitter,
+        preferred_mode_id,
+        &standard_prefs,
+        session_models,
+        initial_config_options,
+    )
+    .await;
+    let want_max = preferred_config_values
+        .get(TRAE_MAX_MODE_OPTION_ID)
+        .map_or(started_max, |value| value == TRAE_MAX_MODE_ON);
+    let selection = TraeModelSelection::from_options(&map_session_config_options(&updated));
+    let moved = selection != initial_selection;
+    let mut moved_effort = None;
+    let on = match selection.filter(|_| trae_max_mode_support(&updated).is_some()) {
+        Some(selection) if want_max != started_max || (want_max && moved) => {
+            match set_trae_variant(cx, session.session_id(), state, &selection, want_max).await {
+                Ok(effort) => {
+                    moved_effort = effort;
+                    want_max
+                }
+                Err(e) => {
+                    tracing::error!(target: "codeg_lib::acp::connection",
+                        "[ACP][{}] failed to apply max mode {} for '{}' on connect: {e}",
+                        AgentType::Trae,
+                        if want_max { "on" } else { "off" },
+                        selection.model
+                    );
+                    started_max && !moved
+                }
+            }
+        }
+        Some(_) => want_max,
+        None => false,
+    };
+    state.write().await.trae_max_mode = on;
+    emit_session_config_options_values(state, emitter, updated).await;
+    if let Some(effort) = moved_effort {
+        show_trae_effort(state, emitter, &effort).await;
+    }
+}
+
 /// Hermes' model selector id — the shared `model` id, like Kiro's.
 const HERMES_MODEL_OPTION_ID: &str = MODEL_CONFIG_OPTION_ID;
 
@@ -7125,7 +8059,7 @@ const HERMES_SYNTHESIZED_OPTION_IDS: &[&str] = &[HERMES_MODEL_OPTION_ID, HERMES_
 
 /// Hermes lists its models in the session reply's legacy `models` (verified
 /// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1, 0.23.3 to 0.23.6,
-/// 1.0.3 and 1.0.4): every signed-in provider's models and every named
+/// 1.0.3, 1.0.4 and 1.0.8): every signed-in provider's models and every named
 /// endpoint's (`providers:` in config.yaml, codeg's own `custom:codeg` among
 /// them), with `provider:model` ids — `openrouter:anthropic/claude-opus-5.5`,
 /// `custom:codeg:glm-5.2`. Through
@@ -8305,6 +9239,20 @@ async fn apply_and_emit_session_config_options(
         // No model listed at all: the standard path, legacy mode selector
         // included.
     }
+    if agent_type == AgentType::Trae {
+        apply_and_emit_trae_config_options(
+            cx,
+            session,
+            state,
+            emitter,
+            session_models,
+            preferred_mode_id,
+            preferred_config_values,
+            initial_config_options,
+        )
+        .await;
+        return;
+    }
     // What the agent picked on its own, read before the replay below rewrites
     // any of it (see `SessionState::agent_chosen_config_values`).
     state.write().await.agent_chosen_config_values =
@@ -8429,7 +9377,11 @@ pub fn claude_raw_sdk_session_meta(
     agent_type: AgentType,
     claude: &ClaudeSessionOptions,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    if agent_type != AgentType::ClaudeCode {
+    // The meta block speaks the adapter's own protocol, not codeg's: a custom
+    // agent that launches claude-agent-acp reads it exactly as the built-in
+    // entry does, and the `settings` it carries are how the launch's Claude
+    // model picker knob (see `acp::claude_model_picker`) reaches the CLI.
+    if crate::acp::agent_family::builtin_family(agent_type) != AgentType::ClaudeCode {
         return None;
     }
 
@@ -8490,18 +9442,27 @@ fn air_capabilities_for(agent_type: AgentType) -> Option<&'static [&'static str]
 }
 
 /// The `initialize` request codeg opens every ACP connection with: the
-/// capabilities from [`build_client_capabilities`] plus `clientInfo`. Some
-/// agents (e.g. doubao-cli) refuse an `initialize` without a non-empty
-/// `clientInfo.name`, and codex-acp forwards it to the Codex app-server as the
-/// client identity, so it carries the same `codeg` / `Codeg` pair codeg's own
-/// app-server handshakes send (`usage_limits::sources::codex`).
+/// capabilities from [`build_client_capabilities`] plus `clientInfo`, which
+/// some agents (e.g. doubao-cli) require to carry a non-empty name.
+///
+/// Codex gets no `clientInfo`. codex-acp forwards it field by field to the
+/// Codex app-server's `initialize`, where `clientInfo.name` becomes the
+/// process originator and, with the version, the User-Agent suffix on every
+/// request to OpenAI — `codeg` there turned
+/// `@agentclientprotocol/codex-acp/<codex> (…) (@agentclientprotocol/codex-acp; <acp>)`
+/// into `codeg/<codex> (…) (codeg; <codeg>)`, a UA with no trace of Codex or
+/// its adapter. Left out, codex-acp falls back to its own package identity.
 fn build_initialize_request(
     agent_type: AgentType,
     host_tools: HostToolsPolicy,
 ) -> InitializeRequest {
-    InitializeRequest::new(ProtocolVersion::V1)
-        .client_capabilities(build_client_capabilities(agent_type, host_tools))
-        .client_info(Implementation::new("codeg", env!("CARGO_PKG_VERSION")).title("Codeg"))
+    let request = InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(build_client_capabilities(agent_type, host_tools));
+    match agent_type {
+        AgentType::Codex => request,
+        _ => request
+            .client_info(Implementation::new("codeg", env!("CARGO_PKG_VERSION")).title("Codeg")),
+    }
 }
 
 /// The client capabilities codeg advertises on Initialize, with per-agent
@@ -8597,7 +9558,11 @@ fn build_client_capabilities(
     // only a first step that allows no typed answer, and `ask_user` allows one
     // on every step, so without the bit each questionnaire is dismissed unseen
     // and the turn ends on the tool's "waiting for the local user" result
-    // (#1110). Questionnaires are its only form.
+    // (#1110). Questionnaires are its only form. Antigravity CLI (`agy acp`)
+    // gates its native `ask_question` elicitation on `elicitation.form`;
+    // without it, it falls back to printing plain-text `[1] ...` lines and
+    // ending the turn. Legacy standalone `antigravity-acp` ignores the unknown
+    // capability and continues its `interaction_*` `request_permission` path.
     if matches!(
         agent_type,
         AgentType::Codex
@@ -8605,7 +9570,8 @@ fn build_client_capabilities(
             | AgentType::Qoder
             | AgentType::OpenCode
             | AgentType::MiniMaxCode
-    ) {
+    ) || crate::acp::agent_family::builtin_family(agent_type) == AgentType::Antigravity
+    {
         client_capabilities = client_capabilities
             .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
     }
@@ -9001,8 +9967,10 @@ fn build_client_capabilities(
     // Two more client capabilities are deliberately NOT advertised, because each
     // would change a surface codeg reads today with nothing ready to take it
     // over:
-    // * `session.configOptions.boolean`. Both adapters answer it by turning
-    //   their "Fast mode" option from an On/Off `select` into a `boolean`. The
+    // * `session.configOptions.boolean`. claude-agent-acp answers it by
+    //   turning its "Fast mode" option from an On/Off `select` into a
+    //   `boolean` (codex-acp did too up to 2.15.x; from 2.16.0 its speed is a
+    //   select of three values for every client). The
     //   composer renders boolean toggles (cline sends them unasked), but other
     //   selector surfaces only read selects — the grouped model picker, the
     //   automation and delegation-default editors — and a saved `"on"`
@@ -9033,8 +10001,8 @@ fn build_new_session_request(
 }
 
 /// The `session/new` a connection sends: [`build_new_session_request`], except
-/// that a one-shot generation's Claude session is created with its own `_meta`
-/// (see `acp::one_shot::session_meta`). Never needed for load, resume or fork:
+/// that a one-shot generation's Claude or Codex session is created with its own
+/// `_meta` (see `acp::one_shot::session_meta`). Never needed for load, resume or fork:
 /// a one-shot connection only ever opens a fresh session.
 fn new_session_request_for(
     agent_type: AgentType,
@@ -9141,15 +10109,16 @@ fn resume_request_with_system_prompt(
 /// through the same serde impl (whose `configOptions` already skips an option
 /// kind this build does not know, one entry at a time), and a JSON-RPC error
 /// comes back as the same `Err(agent_client_protocol::Error)` with `.code` /
-/// `.to_string()` intact. `session/load` goes through here for Kiro and Hermes
-/// only; every other agent's load is a plain typed send.
+/// `.to_string()` intact. `session/load` goes through here for Kiro, Hermes
+/// and TRAE CLI only; every other agent's load is a plain typed send.
 ///
 /// `models` is `None` when the reply carries none. Other agents can send one too
-/// (codex-acp reports its model state there), but only four readers use it,
+/// (codex-acp reports its model state there), but only five readers use it,
 /// and each checks the agent first: grok's effort data, Kiro's and Hermes'
 /// model catalogs (`synthesize_kiro_model_option`,
-/// `synthesize_hermes_model_option`), and Antigravity's flat model list
-/// (`session_model_list_offers`).
+/// `synthesize_hermes_model_option`), Antigravity's flat model list
+/// (`session_model_list_offers`), and TRAE CLI's model variant
+/// (`apply_and_emit_trae_config_options`).
 pub async fn send_capturing_models<Resp: serde::de::DeserializeOwned>(
     cx: &ConnectionTo<Agent>,
     method: &str,
@@ -9202,7 +10171,7 @@ async fn send_new_session_capturing_models(
 /// state and never reads them back: the config it starts each session with
 /// carries no MCP servers, and the SDK connects only the servers in cline's own
 /// `cline_mcp_settings.json` and its plugins. Checked in the source of every
-/// release from 3.0.55 through 3.0.76, and live on 3.0.71 through 3.0.76: a
+/// release from 3.0.55 through 3.0.77, and live on 3.0.71 through 3.0.77: a
 /// stdio server sent on `session/new` is never started, while one in the settings
 /// file is, and its tools reach the model. User servers still reach Cline,
 /// through that file (see [`agent_reads_own_mcp_config`]); the codeg-mcp
@@ -9266,7 +10235,7 @@ fn trae_pat_sign_in_method(
     auth_methods: &[AuthMethod],
 ) -> Option<&'static str> {
     let method = crate::acp::trae::TRAE_PAT_AUTH_METHOD;
-    (agent_type == AgentType::Trae
+    (crate::acp::agent_family::builtin_family(agent_type) == AgentType::Trae
         && pat_configured
         && auth_methods
             .iter()
@@ -9326,7 +10295,7 @@ fn antigravity_handshake_auth_method(
     requested: Option<&'static str>,
     auth_methods: &[AuthMethod],
 ) -> Option<&'static str> {
-    if agent_type != AgentType::Antigravity {
+    if crate::acp::agent_family::builtin_family(agent_type) != AgentType::Antigravity {
         return None;
     }
     let method = requested?;
@@ -11394,9 +12363,12 @@ async fn run_connection(
                 // stays exactly as it was.
                 let attempted_load = init_resp.agent_capabilities.load_session;
                 // Kiro and Hermes report their model catalogs only in the reply's
-                // top-level `models` (see `synthesize_kiro_model_option`), which
-                // the typed response drops — so their loads go out untyped and
-                // keep it. Every other agent keeps the plain typed send.
+                // top-level `models` (see `synthesize_kiro_model_option`), and
+                // TRAE CLI the variant its model runs in (see
+                // `TRAE_MAX_MODE_OPTION_ID`), which the typed response drops — so
+                // their loads go out untyped and keep it. Grok and Atlas also
+                // retain per-model context metadata; other agents keep the
+                // plain typed send.
                 let mut load_models_raw: Option<serde_json::Value> = None;
                 let load_result = if attempted_load {
                     let load_req = load_request_with_system_prompt(
@@ -11409,7 +12381,7 @@ async fn run_connection(
                         ),
                         ext_system_prompt.as_ref(),
                     );
-                    if matches!(agent_type, AgentType::Kiro | AgentType::Hermes)
+                    if matches!(agent_type, AgentType::Kiro | AgentType::Hermes | AgentType::Trae)
                         || uses_grok_context_metadata(agent_type)
                     {
                         retry_session_establishment(&handshake, startup_deadline, || {
@@ -11742,7 +12714,14 @@ async fn run_connection(
                             return Err(e);
                         }
                         let err_str = agent_error_text(&e);
-                        let forgotten_session = classify_session_load_error(&e);
+                        let opened_for_conversation = {
+                            let s = state.read().await;
+                            s.conversation_id.or(s.opened_conversation_id).is_some()
+                        };
+                        let forgotten_session = classify_session_load_error(&e).filter(|code| {
+                            opened_for_conversation
+                                || !codex_session_never_saved(agent_type, code)
+                        });
                         let recovers_locally =
                             recovers_load_failure_locally(agent_type, forgotten_session);
                         if let Some(code) = forgotten_session.filter(|_| !recovers_locally) {
@@ -13208,6 +14187,19 @@ async fn handle_elicitation_request(
             }
             AgentType::OpenCode => crate::acp::question::ElicitationPeer::OpenCode,
             AgentType::MiniMaxCode => crate::acp::question::ElicitationPeer::MiniMax,
+            AgentType::Antigravity => crate::acp::question::ElicitationPeer::Antigravity,
+            // Restrict `builtin_family` and `agent_info` fallback to custom
+            // agents so no other built-in agent can ever be switched into
+            // Antigravity's elicitation parsing or update suppression.
+            AgentType::Custom(_)
+                if crate::acp::agent_family::builtin_family(s.agent_type)
+                    == AgentType::Antigravity
+                    || s.agent_info
+                        .as_ref()
+                        .is_some_and(|(name, _)| name == ANTIGRAVITY_CLI_ACP_AGENT_NAME) =>
+            {
+                crate::acp::question::ElicitationPeer::Antigravity
+            }
             _ => crate::acp::question::ElicitationPeer::Other,
         };
         // Qoder announces its AskUserQuestion as a stream `tool_call` under
@@ -13406,47 +14398,95 @@ async fn handle_elicitation_request(
                         crate::acp::question::elicitation_cancel_response()
                     }
                     Some(Ok(outcome)) => {
+                        let response =
+                            crate::acp::question::build_elicitation_response(&questions, &outcome);
+                        // Keep live and history cards consistent: when
+                        // `build_elicitation_response` collapses an empty
+                        // non-declined submission into `Decline`, record
+                        // `declined: true` on the synthesized live card too.
+                        let is_declined = matches!(
+                            response.action,
+                            agent_client_protocol::schema::v1::ElicitationAction::Decline
+                        );
+                        let recorded_outcome = if is_declined && !outcome.declined {
+                            crate::acp::question::QuestionOutcome {
+                                answers: Vec::new(),
+                                declined: true,
+                            }
+                        } else {
+                            outcome
+                        };
                         // Surface the answered "提问回答" capsule in-stream — the
-                        // parity codex's `request_user_input` never emits itself: it
-                        // resolves the answer over THIS elicitation round-trip and
-                        // puts no completed tool_call on the ACP stream (so the live
-                        // message has nothing to render otherwise). Emit BEFORE
-                        // unblocking codex so the card lands ahead of its follow-up
-                        // text; codex is blocked on this reply, so nothing races the
+                        // parity codex's `request_user_input` and `agy acp`'s
+                        // `ask_question` never emit themselves: they resolve the
+                        // answer over THIS elicitation round-trip and put no
+                        // completed output on the ACP stream (so the live message
+                        // has nothing to render otherwise). Emit BEFORE unblocking
+                        // the agent so the card lands ahead of its follow-up text;
+                        // the agent is blocked on this reply, so nothing races the
                         // emit. Keyed by the elicitation's tool_call_id so this is
                         // the single card for the ask and the reloaded history card
-                        // (`codex.rs`, same id) replaces rather than duplicates it.
-                        // Not for an agent that streams the ask itself (Qoder; see
-                        // `synthesizes_answer_card`).
+                        // (same id) replaces rather than duplicates it. Not for an
+                        // agent that streams the ask result itself (Qoder,
+                        // OpenCode; see `synthesizes_answer_card`).
                         if let Some(tool_call_id) = card_id.filter(|_| synthesizes_answer_card) {
-                            emit_with_state(
-                                &card_state,
-                                &card_emitter,
-                                AcpEvent::ToolCall {
+                            let raw_input = Some(
+                                crate::acp::question::grok_result_card_input(&questions.specs)
+                                    .to_string(),
+                            );
+                            let raw_output = Some(
+                                crate::acp::question::grok_result_card_output(&recorded_outcome)
+                                    .to_string(),
+                            );
+                            let (title, emit_as_update) =
+                                if peer == crate::acp::question::ElicitationPeer::Antigravity {
+                                    let mut s = card_state.write().await;
+                                    // Record before emitting/replying so trailing
+                                    // `tool_call_update` frames from `agy acp`
+                                    // cannot regress or overwrite this card.
+                                    s.antigravity_answered_elicitations
+                                        .insert(tool_call_id.clone());
+                                    // `agy acp` opens the call with `tool_call` (and may follow
+                                    // with `tool_call_update(pending)` before eliciting). Settling
+                                    // an already-opened call via `ToolCallUpdate` keeps completion
+                                    // in the frontend's `pendingToolCallUpdates` FIFO queue behind
+                                    // any buffered `pending` update, with zero frontend changes.
+                                    (
+                                        "ask_question",
+                                        s.active_tool_calls.contains_key(&tool_call_id),
+                                    )
+                                } else {
+                                    ("request_user_input", false)
+                                };
+                            let event = if emit_as_update {
+                                AcpEvent::ToolCallUpdate {
                                     tool_call_id,
-                                    title: "request_user_input".to_string(),
-                                    kind: "other".to_string(),
-                                    status: "completed".to_string(),
+                                    title: Some(title.to_string()),
+                                    status: Some("completed".to_string()),
                                     content: None,
-                                    raw_input: Some(
-                                        crate::acp::question::grok_result_card_input(
-                                            &questions.specs,
-                                        )
-                                        .to_string(),
-                                    ),
-                                    raw_output: Some(
-                                        crate::acp::question::grok_result_card_output(&outcome)
-                                            .to_string(),
-                                    ),
+                                    raw_input,
+                                    raw_output,
+                                    raw_output_append: None,
                                     locations: None,
                                     meta: None,
                                     images: None,
-                                },
-                            )
-                            .await;
+                                }
+                            } else {
+                                AcpEvent::ToolCall {
+                                    tool_call_id,
+                                    title: title.to_string(),
+                                    kind: "other".to_string(),
+                                    status: "completed".to_string(),
+                                    content: None,
+                                    raw_input,
+                                    raw_output,
+                                    locations: None,
+                                    meta: None,
+                                    images: None,
+                                }
+                            };
+                            emit_with_state(&card_state, &card_emitter, event).await;
                         }
-                        let response =
-                            crate::acp::question::build_elicitation_response(&questions, &outcome);
                         // What the user actually picked, for the completion Qoder
                         // streams for this call to show (it flattens the answers).
                         // Recorded BEFORE the reply unblocks Qoder, so it is in
@@ -14321,6 +15361,79 @@ fn heal_retired_model_picks(
         .collect()
 }
 
+/// codex-acp's speed option id, the same through every release.
+const CODEX_SPEED_CONFIG_ID: &str = "fast-mode";
+/// The separate Ultrafast switch codex-acp 2.13.0–2.15.x advertised next to
+/// [`CODEX_SPEED_CONFIG_ID`]; 2.16.0 folded it into that select.
+const CODEX_LEGACY_ULTRAFAST_CONFIG_ID: &str = "ultrafast-mode";
+
+/// A Codex speed pick saved in the shape codex-acp 2.15.x and older used,
+/// replayed in the shape the running adapter advertises.
+///
+/// codex-acp 2.16.0 (#902) keeps the option id `fast-mode` but turns its
+/// `off`/`on` pair into one select of speeds: `off` (Standard), `fast`, and
+/// `ultrafast` where the model's catalog lists that tier. It answers `on` with
+/// `-32602`, so a conversation or a new-conversation default saved with Fast
+/// on would be screened out by [`config_option_rejects_value`] and land on
+/// Standard on every connect, without a word. Measured live on 2.16.0: the
+/// `set_config_option` of `on` fails, of `fast` takes. The separate
+/// `ultrafast-mode` switch is gone too, and an id the adapter does not know
+/// is `-32602` as well, so a saved one is dropped instead of being sent (and
+/// failing) on every connect.
+///
+/// A saved `ultrafast-mode: on` is NOT carried over to `fast-mode:
+/// ultrafast`: a new-conversation default keeps every key ever picked, so an
+/// old `ultrafast-mode: on` can sit next to a `fast-mode: off` picked since,
+/// and the two are indistinguishable from the 2.15 state where Ultrafast was
+/// on. Landing on Standard is the cheaper miss; a conversation's own row is
+/// rewritten from the agent's state on its first connect either way.
+///
+/// Decided from the agent's own answer, like every other heal: only when the
+/// advertised speed select lists `fast` and not `on`, so an older adapter on
+/// PATH keeps both picks as saved. And decided per entry against the list the
+/// replay holds when it reaches that entry, not the initial one: the speed
+/// select is offered only for a model with a speed tier, so it can first
+/// appear in the answer to the saved model's replay (model goes first, see
+/// `order_preferred_config_values`).
+///
+/// `Some` is the value to replay for `config_id` (the saved one unless healed),
+/// `None` drops the entry.
+fn heal_codex_speed_pick(
+    agent_type: AgentType,
+    options: &[SessionConfigOption],
+    config_id: &str,
+    value_id: &str,
+) -> Option<String> {
+    let new_speed_select = agent_type == AgentType::Codex
+        && options.iter().any(|o| {
+            o.id.to_string() == CODEX_SPEED_CONFIG_ID
+                && select_offers_value(o, "fast")
+                && !select_offers_value(o, "on")
+        });
+    if !new_speed_select {
+        return Some(value_id.to_string());
+    }
+    if config_id == CODEX_LEGACY_ULTRAFAST_CONFIG_ID
+        && !options
+            .iter()
+            .any(|o| o.id.to_string() == CODEX_LEGACY_ULTRAFAST_CONFIG_ID)
+    {
+        tracing::info!(target: "codeg_lib::acp::connection",
+            "[ACP] dropping preferred config '{config_id}'='{value_id}': \
+             the agent folded it into '{CODEX_SPEED_CONFIG_ID}'"
+        );
+        return None;
+    }
+    if config_id == CODEX_SPEED_CONFIG_ID && value_id == "on" {
+        tracing::info!(target: "codeg_lib::acp::connection",
+            "[ACP] preferred config '{config_id}'='on' is no longer offered; \
+             replaying 'fast', the speed the agent lists for it now"
+        );
+        return Some("fast".to_string());
+    }
+    Some(value_id.to_string())
+}
+
 /// The model ids a session-establishing answer lists in its raw top-level
 /// `models` (`availableModels[].modelId`), the session-model state that predates
 /// config options. Empty when the answer carries no such list; an entry without
@@ -14452,7 +15565,8 @@ fn point_mode_options_at(options: &mut [SessionConfigOption], mode_id: &str) {
     }
 }
 
-/// Saved preferences in application order: the model selector first, then every
+/// Saved preferences in application order: the options the model list hangs
+/// off ([`option_scopes_model_list`]), then the model selector, then every
 /// other id in its natural (sorted) order.
 ///
 /// Order is load-bearing because a model switch RE-SCOPES the options hanging
@@ -14464,6 +15578,12 @@ fn point_mode_options_at(options: &mut [SessionConfigOption], mode_id: &str) {
 /// model. Grok's dedicated path (`apply_grok_preferred_options`) already
 /// hard-codes the same order for the same reason; this is the generic half.
 ///
+/// The same holds one level up: goose lists `provider` ahead of `model` and
+/// re-lists `model` for the provider picked (#1504). Replaying the model first
+/// would send it against the outgoing provider's list — skipped as not offered
+/// — and the provider switch after it would leave goose on that provider's
+/// default model.
+///
 /// A preferred id the agent never advertised is ordered as a non-model option
 /// unless it is literally `model` — the fallback stays deliberately narrow
 /// because an unadvertised id is still sent (see `apply_preferred_session_options`).
@@ -14471,15 +15591,36 @@ fn order_preferred_config_values<'a>(
     options: &[SessionConfigOption],
     preferred: &'a BTreeMap<String, String>,
 ) -> Vec<(&'a String, &'a String)> {
-    let (model_first, rest): (Vec<_>, Vec<_>) = preferred.iter().partition(|(config_id, _)| {
-        options
-            .iter()
-            .find(|o| o.id.to_string() == **config_id)
-            .map_or(config_id.as_str() == MODEL_CONFIG_OPTION_ID, |o| {
-                is_model_config_option(o)
-            })
+    let advertised = |config_id: &str| options.iter().find(|o| o.id.to_string() == config_id);
+    let model_at = options.iter().position(is_model_config_option);
+    let scopes_model = |config_id: &str| {
+        model_at.is_some_and(|at| {
+            options[..at]
+                .iter()
+                .any(|o| o.id.to_string() == config_id && option_scopes_model_list(o))
+        })
+    };
+    let (scope, rest): (Vec<_>, Vec<_>) =
+        preferred.iter().partition(|(config_id, _)| scopes_model(config_id));
+    let (model, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(config_id, _)| {
+        advertised(config_id).map_or(config_id.as_str() == MODEL_CONFIG_OPTION_ID, |o| {
+            is_model_config_option(o)
+        })
     });
-    model_first.into_iter().chain(rest).collect()
+    scope.into_iter().chain(model).chain(rest).collect()
+}
+
+/// Whether an option the agent lists AHEAD of its model selector is one the
+/// model list can hang off — goose's `provider` (#1504): anything but the mode
+/// and thought-level selectors, which never decide which models are offered.
+/// The frontend's `buildOptionRows` puts the same rows ahead of the model.
+fn option_scopes_model_list(option: &SessionConfigOption) -> bool {
+    !is_model_config_option(option)
+        && !is_mode_config_option(option)
+        && !matches!(
+            option.category,
+            Some(SessionConfigOptionCategory::ThoughtLevel)
+        )
 }
 
 /// Wire-level half of `set_session_config_option`: send the JSON-RPC request and
@@ -14658,11 +15799,23 @@ async fn apply_preferred_session_options(
     // from, so the replay, the screen and the ledger all see one value.
     let preferred_config_values =
         &heal_retired_model_picks(agent_type, &options, preferred_config_values);
+    // What the replay asserts per id, after the per-entry heals below; the
+    // ledger is built from it, so a healed value is the one defended.
+    let mut effective = preferred_config_values.clone();
     // Model first — see `order_preferred_config_values`. Ordered once against
     // the INITIAL list: every later list is the same agent's answer to a set,
     // so the model selector cannot move between ids mid-replay.
     let ordered = order_preferred_config_values(&options, preferred_config_values);
     for (config_id, value_id) in ordered {
+        // A Codex speed pick saved as the 2.15 `on` replays as the 2.16 `fast`,
+        // decided against the CURRENT list (see `heal_codex_speed_pick`).
+        let Some(value_id) = heal_codex_speed_pick(agent_type, &options, config_id, value_id)
+        else {
+            effective.remove(config_id);
+            continue;
+        };
+        effective.insert(config_id.clone(), value_id.clone());
+        let value_id = &value_id;
         if never_replayed(config_id) {
             tracing::info!(target: "codeg_lib::acp::connection", 
                 "[ACP] skipping preferred config '{config_id}'='{value_id}' on connect: \
@@ -14734,10 +15887,9 @@ async fn apply_preferred_session_options(
     // the previous session left behind would defend values this session never
     // asserted — and, when the agent rejected them here, values it has already
     // refused once.
-    state.write().await.asserted_config_values = preferred_config_values
-        .iter()
-        .filter(|(config_id, value_id)| settled.get(*config_id) == Some(*value_id))
-        .map(|(config_id, value_id)| (config_id.clone(), value_id.clone()))
+    state.write().await.asserted_config_values = effective
+        .into_iter()
+        .filter(|(config_id, value_id)| settled.get(config_id) == Some(value_id))
         .collect();
 
     options
@@ -15924,7 +17076,7 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.191.1) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.191.3) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt or keep it in its history (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before
@@ -16005,7 +17157,7 @@ async fn wait_out_prompt_cancel(held: &mut HeldPrompt) {
 /// CodeBuddy's stop reason for a prompt codeg did not cancel.
 ///
 /// After a Stop that caught a permission request, CodeBuddy (2.171.0 through
-/// 2.191.1) answers the next prompt it runs `cancelled` even though that
+/// 2.191.3) answers the next prompt it runs `cancelled` even though that
 /// prompt ran to the end: its forwarding keeps the session's aborted signal
 /// from the Stop. Such an answer carries `_meta["codebuddy.ai/finishReason"]:
 /// "stop"`, which a cancelled run never has. A prompt codeg cancelled never
@@ -16065,7 +17217,7 @@ const ZCODE_FAILED_TURN_NOTICES: &[(&str, &str, bool)] = &[
 ];
 
 /// The notices `zcode-acp-server` streams as reply chunks of its own besides
-/// the failure ones above (`src/i18n.ts` at 0.116.5, every message there that
+/// the failure ones above (`src/i18n.ts` at 0.118.5, every message there that
 /// is one bracketed line, in each language): retries, recoveries, queued
 /// prompts, sandbox and filesystem-permission hints, sub-agent status lines.
 /// As (start, end), the text around the message's placeholders (the sub-agent
@@ -16478,7 +17630,30 @@ fn classify_session_load_error(e: &agent_client_protocol::Error) -> Option<&'sta
     if opencode_session_not_found(e) {
         return Some("resource_not_found");
     }
+    if codex_restored_permissions_unavailable(e) {
+        return Some("permissions_mismatch");
+    }
     classify_session_load_failure(e.code, &e.to_string())
+}
+
+/// codex-acp 2.16.0 (#890) reopens a thread with the permissions codex stored
+/// for it instead of the new-session default, and refuses one whose stored
+/// permissions none of the modes it offers now can represent (a managed
+/// requirement that removed full access or Auto review since, say): `-32600`,
+/// "Invalid request: The saved session permissions do not match an available
+/// mode.", no `data`. The thread is intact, so this is a banner and never the
+/// `session/new` fallback, which would rebind the row to an empty session. The
+/// remedy is the one the adapter documents: a mode named up front, which codeg
+/// passes as `INITIAL_AGENT_MODE` from the sandbox mode in Codex's settings
+/// (`apply_codex_env_policy`) and which wins over the stored permissions.
+///
+/// 2.16.1 (#903) drops "saved" from the sentence ("The session permissions do
+/// not match an available mode."), because a new session now keeps the
+/// permissions Codex resolves for the workspace too and can be refused the
+/// same way, so the match is on the words both versions share.
+fn codex_restored_permissions_unavailable(e: &agent_client_protocol::Error) -> bool {
+    e.message
+        .contains("session permissions do not match an available mode")
 }
 
 /// Why Claude Code refused to start, as claude-agent-acp 0.100.0 (#1508)
@@ -16545,11 +17720,13 @@ fn claude_refused_to_start(e: &agent_client_protocol::Error) -> bool {
 
 /// Whether claude-agent-acp 0.114.0 (#1741) refused a start because the CLI
 /// that `CLAUDE_CODE_EXECUTABLE` names is too old for MCP servers (before
-/// 2.1.326) or settings (before 2.1.328) over stdin, which it now uses for
-/// every CLI. codeg passes that variable through from the agent's env and
-/// gives every Claude session MCP servers, so such a CLI fails every start.
-/// The adapter's message says what to do ("Update it to 2.1.328 or newer, or
-/// unset CLAUDE_CODE_EXECUTABLE …"); `data.details` holds the CLI's own
+/// 2.1.326) or settings (before 2.1.328; 0.118.0 lowers that to 2.1.327) over
+/// stdin, which it now uses for every CLI. codeg passes that variable through
+/// from the agent's env and gives every Claude session MCP servers, so such a
+/// CLI fails every start. The adapter's message says what to do ("Update it to
+/// 2.1.328 or newer, or unset CLAUDE_CODE_EXECUTABLE …", 2.1.327 from 0.118.0);
+/// only its fixed parts are matched, so either release's reads the same.
+/// `data.details` holds the CLI's own
 /// failure, which for settings starts "Claude Code process exited …" — a
 /// session-gone marker of [`classify_session_load_failure`]. So this
 /// is checked ahead of that classification: it is the machine, not the
@@ -16727,9 +17904,10 @@ const SESSION_GONE_MARKERS: &[&str] =
 /// `Slash command not supported in ACP integration: …` for a `/mcp` its ACP
 /// surface doesn't implement (issue #797) and keeps the session in its map;
 /// opencode wraps any provider-side turn error (rate limit, quota, invalid
-/// request) into -32603 and its very next prompt ends with `end_turn` (issue
-/// #659). Tearing the agent down for those is pure self-harm — the user waits
-/// out a full respawn for a turn that merely failed.
+/// request) into -32603 (an exhausted quota into -32003 since 2.6.7) and its
+/// very next prompt ends with `end_turn` (issue #659). Tearing the agent down
+/// for those is pure self-harm — the user waits out a full respawn for a turn
+/// that merely failed.
 ///
 /// Only five families stay terminal:
 ///  - `ResourceNotFound` — the agent has no record of the session id codeg
@@ -16841,6 +18019,17 @@ async fn defer_to_connection_report(
     e
 }
 
+/// Whether a session no saved conversation is known for failed to open because
+/// Codex never wrote it: a new chat restarted before its first prompt ("restart
+/// to apply", Reconnect) asks for the session it was given, and Codex saves one
+/// only once it is prompted. There is nothing to lose, so the `session/new`
+/// fallback is right and the banner would strand an empty chat. Up to
+/// codex-acp 2.16.1 every unknown thread took that fallback, as a -32603 "no
+/// rollout found"; 2.17.0 answers -32002.
+fn codex_session_never_saved(agent_type: AgentType, code: &str) -> bool {
+    agent_type == AgentType::Codex && code == "resource_not_found"
+}
+
 /// Whether codeg can absorb a "the agent forgot this session" load failure by
 /// itself, rather than stopping and asking the user to Reload or start over.
 ///
@@ -16861,9 +18050,13 @@ async fn defer_to_connection_report(
 /// loses nothing; a busy session is still there, and starting over would replace
 /// a live history with an empty session for a lock that clears on its own.
 fn recovers_load_failure_locally(agent_type: AgentType, classified: Option<&'static str>) -> bool {
-    // Both leave the session intact, and the banner's Reload opens it once the
-    // holder lets go (busy) or the provider is switched back (provider_mismatch).
-    if matches!(classified, Some("session_busy" | "provider_mismatch")) {
+    // These leave the session intact, and the banner's Reload opens it once the
+    // holder lets go (busy), the provider is switched back (provider_mismatch)
+    // or a sandbox mode is set for Codex (permissions_mismatch).
+    if matches!(
+        classified,
+        Some("session_busy" | "provider_mismatch" | "permissions_mismatch")
+    ) {
         return false;
     }
     classified.is_some() && transcript_dir_for(agent_type).is_some()
@@ -17125,10 +18318,23 @@ impl TurnOutputProbe {
         }
     }
 
-    /// Whether one of the turn's last reply chunks said exactly `account`.
-    fn streamed_whole(&self, account: &str) -> bool {
-        let account = account.trim();
-        !account.is_empty() && self.antigravity_chunks.iter().any(|chunk| chunk == account)
+    /// The one of the turn's last reply chunks that told `failure`, whole.
+    ///
+    /// The retired standalone server worded its account as `failure.text`.
+    /// `agy acp` sends `\n⚠ <words>\n`, the words being what it stored
+    /// (`failure.told`): usually the raw executor error.
+    fn told(&self, failure: &crate::parsers::antigravity::TurnFailure) -> Option<&str> {
+        let says = |words: &str, chunk: &str| !words.trim().is_empty() && chunk == words.trim();
+        self.antigravity_chunks
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .find(|chunk| {
+                says(&failure.text, chunk)
+                    || chunk
+                        .strip_prefix('⚠')
+                        .is_some_and(|words| says(&failure.told, words.trim_start()))
+            })
     }
 
     fn note_dropped(&mut self, error: &impl std::fmt::Display) {
@@ -17728,10 +18934,16 @@ async fn run_conversation_loop(
                 );
                 let cx = session.connection();
                 let sid = session.session_id().clone();
-                if let Err(e) =
+                // TRAE's own setter re-sends the max variant a model or effort
+                // change may have dropped.
+                let reasserted = if agent_type == AgentType::Trae {
+                    set_trae_config_option(&cx, &sid, state, emitter, config_id.clone(), value_id)
+                        .await
+                } else {
                     set_session_config_option(&cx, &sid, state, emitter, config_id.clone(), value_id)
                         .await
-                {
+                };
+                if let Err(e) = reasserted {
                     // Advisory: the agent is running what it pushed and has already
                     // told the frontend so. Failing the connection over a selector
                     // would be far worse than the value not being restored.
@@ -18726,7 +19938,7 @@ async fn run_conversation_loop(
                                              ({attempt}/{max})",
                                             round.failure.transient
                                         );
-                                        let retrying = |echoed_in_reply| AcpEvent::TurnRetrying {
+                                        let retrying = |echo: Option<&str>| AcpEvent::TurnRetrying {
                                             message: round.failure.text.clone(),
                                             error_status: round
                                                 .failure
@@ -18736,7 +19948,10 @@ async fn run_conversation_loop(
                                             attempt: u32::try_from(attempt).ok(),
                                             max_retries: u32::try_from(max).ok(),
                                             retry_delay_ms: Some(delay_ms),
-                                            echoed_in_reply,
+                                            echoed_in_reply: echo.is_some(),
+                                            echoed_text: echo
+                                                .filter(|echo| *echo != round.failure.text)
+                                                .map(str::to_string),
                                         };
                                         // The chunk that told it is no reply
                                         // once the continue goes out: the
@@ -18746,9 +19961,9 @@ async fn run_conversation_loop(
                                         // the turn on a failure whose record
                                         // cuts it (just once).
                                         let cut = probe
-                                            .streamed_whole(&round.failure.text)
-                                            .then(|| retrying(true));
-                                        emit_with_state(state, emitter, retrying(false)).await;
+                                            .told(&round.failure)
+                                            .map(|echo| retrying(Some(echo)));
+                                        emit_with_state(state, emitter, retrying(None)).await;
                                         prompt_response = agy_retry.wait(
                                             rounds,
                                             round,
@@ -21237,6 +22452,7 @@ fn opencode_retry_event(
         max_retries: None,
         retry_delay_ms,
         echoed_in_reply: false,
+        echoed_text: None,
     })
 }
 
@@ -21314,6 +22530,7 @@ fn kimi_retry_event(agent_type: AgentType, notice: &SessionNotice) -> Option<Acp
         max_retries: None,
         retry_delay_ms,
         echoed_in_reply: false,
+        echoed_text: None,
     })
 }
 
@@ -23390,6 +24607,7 @@ fn parse_session_failure_record(value: &serde_json::Value) -> Option<SessionFail
         resolved: false,
         // codeg's own mark: an adapter's record never carries it.
         echoed_in_reply: false,
+        echoed_text: None,
     };
     reclassify_codex_spend_limit(&mut record);
     Some(record)
@@ -23449,8 +24667,8 @@ fn reclassify_codex_spend_limit(record: &mut SessionFailureRecord) {
 /// ends the turn `end_turn`, so live it read as the model's reply — a reply
 /// with no model and no usage, which a reload then drew as a failure. The
 /// trajectory holds the typed account (`parsers::antigravity::
-/// newest_round_failure`, on disk before the response is sent), worded as the
-/// chunk was. As a terminal record it closes the turn with the failure line
+/// newest_round_failure`, on disk before the response is sent), worded for the
+/// user. As a terminal record it closes the turn with the failure line
 /// (taking the place of the chunk that told it — `echoed_in_reply`), and is
 /// told once as the turn's failure. A transient one is first ridden out
 /// ([`AntigravityRetry`]).
@@ -23462,6 +24680,7 @@ fn antigravity_turn_failure(
     let crate::parsers::antigravity::RoundFailure {
         position, failure, ..
     } = round;
+    let echo = probe.told(&failure);
     SessionFailureRecord {
         // Unique per step of the session: records are kept per connection as
         // revision watermarks, and a fork moves the connection to another
@@ -23470,7 +24689,10 @@ fn antigravity_turn_failure(
         revision: 1,
         category: failure.category.to_string(),
         severity: "error".to_string(),
-        echoed_in_reply: probe.streamed_whole(&failure.text),
+        echoed_in_reply: echo.is_some(),
+        echoed_text: echo
+            .filter(|echo| *echo != failure.text)
+            .map(str::to_string),
         title: failure.text,
         details: None,
         actions: Vec::new(),
@@ -23651,8 +24873,13 @@ fn speaks_antigravity_interactions(
     agent_type: AgentType,
     agent_info: Option<&agent_client_protocol::schema::v1::Implementation>,
 ) -> bool {
+    // A custom agent that launches the AGY CLI is running the very adapter
+    // whose `interaction_<hex>` questions this bridges, whether or not the
+    // registry id says so.
+    if crate::acp::agent_family::builtin_family(agent_type) == AgentType::Antigravity {
+        return true;
+    }
     match agent_type {
-        AgentType::Antigravity => true,
         AgentType::Custom(_) => agent_info.is_some_and(|info| {
             matches!(
                 info.name.as_str(),
@@ -23692,7 +24919,7 @@ fn codex_user_input_shape(
     agent_info: Option<&agent_client_protocol::schema::v1::Implementation>,
 ) -> Option<crate::acp::question::CodexUserInputShape> {
     use crate::acp::question::CodexUserInputShape;
-    if agent_type != AgentType::Codex {
+    if crate::acp::agent_family::builtin_family(agent_type) != AgentType::Codex {
         return None;
     }
     let version = agent_info.map(|info| info.version.trim())?;
@@ -24897,6 +26124,39 @@ async fn take_antigravity_answered_close(
     }
     let mut s = state.write().await;
     s.antigravity_interactions && s.antigravity_answered_interactions.remove(tool_call_id)
+}
+
+/// Drop trailing `tool_call_update` frames emitted by `agy acp` after an
+/// `ask_question` elicitation has already been answered and recorded as a
+/// synthesized live card. Non-terminal updates (`Pending | InProgress | None`)
+/// keep the id registered; terminal updates (`Completed | Failed`) remove it.
+async fn suppress_antigravity_answered_elicitation_update(
+    state: &Arc<RwLock<SessionState>>,
+    tool_call_id: &str,
+    status: Option<&agent_client_protocol::schema::v1::ToolCallStatus>,
+) -> bool {
+    if !state
+        .read()
+        .await
+        .antigravity_answered_elicitations
+        .contains(tool_call_id)
+    {
+        return false;
+    }
+    if matches!(
+        status,
+        Some(
+            agent_client_protocol::schema::v1::ToolCallStatus::Completed
+                | agent_client_protocol::schema::v1::ToolCallStatus::Failed
+        )
+    ) {
+        state
+            .write()
+            .await
+            .antigravity_answered_elicitations
+            .remove(tool_call_id);
+    }
+    true
 }
 
 /// Record the answered card for one Antigravity question under the
@@ -26732,6 +27992,147 @@ mod kiro_ext_tests {
         );
     }
 
+    /// A custom agent that launches the same CLI gets the same panel flags:
+    /// that is the whole point of the family lookup. It differs from the
+    /// built-in in ONE respect — `--gemini-dir` comes only from its own env
+    /// row, never from a `GEMINI_HOME` codeg's own process was started with
+    /// (the built-in launch's owner is that process; a custom agent's owner is
+    /// its env row).
+    #[test]
+    fn a_custom_antigravity_gets_the_knobs_but_not_codegs_own_gemini_tree() {
+        let runtime = BTreeMap::from([
+            (
+                ANTIGRAVITY_SKIP_PERMISSIONS_ENV.to_string(),
+                "1".to_string(),
+            ),
+            (ANTIGRAVITY_SANDBOX_ENV.to_string(), "1".to_string()),
+        ]);
+        let mut args: Vec<String> = vec!["acp".to_string()];
+        antigravity_custom_launch_args(&mut args, &runtime);
+        assert_eq!(
+            args,
+            vec!["acp", "--dangerously-skip-permissions", "--sandbox"],
+            "the knobs reach a custom agent's launch"
+        );
+
+        // Its own row names the tree → it is passed, exactly as for a built-in.
+        let mut own = runtime.clone();
+        own.insert("GEMINI_HOME".to_string(), "/srv/agy-b".to_string());
+        let mut args: Vec<String> = vec!["acp".to_string()];
+        antigravity_custom_launch_args(&mut args, &own);
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--gemini-dir".to_string(), "/srv/agy-b".to_string()]),
+            "a custom agent's own GEMINI_HOME still becomes --gemini-dir: {args:?}"
+        );
+    }
+
+    /// A recipe the user hand-edited keeps what they wrote: appending a second
+    /// `--gemini-dir` / `--dangerously-skip-permissions` would have `agy` read
+    /// the last one and silently override them.
+    #[test]
+    fn a_custom_recipe_pins_its_own_flags() {
+        let runtime = BTreeMap::from([(
+            ANTIGRAVITY_SKIP_PERMISSIONS_ENV.to_string(),
+            "1".to_string(),
+        )]);
+        let mut args: Vec<String> = vec![
+            "acp".to_string(),
+            "--gemini-dir".to_string(),
+            "C:\\Users\\me\\.gemini-b".to_string(),
+        ];
+        antigravity_custom_launch_args(&mut args, &runtime);
+        assert_eq!(
+            args,
+            vec![
+                "acp",
+                "--gemini-dir",
+                "C:\\Users\\me\\.gemini-b",
+                "--dangerously-skip-permissions",
+            ],
+            "the user's own --gemini-dir survives, the knob is still added"
+        );
+    }
+
+    /// `--model`/`--force` for a custom Cursor, and the dedupe that keeps a
+    /// recipe's own copy (the CLI reads the LAST occurrence).
+    #[test]
+    fn cursor_root_flags_reach_a_custom_agent_once() {
+        let runtime = BTreeMap::from([
+            ("CURSOR_MODEL".to_string(), "claude-5".to_string()),
+            ("CURSOR_FORCE".to_string(), "1".to_string()),
+        ]);
+        let mut args: Vec<String> = vec!["acp".to_string()];
+        prepend_cursor_launch_args(AgentType::Cursor, &mut args, &runtime);
+        assert_eq!(
+            args,
+            vec!["--force", "--model", "claude-5", "acp"],
+            "root flags precede the subcommand"
+        );
+
+        // A recipe that already pins them is left alone.
+        let mut pinned: Vec<String> = vec![
+            "--model".to_string(),
+            "my-model".to_string(),
+            "--force".to_string(),
+            "acp".to_string(),
+        ];
+        prepend_cursor_launch_args(AgentType::Cursor, &mut pinned, &runtime);
+        assert_eq!(
+            pinned,
+            vec!["--model", "my-model", "--force", "acp"],
+            "a hand-written recipe is not overridden"
+        );
+        let mut pinned_model_only: Vec<String> =
+            vec!["--model".to_string(), "mine".to_string(), "acp".to_string()];
+        prepend_cursor_launch_args(AgentType::Cursor, &mut pinned_model_only, &runtime);
+        assert_eq!(
+            pinned_model_only,
+            vec!["--force", "--model", "mine", "acp"],
+            "one pinned flag does not suppress the other"
+        );
+
+        // Not a Cursor launch (an unidentified custom agent, another family):
+        // the same variables are not its knobs, so nothing is prepended.
+        for family in [AgentType::Custom("no-such-agent"), AgentType::Kiro] {
+            let mut other: Vec<String> = vec!["acp".to_string()];
+            prepend_cursor_launch_args(family, &mut other, &runtime);
+            assert_eq!(other, vec!["acp"], "{family}");
+        }
+    }
+
+    /// `push_missing_launch_args` adds a `--flag value` pair only when the
+    /// recipe has neither, and ignores a bare switch's neighbours.
+    #[test]
+    fn launch_extra_args_do_not_duplicate_a_recipe_flag() {
+        let mut args = vec!["--acp".to_string()];
+        push_missing_launch_args(
+            &mut args,
+            &["--settings".to_string(), QODER_LAUNCH_SETTINGS.to_string()],
+        );
+        assert_eq!(
+            args,
+            vec!["--acp", "--settings", QODER_LAUNCH_SETTINGS],
+            "the pair is appended whole"
+        );
+
+        let mut own = vec!["--settings".to_string(), "{\"mine\":1}".to_string()];
+        push_missing_launch_args(
+            &mut own,
+            &["--settings".to_string(), QODER_LAUNCH_SETTINGS.to_string()],
+        );
+        assert_eq!(
+            own,
+            vec!["--settings", "{\"mine\":1}"],
+            "the user's own --settings is not shadowed by codeg's"
+        );
+
+        // A bare switch is added on its own, and does not swallow the next arg.
+        let mut bare = vec!["acp".to_string()];
+        push_missing_launch_args(&mut bare, &["--force".to_string()]);
+        assert_eq!(bare, vec!["acp", "--force"]);
+    }
+
     /// The `Binary` launch branch — the one Antigravity takes now, whether it
     /// runs codeg's copy or falls back to the user's `agy` — must apply the
     /// panel's policy. This is a source-level guard because the branch only
@@ -26752,7 +28153,9 @@ mod kiro_ext_tests {
             .map(|(branch, _)| branch)
             .expect("the Binary launch branch is still in build_agent");
         assert!(
-            binary_branch.contains("apply_antigravity_env_policy(&mut merged_env, runtime_env)"),
+            // `knob_env` is `runtime_env` itself for a built-in (see
+            // `launch_knob_env`).
+            binary_branch.contains("apply_antigravity_env_policy(&mut merged_env, knob_env)"),
             "a managed Antigravity launch must filter credentials by the panel's auth method"
         );
         assert!(
@@ -26784,7 +28187,7 @@ mod kiro_ext_tests {
         // …and it is really in there: the managed copy never updates itself.
         assert!(
             env.iter()
-                .any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "1"),
+                .any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"),
             "the managed copy must not self-update, got {env:?}"
         );
     }
@@ -27376,6 +28779,557 @@ mod kiro_ext_tests {
             panic!("select expected");
         };
         assert_eq!(sel.current_value, "auto");
+    }
+}
+
+#[cfg(test)]
+mod trae_max_mode_tests {
+    use super::*;
+    use agent_client_protocol::schema::v1::SetSessionConfigOptionResponse;
+    use agent_client_protocol::Channel;
+
+    /// `session/set_model`, as the agent side of a test pipe receives it.
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcRequest)]
+    #[request(method = "session/set_model", response = serde_json::Value)]
+    #[serde(transparent)]
+    struct FakeTraeSetModel(serde_json::Value);
+
+    /// TRAE CLI 0.223.0's `configOptions` (trimmed) on `model` / `effort`:
+    /// bare models, the ones with a max variant marked in `_meta.trae`.
+    fn trae_options(model: &str, effort: &str) -> Vec<SessionConfigOption> {
+        trae_options_in(model, effort, None)
+    }
+
+    /// [`trae_options`], plus TRAE CLI 0.225.0's own `context_window` select
+    /// on `window` when there is one.
+    fn trae_options_in(model: &str, effort: &str, window: Option<&str>) -> Vec<SessionConfigOption> {
+        let row = |value: &str, max: bool| {
+            serde_json::json!({
+                "value": value,
+                "name": value,
+                "_meta": {"trae": {
+                    "contextWindow": 200000,
+                    "maxContextWindow": if max { 1_000_000 } else { 200_000 },
+                    "supportsMaxMode": max,
+                    "isEnterpriseCustomModel": false,
+                    "isUserCustomModel": false
+                }}
+            })
+        };
+        let options = serde_json::from_value(serde_json::json!([
+            {"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+             "currentValue": "default",
+             "options": [{"value": "default", "name": "Workspace Edit"},
+                         {"value": "plan", "name": "Plan"}]},
+            {"id": "model", "name": "Model", "category": "model", "type": "select",
+             "currentValue": model,
+             "options": [row("DeepSeek-V4.1-Flash-1214", true), row("Doubao-Seed-3", false),
+                         row("MiniMax-M4", true)]},
+            {"id": "reasoning_effort", "name": "Reasoning effort",
+             "category": "thought_level", "type": "select", "currentValue": effort,
+             "options": [{"value": "high", "name": "High"},
+                         {"value": "xhigh", "name": "Xhigh"}]}
+        ]))
+        .expect("TRAE config options");
+        let mut options: Vec<SessionConfigOption> = options;
+        if let Some(window) = window {
+            options.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "context_window", "name": "Context Window",
+                    "category": "model_config", "type": "select",
+                    "currentValue": window,
+                    "options": [{"value": "standard", "name": "200K"},
+                                {"value": "max", "name": "1M"}]
+                }))
+                .expect("TRAE 0.225.0 context window option"),
+            );
+        }
+        options
+    }
+
+    /// The session-model ids TRAE lists for [`trae_options`]' models: one per
+    /// effort each variant takes (its catalog's
+    /// `standard_`/`max_supported_reasoning_levels`, verified against
+    /// 0.223.0 and 0.225.0). MiniMax-M4's max variant takes `high` alone.
+    const TRAE_LISTED_MODELS: &[&str] = &[
+        "DeepSeek-V4.1-Flash-1214/high",
+        "DeepSeek-V4.1-Flash-1214/xhigh",
+        "DeepSeek-V4.1-Flash-1214/max/high",
+        "DeepSeek-V4.1-Flash-1214/max/xhigh",
+        "Doubao-Seed-3/high",
+        "Doubao-Seed-3/xhigh",
+        "MiniMax-M4/high",
+        "MiniMax-M4/xhigh",
+        "MiniMax-M4/max/high",
+    ];
+
+    /// The reply's legacy `models`, with `current` in force.
+    fn trae_models(current: &str) -> serde_json::Value {
+        let listed: Vec<_> = TRAE_LISTED_MODELS
+            .iter()
+            .map(|id| serde_json::json!({"modelId": id, "name": id}))
+            .collect();
+        serde_json::json!({"currentModelId": current, "availableModels": listed})
+    }
+
+    fn trae_state() -> Arc<RwLock<SessionState>> {
+        Arc::new(RwLock::new(SessionState::new(
+            "conn-trae".to_string(),
+            AgentType::Trae,
+            None,
+            "trae".to_string(),
+            None,
+        )))
+    }
+
+    fn shown(state: &SessionState) -> BTreeMap<String, String> {
+        current_config_option_values(state.config_options.as_deref().unwrap_or_default())
+    }
+
+    /// Establish a session over a pipe to a fake TRAE CLI that starts on
+    /// `model` / `effort` running `current_model_id`, replaying `prefs`; then
+    /// make each composer pick in `picks`. The fake answers
+    /// `set_config_option` with the list for the new value, and `set_model`
+    /// with `{}`, as 0.223.0 does. Returns what it was sent, in order
+    /// (`set_model:<id>` or `<configId>=<value>`).
+    async fn run_against_fake_trae(
+        state: &Arc<RwLock<SessionState>>,
+        start: (&str, &str, &str),
+        prefs: BTreeMap<String, String>,
+        picks: Vec<(&'static str, &'static str)>,
+    ) -> Vec<String> {
+        run_against_fake_trae_in(state, start, None, prefs, picks).await
+    }
+
+    /// [`run_against_fake_trae`] against a TRAE CLI 0.225.0 that carries its
+    /// own `context_window` select, starting on `window` (`None`: 0.223.0).
+    async fn run_against_fake_trae_in(
+        state: &Arc<RwLock<SessionState>>,
+        (model, effort, current_model_id): (&str, &str, &str),
+        window: Option<&str>,
+        prefs: BTreeMap<String, String>,
+        picks: Vec<(&'static str, &'static str)>,
+    ) -> Vec<String> {
+        let sent: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let selection = Arc::new(std::sync::Mutex::new((
+            model.to_string(),
+            effort.to_string(),
+            window.map(str::to_string),
+        )));
+        let (client_end, agent_end) = Channel::duplex();
+        let agent = tokio::spawn({
+            let model_log = Arc::clone(&sent);
+            let option_log = Arc::clone(&sent);
+            Agent
+                .builder()
+                .on_receive_request(
+                    async move |req: FakeTraeSetModel,
+                                responder: Responder<serde_json::Value>,
+                                _cx: ConnectionTo<Client>| {
+                        let id = req.0["modelId"].as_str().unwrap_or_default();
+                        model_log.lock().unwrap().push(format!("set_model:{id}"));
+                        responder.respond(serde_json::json!({}))
+                    },
+                    on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: SetSessionConfigOptionRequest,
+                                responder: Responder<SetSessionConfigOptionResponse>,
+                                _cx: ConnectionTo<Client>| {
+                        let wire = serde_json::to_value(&req).expect("serializes");
+                        let id = wire["configId"].as_str().unwrap_or_default().to_string();
+                        let value = wire["value"].as_str().unwrap_or_default().to_string();
+                        option_log.lock().unwrap().push(format!("{id}={value}"));
+                        let options = {
+                            let mut selection = selection.lock().unwrap();
+                            match id.as_str() {
+                                "model" => selection.0 = value,
+                                "reasoning_effort" => selection.1 = value,
+                                "context_window" => selection.2 = Some(value),
+                                _ => {}
+                            }
+                            trae_options_in(&selection.0, &selection.1, selection.2.as_deref())
+                        };
+                        responder.respond(SetSessionConfigOptionResponse::new(options))
+                    },
+                    on_receive_request!(),
+                )
+                .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                })
+        });
+        let initial = trae_options_in(model, effort, window);
+        let models = trae_models(current_model_id);
+        let state = Arc::clone(state);
+        Client
+            .builder()
+            .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+                let response =
+                    NewSessionResponse::new(SessionId::new("s1")).config_options(initial.clone());
+                let mut session = AgentSession::attach(&cx, response)?;
+                apply_and_emit_session_config_options(
+                    &cx,
+                    &mut session,
+                    &state,
+                    &EventEmitter::Noop,
+                    AgentType::Trae,
+                    None,
+                    None,
+                    Some(&models),
+                    None,
+                    &prefs,
+                    initial,
+                )
+                .await;
+                for (config_id, value_id) in picks {
+                    set_config_option_for_agent(
+                        AgentType::Trae,
+                        &cx,
+                        &SessionId::new("s1"),
+                        &state,
+                        &EventEmitter::Noop,
+                        config_id.to_string(),
+                        value_id.to_string(),
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+            .await
+            .expect("the session runs");
+        agent.abort();
+        let sent = sent.lock().unwrap().clone();
+        sent
+    }
+
+    #[test]
+    fn a_session_model_id_names_the_variant_between_model_and_effort() {
+        let selection = TraeModelSelection {
+            model: "DeepSeek-V4.1-Flash-1214".to_string(),
+            effort: Some("xhigh".to_string()),
+        };
+        assert_eq!(selection.session_model_id(true), "DeepSeek-V4.1-Flash-1214/max/xhigh");
+        assert_eq!(selection.session_model_id(false), "DeepSeek-V4.1-Flash-1214/xhigh");
+        assert!(selection.runs_max("DeepSeek-V4.1-Flash-1214/max/xhigh"));
+        assert!(!selection.runs_max("DeepSeek-V4.1-Flash-1214/xhigh"));
+        assert!(!selection.runs_max("Doubao-Seed-3/max/xhigh"));
+        // With an effort, a lone `max` is the standard variant at effort `max`.
+        assert!(!selection.runs_max("DeepSeek-V4.1-Flash-1214/max"));
+        let no_effort = TraeModelSelection {
+            model: "m".to_string(),
+            effort: None,
+        };
+        assert_eq!(no_effort.session_model_id(true), "m/max");
+        assert!(no_effort.runs_max("m/max"));
+        assert!(!no_effort.runs_max("m"));
+    }
+
+    // #1541: TRAE answers an id it does not list with `{}` and changes
+    // nothing, so the max id is one it lists — the nearest effort the variant
+    // takes when it lacks the one picked.
+    #[test]
+    fn the_max_id_is_one_trae_lists() {
+        let listed: Vec<String> = TRAE_LISTED_MODELS.iter().map(|id| id.to_string()).collect();
+        let pick = |model: &str, effort: Option<&str>| TraeModelSelection {
+            model: model.to_string(),
+            effort: effort.map(str::to_string),
+        };
+        assert_eq!(
+            pick("DeepSeek-V4.1-Flash-1214", Some("xhigh")).max_session_model(&listed),
+            Some((
+                "DeepSeek-V4.1-Flash-1214/max/xhigh".to_string(),
+                Some("xhigh".to_string())
+            ))
+        );
+        assert_eq!(
+            pick("MiniMax-M4", Some("xhigh")).max_session_model(&listed),
+            Some(("MiniMax-M4/max/high".to_string(), Some("high".to_string())))
+        );
+        assert_eq!(pick("Doubao-Seed-3", Some("high")).max_session_model(&listed), None);
+        // Nearest by TRAE's order, the lower on a tie; an effort it does not
+        // rank takes the first listed.
+        let listed: Vec<String> = ["m/low", "m/max/low", "m/max/xhigh"]
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        let max_effort = |effort: Option<&str>| {
+            pick("m", effort)
+                .max_session_model(&listed)
+                .and_then(|(_, effort)| effort)
+        };
+        assert_eq!(max_effort(Some("high")).as_deref(), Some("xhigh"));
+        assert_eq!(max_effort(Some("medium")).as_deref(), Some("low"));
+        assert_eq!(max_effort(Some("custom")).as_deref(), Some("low"));
+        assert_eq!(max_effort(None).as_deref(), Some("low"));
+        let tie = ["m/max/low".to_string(), "m/max/high".to_string()];
+        assert_eq!(
+            pick("m", Some("medium")).max_session_model(&tie),
+            Some(("m/max/low".to_string(), Some("low".to_string())))
+        );
+        // Nothing listed: the id is built as is.
+        assert_eq!(
+            pick("m", Some("high")).max_session_model(&[]),
+            Some(("m/max/high".to_string(), Some("high".to_string())))
+        );
+    }
+
+    // TRAE CLI 0.225.0 carries the variant as its own `context_window`
+    // select; codeg adds no switch of its own beside it.
+    #[test]
+    fn trae_s_own_context_window_option_replaces_the_switch() {
+        let options = trae_options_in("DeepSeek-V4.1-Flash-1214", "high", Some("standard"));
+        assert_eq!(trae_max_mode_support(&options), None);
+    }
+
+    #[test]
+    fn only_a_model_marked_with_max_mode_offers_the_switch() {
+        assert_eq!(
+            trae_max_mode_support(&trae_options("DeepSeek-V4.1-Flash-1214", "high")),
+            Some(Some(1_000_000))
+        );
+        assert_eq!(trae_max_mode_support(&trae_options("Doubao-Seed-3", "high")), None);
+        let option = trae_max_mode_option(true, Some(1_000_000));
+        assert_eq!(option.id, "max_mode");
+        assert_eq!(
+            option.description.as_deref(),
+            Some("Long-context variant of the model, up to 1M tokens")
+        );
+        let SessionConfigKindInfo::Select(select) = option.kind else {
+            panic!("select expected");
+        };
+        assert_eq!(select.current_value, "on");
+        let values: Vec<_> = select.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, ["on", "off"]);
+        assert_eq!(short_token_count(256_000), "256K");
+    }
+
+    // `traecli.toml` asks for the max variant, which `session/new` honours:
+    // the switch shows it, and nothing is sent.
+    #[tokio::test]
+    async fn the_variant_trae_starts_in_is_shown_and_kept() {
+        let state = trae_state();
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/max/xhigh"),
+            BTreeMap::new(),
+            Vec::new(),
+        )
+        .await;
+        assert!(sent.is_empty(), "{sent:?}");
+        let state = state.read().await;
+        assert!(state.trae_max_mode);
+        assert_eq!(shown(&state).get("max_mode").map(String::as_str), Some("on"));
+        assert_eq!(
+            state.agent_chosen_config_values.get("max_mode").map(String::as_str),
+            Some("on")
+        );
+    }
+
+    // A saved effort replayed over a max session: the variant is re-sent with
+    // the new effort instead of trusting `set_config_option` to keep it.
+    #[tokio::test]
+    async fn a_replayed_effort_keeps_the_max_variant() {
+        let state = trae_state();
+        let prefs = BTreeMap::from([("reasoning_effort".to_string(), "high".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/max/xhigh"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(
+            sent,
+            ["reasoning_effort=high", "set_model:DeepSeek-V4.1-Flash-1214/max/high"]
+        );
+        assert!(state.read().await.trae_max_mode);
+    }
+
+    // The saved pick wins over the variant TRAE started in, and goes out on
+    // `session/set_model`, never as a config option TRAE does not have.
+    #[tokio::test]
+    async fn a_saved_max_mode_is_replayed_as_a_session_model() {
+        let state = trae_state();
+        let prefs = BTreeMap::from([("max_mode".to_string(), "on".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/xhigh"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(sent, ["set_model:DeepSeek-V4.1-Flash-1214/max/xhigh"]);
+        let state = state.read().await;
+        assert!(state.trae_max_mode);
+        assert_eq!(shown(&state).get("max_mode").map(String::as_str), Some("on"));
+
+        let state = trae_state();
+        let prefs = BTreeMap::from([("max_mode".to_string(), "off".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/max/xhigh"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(sent, ["set_model:DeepSeek-V4.1-Flash-1214/xhigh"]);
+        assert!(!state.read().await.trae_max_mode);
+    }
+
+    // A model without the variant shows no switch, and a saved `on` for it is
+    // left alone.
+    #[tokio::test]
+    async fn a_model_without_max_mode_has_no_switch() {
+        let state = trae_state();
+        let prefs = BTreeMap::from([("max_mode".to_string(), "on".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("Doubao-Seed-3", "high", "Doubao-Seed-3/high"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert!(sent.is_empty(), "{sent:?}");
+        let state = state.read().await;
+        assert!(!state.trae_max_mode);
+        assert!(!shown(&state).contains_key("max_mode"));
+    }
+
+    // Composer picks: the switch goes out as `set_model`; while it is on, an
+    // effort change re-sends the variant; a model without it drops the switch,
+    // and coming back to one that has it does not turn max mode on by itself.
+    #[tokio::test]
+    async fn composer_picks_go_out_on_the_channel_trae_takes_them() {
+        let state = trae_state();
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/xhigh"),
+            BTreeMap::new(),
+            vec![
+                ("max_mode", "on"),
+                ("reasoning_effort", "high"),
+                ("mode", "plan"),
+                ("model", "Doubao-Seed-3"),
+                ("model", "DeepSeek-V4.1-Flash-1214"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            sent,
+            [
+                "set_model:DeepSeek-V4.1-Flash-1214/max/xhigh",
+                "reasoning_effort=high",
+                "set_model:DeepSeek-V4.1-Flash-1214/max/high",
+                "mode=plan",
+                "model=Doubao-Seed-3",
+                "model=DeepSeek-V4.1-Flash-1214",
+            ]
+        );
+        let state = state.read().await;
+        assert!(!state.trae_max_mode);
+        assert_eq!(shown(&state).get("max_mode").map(String::as_str), Some("off"));
+    }
+
+    // #1541: MiniMax-M4's max variant does not take `xhigh`. Turning max mode
+    // on at `xhigh` — or moving to MiniMax-M4 with it on — sends the max id
+    // TRAE lists, at the nearest effort, and shows that effort; turning it off
+    // goes back to the standard variant at the effort shown.
+    #[tokio::test]
+    async fn an_effort_the_max_variant_lacks_moves_to_one_it_takes() {
+        let state = trae_state();
+        let sent = run_against_fake_trae(
+            &state,
+            ("MiniMax-M4", "xhigh", "MiniMax-M4/xhigh"),
+            BTreeMap::new(),
+            vec![("max_mode", "on")],
+        )
+        .await;
+        assert_eq!(sent, ["set_model:MiniMax-M4/max/high"]);
+        {
+            let state = state.read().await;
+            assert!(state.trae_max_mode);
+            let shown = shown(&state);
+            assert_eq!(shown.get("max_mode").map(String::as_str), Some("on"));
+            assert_eq!(shown.get("reasoning_effort").map(String::as_str), Some("high"));
+        }
+
+        let state = trae_state();
+        let sent = run_against_fake_trae(
+            &state,
+            ("DeepSeek-V4.1-Flash-1214", "xhigh", "DeepSeek-V4.1-Flash-1214/xhigh"),
+            BTreeMap::new(),
+            vec![("max_mode", "on"), ("model", "MiniMax-M4"), ("max_mode", "off")],
+        )
+        .await;
+        assert_eq!(
+            sent,
+            [
+                "set_model:DeepSeek-V4.1-Flash-1214/max/xhigh",
+                "model=MiniMax-M4",
+                "set_model:MiniMax-M4/max/high",
+                "set_model:MiniMax-M4/high",
+            ]
+        );
+        assert!(!state.read().await.trae_max_mode);
+    }
+
+    // On TRAE CLI 0.225.0 a Max Mode pick saved before goes to TRAE's own
+    // `context_window` select, unless a pick was saved for that one.
+    #[tokio::test]
+    async fn a_saved_max_mode_goes_to_trae_s_own_context_window() {
+        let state = trae_state();
+        let prefs = BTreeMap::from([("max_mode".to_string(), "on".to_string())]);
+        let sent = run_against_fake_trae_in(
+            &state,
+            ("MiniMax-M4", "xhigh", "MiniMax-M4/xhigh"),
+            Some("standard"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(sent, ["context_window=max"]);
+        {
+            let state = state.read().await;
+            assert!(!state.trae_max_mode);
+            let shown = shown(&state);
+            assert!(!shown.contains_key("max_mode"));
+            assert_eq!(shown.get("context_window").map(String::as_str), Some("max"));
+        }
+
+        let state = trae_state();
+        let prefs = BTreeMap::from([
+            ("max_mode".to_string(), "on".to_string()),
+            ("context_window".to_string(), "standard".to_string()),
+        ]);
+        let sent = run_against_fake_trae_in(
+            &state,
+            ("MiniMax-M4", "xhigh", "MiniMax-M4/xhigh"),
+            Some("standard"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    // The same on connect: a saved `on` over MiniMax-M4 at `xhigh`.
+    #[tokio::test]
+    async fn a_saved_max_mode_lands_on_an_effort_the_variant_takes() {
+        let state = trae_state();
+        let prefs = BTreeMap::from([("max_mode".to_string(), "on".to_string())]);
+        let sent = run_against_fake_trae(
+            &state,
+            ("MiniMax-M4", "xhigh", "MiniMax-M4/xhigh"),
+            prefs,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(sent, ["set_model:MiniMax-M4/max/high"]);
+        let state = state.read().await;
+        assert!(state.trae_max_mode);
+        let shown = shown(&state);
+        assert_eq!(shown.get("max_mode").map(String::as_str), Some("on"));
+        assert_eq!(shown.get("reasoning_effort").map(String::as_str), Some("high"));
     }
 }
 
@@ -29818,6 +31772,7 @@ async fn emit_conversation_update(
                                 max_retries: max,
                                 retry_delay_ms: delay_ms,
                                 echoed_in_reply: false,
+                                echoed_text: None,
                             },
                         )
                         .await;
@@ -29909,6 +31864,21 @@ async fn emit_conversation_update(
         }
         SessionUpdate::ToolCall(mut tc) => {
             let tool_call_id = tc.tool_call_id.to_string();
+            // A fresh wire `ToolCall` reopens this id within the same turn (e.g.
+            // if `agy acp` omitted its terminal update for a prior elicitation).
+            // Synthesized `AcpEvent::ToolCall` cards bypass this arm.
+            if state
+                .read()
+                .await
+                .antigravity_answered_elicitations
+                .contains(&tool_call_id)
+            {
+                state
+                    .write()
+                    .await
+                    .antigravity_answered_elicitations
+                    .remove(&tool_call_id);
+            }
             // The AIR contract sends each `_meta` key once: open the call's
             // record, and read the moved keys under their legacy names from here
             // on (see `crate::acp::air_contract`).
@@ -30407,6 +32377,18 @@ async fn emit_conversation_update(
             // would overwrite the answered card the bridge recorded (see
             // `take_antigravity_answered_close`).
             if take_antigravity_answered_close(state, &tool_call_id).await {
+                return;
+            }
+            // Trailing `in_progress` / `completed` frames after an answered
+            // `agy acp` `ask_question` elicitation would regress status or
+            // overwrite the synthesized card's trimmed input/output.
+            if suppress_antigravity_answered_elicitation_update(
+                state,
+                &tool_call_id,
+                tcu.fields.status.as_ref(),
+            )
+            .await
+            {
                 return;
             }
             // A fork's copy of its own launch result: dropped before the `_meta`
@@ -31338,6 +33320,7 @@ async fn emit_conversation_update(
                         max_retries: None,
                         retry_delay_ms: None,
                         echoed_in_reply: false,
+                        echoed_text: None,
                     },
                 )
                 .await;
@@ -36246,20 +38229,26 @@ mod tests {
     #[test]
     fn initialize_request_identifies_codeg_as_the_client() {
         // Agents such as doubao-cli reject `initialize` without a non-empty
-        // `clientInfo.name`; every agent gets the same identity.
-        for agent in [AgentType::ClaudeCode, AgentType::Codex, AgentType::Gemini] {
+        // `clientInfo.name`; every agent but Codex gets the same identity.
+        // codex-acp turns `clientInfo` into the Codex originator and
+        // User-Agent, so Codex gets none and keeps codex-acp's own.
+        for agent in [
+            AgentType::ClaudeCode,
+            AgentType::Codex,
+            AgentType::Gemini,
+            AgentType::OpenCode,
+        ] {
             let request =
                 serde_json::to_value(build_initialize_request(agent, HostToolsPolicy::Default))
                     .unwrap();
-            assert_eq!(
-                request.get("clientInfo"),
-                Some(&serde_json::json!({
+            let expected = (agent != AgentType::Codex).then(|| {
+                serde_json::json!({
                     "name": "codeg",
                     "title": "Codeg",
                     "version": env!("CARGO_PKG_VERSION"),
-                })),
-                "{agent:?}"
-            );
+                })
+            });
+            assert_eq!(request.get("clientInfo"), expected.as_ref(), "{agent:?}");
             assert_eq!(
                 request.get("clientCapabilities"),
                 Some(
@@ -36530,6 +38519,113 @@ mod tests {
             "custom cursor-agent acp must advertise parameterizedModelPicker"
         );
         hydrate(&[]);
+    }
+
+    fn custom_binary_agent_def(registry_id: &str, name: &str, cmd_name: &str) -> crate::acp::custom_registry::CustomAgentDef {
+        use std::collections::BTreeMap;
+        use crate::acp::custom_registry::{
+            BinaryPlatformSpec, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
+        };
+        let mut binary = BTreeMap::new();
+        for platform in [
+            "darwin-aarch64",
+            "darwin-x86_64",
+            "linux-aarch64",
+            "linux-x86_64",
+            "windows-aarch64",
+            "windows-x86_64",
+        ] {
+            binary.insert(
+                platform.to_string(),
+                BinaryPlatformSpec {
+                    archive: format!("https://example.invalid/{registry_id}/{platform}.tar.gz"),
+                    cmd: if platform.starts_with("windows") {
+                        format!("./{cmd_name}.exe")
+                    } else {
+                        format!("./{cmd_name}")
+                    },
+                    args: vec!["acp".into()],
+                    ..Default::default()
+                },
+            );
+        }
+        CustomAgentDef {
+            registry_id: registry_id.into(),
+            name: name.into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            distribution_kind: CustomDistributionKind::Binary,
+            spec: CustomAgentSpec {
+                binary,
+                ..Default::default()
+            },
+            icon_url: None,
+            skills_shared_store: false,
+            skills_dir: None,
+            source: Default::default(),
+            version_probe: None,
+            supports_mcp: true,
+        }
+    }
+
+    #[test]
+    fn client_capabilities_advertise_elicitation_form_for_antigravity_family_only() {
+        use crate::acp::custom_registry::{hydrate, hydrate_test_guard};
+
+        let builtin = serde_json::to_value(build_client_capabilities(
+            AgentType::Antigravity,
+            HostToolsPolicy::Default,
+        ))
+        .unwrap();
+        assert_eq!(
+            builtin["elicitation"],
+            serde_json::json!({"form": {}}),
+            "built-in Antigravity must advertise elicitation.form without url"
+        );
+
+        let _guard = hydrate_test_guard();
+        struct ResetRegistry;
+        impl Drop for ResetRegistry {
+            fn drop(&mut self) {
+                hydrate(&[]);
+            }
+        }
+        let _reset = ResetRegistry;
+        assert!(hydrate(&[
+            custom_binary_agent_def("test-custom-agy", "Custom AGY", "agy"),
+            custom_binary_agent_def("test-custom-antigravity", "Custom Antigravity", "antigravity"),
+            custom_binary_agent_def(
+                "test-custom-agy-acp-server",
+                "Retired AGY ACP Server",
+                "agy_acp_server",
+            ),
+            custom_binary_agent_def("test-custom-unknown-ask", "Unknown Agent", "mystery-acp"),
+        ])
+        .is_empty());
+
+        for id in ["test-custom-agy", "test-custom-antigravity"] {
+            let caps = serde_json::to_value(build_client_capabilities(
+                AgentType::Custom(id),
+                HostToolsPolicy::Default,
+            ))
+            .unwrap();
+            assert_eq!(
+                caps["elicitation"],
+                serde_json::json!({"form": {}}),
+                "{id} must advertise elicitation.form without url"
+            );
+        }
+        for id in ["test-custom-agy-acp-server", "test-custom-unknown-ask"] {
+            let caps = serde_json::to_value(build_client_capabilities(
+                AgentType::Custom(id),
+                HostToolsPolicy::Default,
+            ))
+            .unwrap();
+            assert!(
+                caps.get("elicitation").is_none(),
+                "{id} must NOT advertise elicitation: {caps}"
+            );
+        }
     }
 
     #[test]
@@ -37476,6 +39572,44 @@ mod tests {
         // session to work around a lock that clears on its own.
         let custom = AgentType::custom("glm-acp-agent").expect("valid id");
         assert!(!recovers_load_failure_locally(custom, Some("session_busy")));
+    }
+
+    /// codex-acp 2.16.0 (#890): a thread whose stored permissions no offered
+    /// mode represents is refused with the SDK's `invalidRequest` body — the
+    /// sentence from the 2.16.0 bundle, no `data`, and 2.16.1's (#903) without
+    /// "saved". The thread is intact, so it is a banner of its own and never
+    /// the `session/new` fallback.
+    #[test]
+    fn classify_load_error_reads_codex_restored_permissions_refusal() {
+        for sentence in [
+            "Invalid request: The saved session permissions do not match an available mode.",
+            "Invalid request: The session permissions do not match an available mode.",
+        ] {
+            let refused: agent_client_protocol::Error =
+                serde_json::from_value(serde_json::json!({ "code": -32600, "message": sentence }))
+                    .expect("an ACP error body");
+            assert_eq!(
+                classify_session_load_error(&refused),
+                Some("permissions_mismatch"),
+                "{sentence}"
+            );
+        }
+        assert!(!recovers_load_failure_locally(
+            AgentType::Codex,
+            Some("permissions_mismatch")
+        ));
+        let custom = AgentType::custom("glm-acp-agent").expect("valid id");
+        assert!(!recovers_load_failure_locally(
+            custom,
+            Some("permissions_mismatch")
+        ));
+        // Any other invalid request keeps the old verdict.
+        let other: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32600,
+            "message": "Invalid request",
+        }))
+        .expect("an ACP error body");
+        assert_eq!(classify_session_load_error(&other), None);
     }
 
     /// claude-agent-acp 0.100.0 (#1508) names why Claude Code refused to start.
@@ -38837,6 +40971,239 @@ mod tests {
             .collect();
         assert_eq!(hits.len(), 1, "no duplicate key");
         assert_eq!(hits[0].1, "true", "codeg override wins over user twin");
+    }
+
+    /// A custom agent is `AgentType::Custom(_)`, which matched none of the
+    /// knob arms: its env row reached the CLI, but the variables codeg turns
+    /// into flags and policies were ignored. The family lookup gives it the
+    /// same treatment as the built-in entry for the CLI it launches, without
+    /// touching the identity (cache dir, scratch dir, settings row, metadata).
+    #[test]
+    fn a_custom_agent_gets_the_knobs_of_the_cli_it_launches() {
+        use crate::acp::custom_registry::{
+            hydrate, hydrate_test_guard, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
+            NpxSpec,
+        };
+        let _guard = hydrate_test_guard();
+        let npx = |id: &str, package: &str, cmd: &str| CustomAgentDef {
+            registry_id: id.to_string(),
+            name: id.to_string(),
+            description: String::new(),
+            version: String::new(),
+            distribution_kind: CustomDistributionKind::Npx,
+            spec: CustomAgentSpec {
+                npx: Some(NpxSpec {
+                    package: package.to_string(),
+                    cmd: Some(cmd.to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            icon_url: None,
+            skills_shared_store: false,
+            skills_dir: None,
+            source: Default::default(),
+            version_probe: None,
+            supports_mcp: true,
+        };
+        let errors = hydrate(&[
+            npx("my-codex", "@agentclientprotocol/codex-acp@2.15.0", "codex-acp"),
+            npx("my-cline", "cline@3.0.76", "cline"),
+            npx("my-claude", "@agentclientprotocol/claude-agent-acp@0.117.1", "claude-agent-acp"),
+        ]);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // Codex's policy runs for a custom codex-acp: without it codex-acp
+        // drops the injected codeg-mcp server and re-sends its own default
+        // approvalPolicy every turn.
+        let custom_codex = AgentType::Custom("my-codex");
+        let mut env = Vec::new();
+        apply_codex_env_policy(custom_codex, &mut env, Some("read-only"), None);
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "DISABLE_MCP_CONFIG_FILTERING" && v == "true"),
+            "custom codex must get the MCP filter override, got {env:?}"
+        );
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "INITIAL_AGENT_MODE" && v == "read-only"));
+        assert_eq!(
+            prompt_suggestions_env_key(custom_codex),
+            Some(CODEX_PROMPT_SUGGESTIONS_ENV)
+        );
+
+        // Cline's provider selector is frozen by the same launch env.
+        let env_map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+        assert_eq!(
+            env_pinned_config_option_ids(
+                AgentType::Custom("my-cline"),
+                &env_map(&[("CLINE_PROVIDER", "openai")])
+            ),
+            vec![CLINE_PROVIDER_CONFIG_OPTION_ID.to_string()]
+        );
+        assert!(config_option_never_replayed(
+            AgentType::Custom("my-cline"),
+            &[CLINE_PROVIDER_CONFIG_OPTION_ID.to_string()],
+            CLINE_PROVIDER_CONFIG_OPTION_ID
+        ));
+        // Without a pin a custom cline's saved provider is replayed: there is
+        // no settings panel that owns it, unlike the built-in's.
+        assert!(!config_option_never_replayed(
+            AgentType::Custom("my-cline"),
+            &[],
+            CLINE_PROVIDER_CONFIG_OPTION_ID
+        ));
+
+        // claude-agent-acp's session meta is what carries the `/model` picker
+        // rows into `session/new` and `session/load`.
+        assert!(
+            claude_raw_sdk_session_meta(
+                AgentType::Custom("my-claude"),
+                &ClaudeSessionOptions::new(true)
+            )
+            .is_some(),
+            "custom claude-agent-acp must speak the same session meta"
+        );
+
+        // ...while an agent codeg cannot identify keeps every knob off.
+        let anonymous = AgentType::Custom("no-such-agent");
+        let mut untouched = Vec::new();
+        apply_codex_env_policy(anonymous, &mut untouched, Some("read-only"), None);
+        assert!(untouched.is_empty(), "{untouched:?}");
+        assert_eq!(prompt_suggestions_env_key(anonymous), None);
+        assert!(claude_raw_sdk_session_meta(anonymous, &ClaudeSessionOptions::new(true)).is_none());
+
+        hydrate(&[]);
+    }
+
+    /// A custom agent's knobs are read from its recipe's env AND its settings
+    /// row (the row wins), and an Antigravity custom agent's tree is the one
+    /// the launch really opens: a recipe-pinned `--gemini-dir`, else its own
+    /// env, never codeg's inherited `GEMINI_HOME`. A built-in reads its row,
+    /// untouched.
+    #[test]
+    fn knob_env_reads_the_recipe_and_the_row_for_a_custom_agent() {
+        let recipe = AgentDistribution::Binary {
+            version: "1.0.0",
+            cmd: "agy",
+            args: &["acp", "--gemini-dir", "/srv/agy-b"],
+            env: &[
+                ("AGY_LLM_GATEWAY_URL", "http://gw.local"),
+                ("AGY_AUTH_METHOD", "gemini-api-key"),
+            ],
+            platforms: &[],
+            dir_entry: None,
+        };
+        let row = BTreeMap::from([(
+            "AGY_AUTH_METHOD".to_string(),
+            "oauth-personal".to_string(),
+        )]);
+        let custom = AgentType::Custom("agy-b");
+        let knobs = launch_knob_env(custom, AgentType::Antigravity, &recipe, &row);
+        assert_eq!(
+            knobs.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
+            Some("http://gw.local"),
+            "a knob in the recipe's env counts"
+        );
+        assert_eq!(
+            knobs.get("AGY_AUTH_METHOD").map(String::as_str),
+            Some("oauth-personal"),
+            "the row wins over the recipe, as in the child's env"
+        );
+        assert_eq!(
+            knobs.get("GEMINI_HOME").map(String::as_str),
+            Some("/srv/agy-b"),
+            "the recipe-pinned tree is the one the handshake reads"
+        );
+
+        // No pinned tree and none in its env: codeg's own is not inherited.
+        let unpinned = AgentDistribution::Binary {
+            version: "1.0.0",
+            cmd: "agy",
+            args: &["acp"],
+            env: &[],
+            platforms: &[],
+            dir_entry: None,
+        };
+        let empty = BTreeMap::new();
+        let knobs = launch_knob_env(custom, AgentType::Antigravity, &unpinned, &empty);
+        assert_eq!(knobs.get("GEMINI_HOME").map(String::as_str), Some(""));
+
+        // A built-in reads its row and nothing else.
+        let knobs = launch_knob_env(AgentType::Antigravity, AgentType::Antigravity, &recipe, &row);
+        assert!(matches!(knobs, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(*knobs, row);
+    }
+
+    #[test]
+    fn recipe_flag_value_reads_both_spellings() {
+        assert_eq!(
+            recipe_flag_value(&["acp", "--gemini-dir", "/a"], "--gemini-dir").as_deref(),
+            Some("/a")
+        );
+        assert_eq!(
+            recipe_flag_value(&["acp", "--gemini-dir=/b"], "--gemini-dir").as_deref(),
+            Some("/b")
+        );
+        assert_eq!(
+            recipe_flag_value(&["--gemini-dir=/a", "--gemini-dir", "/b"], "--gemini-dir").as_deref(),
+            Some("/b"),
+            "the last occurrence is the one the CLI uses"
+        );
+        assert_eq!(recipe_flag_value(&["acp", "--gemini-dir"], "--gemini-dir"), None);
+        let args = vec!["acp".to_string(), "--gemini-dir=/a".to_string()];
+        assert!(args_carry_flag(&args, "--gemini-dir"));
+        assert!(!args_carry_flag(&args, "--gemini"));
+        assert!(!args_carry_flag(&args, "--model"));
+        assert_eq!(recipe_flag_value(&["acp"], "--gemini-dir"), None);
+    }
+
+    /// The family lookup must never touch the identity the rest of the app
+    /// keys on: a custom agent stays `Custom(id)` everywhere it matters.
+    #[test]
+    fn the_family_never_rewrites_the_agent_identity() {
+        use crate::acp::custom_registry::{
+            hydrate, hydrate_test_guard, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
+            NpxSpec,
+        };
+        let _guard = hydrate_test_guard();
+        let def = CustomAgentDef {
+            registry_id: "my-codex".to_string(),
+            name: "My Codex".to_string(),
+            description: String::new(),
+            version: String::new(),
+            distribution_kind: CustomDistributionKind::Npx,
+            spec: CustomAgentSpec {
+                npx: Some(NpxSpec {
+                    package: "@agentclientprotocol/codex-acp@2.15.0".to_string(),
+                    cmd: Some("codex-acp".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            icon_url: None,
+            skills_shared_store: false,
+            skills_dir: None,
+            source: Default::default(),
+            version_probe: None,
+            supports_mcp: true,
+        };
+        assert!(hydrate(&[def]).is_empty());
+        let agent = AgentType::Custom("my-codex");
+        assert_eq!(
+            crate::acp::agent_family::builtin_family(agent),
+            AgentType::Codex
+        );
+        // …and the identity is what the metadata still reports.
+        assert_eq!(registry::get_agent_meta(agent).agent_type, agent);
+        assert!(agent.is_custom());
+        assert_eq!(agent.custom_id(), Some("my-codex"));
+        hydrate(&[]);
     }
 
     #[test]
@@ -42847,21 +45214,45 @@ mod tests {
         use agent_client_protocol::schema::v1::ContentChunk;
         let chunk = |text: &str| SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()));
 
+        let failure = |text: &str, told: &str| crate::parsers::antigravity::TurnFailure {
+            text: text.into(),
+            told: told.into(),
+            category: "access",
+            transient: None,
+        };
+        let refused = failure("Not eligible.", "Error 403, Message: Not eligible.");
+
         let mut probe = TurnOutputProbe::new(0);
         probe.note_update(AgentType::ClaudeCode, &chunk("Not eligible."));
-        assert!(!probe.streamed_whole("Not eligible."));
+        assert_eq!(probe.told(&refused), None);
 
         probe.note_update(AgentType::Antigravity, &chunk("Let me look. Not eligible."));
-        assert!(!probe.streamed_whole("Not eligible."));
+        assert_eq!(probe.told(&refused), None);
         probe.note_update(AgentType::Antigravity, &chunk("Not eligible."));
         probe.note_update(AgentType::Antigravity, &chunk("\n\nSources: x"));
-        assert!(probe.streamed_whole(" Not eligible. "));
-        assert!(!probe.streamed_whole(""));
+        assert_eq!(probe.told(&refused), Some("Not eligible."));
+        assert_eq!(probe.told(&failure("", "")), None);
 
         for _ in 0..ANTIGRAVITY_CHUNKS_KEPT {
             probe.note_update(AgentType::Antigravity, &chunk("more"));
         }
-        assert!(!probe.streamed_whole("Not eligible."), "only the tail is kept");
+        assert_eq!(probe.told(&refused), None, "only the tail is kept");
+
+        // `agy acp`: the stored words behind a mark. The same words without
+        // it are the model's.
+        probe.note_update(
+            AgentType::Antigravity,
+            &chunk("Error 403, Message: Not eligible."),
+        );
+        assert_eq!(probe.told(&refused), None);
+        probe.note_update(
+            AgentType::Antigravity,
+            &chunk("\n⚠ Error 403, Message: Not eligible.\n"),
+        );
+        assert_eq!(
+            probe.told(&refused),
+            Some("⚠ Error 403, Message: Not eligible.")
+        );
     }
 
     /// The classifier's whole purpose is to separate "we went blind" from
@@ -43267,7 +45658,7 @@ mod tests {
     }
 
     #[test]
-    fn a_one_shot_session_new_carries_the_one_shot_meta_for_claude_only() {
+    fn a_one_shot_session_new_carries_the_one_shot_meta() {
         let cwd = std::path::PathBuf::from("/tmp/codeg");
         let req = new_session_request_for(
             AgentType::ClaudeCode,
@@ -43295,15 +45686,44 @@ mod tests {
         assert!(!meta.contains_key("systemPrompt"));
         assert!(meta["claudeCode"].get("options").is_none());
 
-        // Other agents take no meta either way.
-        let req = new_session_request_for(
-            AgentType::Codex,
-            &cwd,
-            Vec::new(),
-            &ClaudeSessionOptions::new(false),
-            true,
-        );
-        assert!(req.meta.is_none());
+        // Codex is asked for an ephemeral session, and only for a one-shot; an
+        // agent without such options takes no meta either way.
+        for (agent_type, one_shot, expected) in [
+            (AgentType::Codex, true, true),
+            (AgentType::Codex, false, false),
+            (AgentType::OpenCode, true, false),
+        ] {
+            let req = new_session_request_for(
+                agent_type,
+                &cwd,
+                Vec::new(),
+                &ClaudeSessionOptions::new(false),
+                one_shot,
+            );
+            let ephemeral = req
+                .meta
+                .as_ref()
+                .is_some_and(|meta| meta["codex"]["ephemeral"] == serde_json::json!(true));
+            assert_eq!(ephemeral, expected, "{agent_type:?} one_shot={one_shot}");
+            assert_eq!(req.meta.is_some(), expected);
+        }
+    }
+
+    /// codex-acp 2.17.0's answer for a thread with no rollout, verbatim. Only
+    /// Codex's lost session is the empty chat's; a busy one never is.
+    #[test]
+    fn a_codex_session_never_saved_is_told_from_the_other_failures() {
+        let missing: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+            "code": -32002,
+            "message": "Session not found: 019a0000-0000-7000-8000-000000000000",
+            "data": { "sessionId": "019a0000-0000-7000-8000-000000000000" }
+        }))
+        .unwrap();
+        let code = classify_session_load_error(&missing).expect("classified");
+        assert_eq!(code, "resource_not_found");
+        assert!(codex_session_never_saved(AgentType::Codex, code));
+        assert!(!codex_session_never_saved(AgentType::ClaudeCode, code));
+        assert!(!codex_session_never_saved(AgentType::Codex, "session_busy"));
     }
 
     /// The `loadSession` capability gate hands the failure ladder a synthetic
@@ -46134,6 +48554,59 @@ mod tests {
         );
     }
 
+    /// The model selector claude-agent-acp 0.119.1 (Claude Code 2.1.355)
+    /// answers with through an `ANTHROPIC_BASE_URL` gateway, verbatim (measured
+    /// live). Opus 5.6 and Sonnet 5.6 are the `opus` and `sonnet` models. A
+    /// session that ran Opus 5.5 lists it as one more row when it is resumed.
+    #[test]
+    fn a_gateway_on_claude_code_2_1_355_moves_saved_5_5_picks_to_5_6() {
+        let mut rows = vec![
+            serde_json::json!({"value": "opus", "name": "Opus 5.6", "description": "Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok"}),
+            serde_json::json!({"value": "fable", "name": "Fable 5.2", "description": "Fable 5.2 · For your toughest challenges · $8/$40 per Mtok"}),
+            serde_json::json!({"value": "sonnet", "name": "Sonnet 5.6", "description": "Sonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok"}),
+            serde_json::json!({"value": "haiku", "name": "Haiku 5.5", "description": "Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)"}),
+        ];
+        let selector = |rows: &[serde_json::Value], current: &str| -> SessionConfigOption {
+            serde_json::from_value(serde_json::json!({
+                "id": "model",
+                "name": "Model",
+                "description": "AI model to use",
+                "category": "model",
+                "type": "select",
+                "currentValue": current,
+                "options": rows,
+            }))
+            .expect("parses")
+        };
+        let new_session = selector(&rows, "opus");
+        for (saved, row) in [
+            ("claude-opus-5-5", "opus"),
+            ("claude-opus-5-5[1m]", "opus"),
+            ("claude-sonnet-5-5", "sonnet"),
+            ("claude-opus-5-6", "opus"),
+            ("claude-sonnet-5-6", "sonnet"),
+            ("claude-haiku-5-5", "haiku"),
+        ] {
+            assert_eq!(
+                heal_retired_model_pick(&new_session, saved).as_deref(),
+                Some(row),
+                "{saved}"
+            );
+        }
+
+        // The resumed session still offers Opus 5.5, so a pick of it stays; the
+        // row's "select Opus for Opus 5.6" does not draw a 5.6 pick onto it.
+        rows.push(serde_json::json!({"value": "claude-opus-5-5", "name": "Opus 5.5", "description": "Newer version available · select Opus for Opus 5.6"}));
+        let resumed = selector(&rows, "claude-opus-5-5");
+        for listed in ["claude-opus-5-5", "opus"] {
+            assert_eq!(heal_retired_model_pick(&resumed, listed), None, "{listed}");
+        }
+        assert_eq!(
+            heal_retired_model_pick(&resumed, "claude-opus-5-6").as_deref(),
+            Some("opus")
+        );
+    }
+
     #[test]
     fn a_superseded_pick_moves_only_forward_onto_its_own_family_alias() {
         let selector = |rows: serde_json::Value| -> SessionConfigOption {
@@ -46278,6 +48751,174 @@ mod tests {
         ] {
             assert_eq!(claude_catalog_label(id), None, "{id}");
         }
+    }
+
+    /// codex-acp 2.16.0's speed select, verbatim from its
+    /// `speed-select-ultrafast.json` / `speed-select-fast-only.json` fixtures.
+    fn codex_speed_select_2_16(ultrafast: bool) -> SessionConfigOption {
+        let mut options = vec![
+            serde_json::json!({"value": "off", "name": "Standard", "description": "Default speed, normal usage"}),
+            serde_json::json!({"value": "fast", "name": "Fast", "description": "1.5x speed, increased usage"}),
+        ];
+        if ultrafast {
+            options.push(serde_json::json!({"value": "ultrafast", "name": "Ultrafast", "description": "The fastest available responses for latency-sensitive work."}));
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": "fast-mode",
+            "name": "Speed",
+            "description": "Response speed and usage",
+            "category": "speed",
+            "type": "select",
+            "currentValue": "off",
+            "options": options,
+        }))
+        .expect("parses")
+    }
+
+    /// codex-acp 2.15.x's two speed switches (`ultrafast-mode-select.json`).
+    fn codex_speed_switches_2_15() -> Vec<SessionConfigOption> {
+        ["fast-mode", "ultrafast-mode"]
+            .into_iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id,
+                    "name": id,
+                    "category": "speed",
+                    "type": "select",
+                    "currentValue": "off",
+                    "options": [
+                        {"value": "off", "name": "Off"},
+                        {"value": "on", "name": "On"},
+                    ],
+                }))
+                .expect("parses")
+            })
+            .collect()
+    }
+
+    /// [`heal_codex_speed_pick`] over a whole preference set, as the replay
+    /// loop applies it entry by entry against one list.
+    fn heal_codex_speed_picks(
+        agent_type: AgentType,
+        options: &[SessionConfigOption],
+        preferred: BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        preferred
+            .into_iter()
+            .filter_map(|(config_id, value_id)| {
+                heal_codex_speed_pick(agent_type, options, &config_id, &value_id)
+                    .map(|healed| (config_id, healed))
+            })
+            .collect()
+    }
+
+    /// The speed select is offered only for a model with a speed tier, so it
+    /// can first appear in the answer to the saved model's replay. Each entry
+    /// is healed against the list the replay holds when it reaches it: before
+    /// the model, the saved `on` stands (nothing proves the shape); once the
+    /// model's answer lists the 2.16 select, it is `fast`, and the legacy
+    /// `ultrafast-mode` is dropped.
+    #[test]
+    fn a_codex_speed_pick_is_healed_against_the_list_after_the_model_replay() {
+        let model = serde_json::from_value::<SessionConfigOption>(serde_json::json!({
+            "type": "select",
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "currentValue": "gpt-5.5",
+            "options": [
+                {"value": "gpt-5.5", "name": "GPT-5.5"},
+                {"value": "gpt-6.1-sol", "name": "GPT-6.1 Sol"},
+            ],
+        }))
+        .expect("parses");
+        let opening = vec![model.clone()];
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &opening, "fast-mode", "on").as_deref(),
+            Some("on")
+        );
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &opening, "ultrafast-mode", "on").as_deref(),
+            Some("on")
+        );
+        let after_model = vec![model, codex_speed_select_2_16(false)];
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &after_model, "fast-mode", "on").as_deref(),
+            Some("fast")
+        );
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &after_model, "ultrafast-mode", "on"),
+            None
+        );
+        assert_eq!(
+            heal_codex_speed_pick(AgentType::Codex, &after_model, "model", "gpt-6.1-sol")
+                .as_deref(),
+            Some("gpt-6.1-sol")
+        );
+    }
+
+    #[test]
+    fn a_codex_fast_pick_saved_as_on_replays_as_the_2_16_fast_speed() {
+        let preferred = BTreeMap::from([
+            ("fast-mode".to_string(), "on".to_string()),
+            ("ultrafast-mode".to_string(), "off".to_string()),
+            ("model".to_string(), "gpt-5.5".to_string()),
+        ]);
+        for ultrafast in [false, true] {
+            assert_eq!(
+                heal_codex_speed_picks(
+                    AgentType::Codex,
+                    &[codex_speed_select_2_16(ultrafast)],
+                    preferred.clone()
+                ),
+                BTreeMap::from([
+                    ("fast-mode".to_string(), "fast".to_string()),
+                    ("model".to_string(), "gpt-5.5".to_string()),
+                ]),
+                "ultrafast row: {ultrafast}"
+            );
+        }
+        // A value 2.16 already lists is replayed as saved, and a stale
+        // `ultrafast-mode: on` is dropped, never turned into Ultrafast.
+        for value in ["off", "fast", "ultrafast"] {
+            let preferred = BTreeMap::from([
+                ("fast-mode".to_string(), value.to_string()),
+                ("ultrafast-mode".to_string(), "on".to_string()),
+            ]);
+            assert_eq!(
+                heal_codex_speed_picks(
+                    AgentType::Codex,
+                    &[codex_speed_select_2_16(true)],
+                    preferred
+                ),
+                BTreeMap::from([("fast-mode".to_string(), value.to_string())]),
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_speed_pick_is_kept_where_the_agent_still_lists_on() {
+        let preferred = BTreeMap::from([
+            ("fast-mode".to_string(), "on".to_string()),
+            ("ultrafast-mode".to_string(), "on".to_string()),
+        ]);
+        // codex-acp 2.15.x on PATH: both switches, both picks as saved.
+        assert_eq!(
+            heal_codex_speed_picks(AgentType::Codex, &codex_speed_switches_2_15(), preferred.clone()),
+            preferred
+        );
+        // No speed option advertised (a model without a speed tier): nothing
+        // proves the adapter's shape, so nothing moves.
+        assert_eq!(heal_codex_speed_picks(AgentType::Codex, &[], preferred.clone()), preferred);
+        // Another agent with the same ids is never touched.
+        assert_eq!(
+            heal_codex_speed_picks(
+                AgentType::ClaudeCode,
+                &[codex_speed_select_2_16(true)],
+                preferred.clone()
+            ),
+            preferred
+        );
     }
 
     #[test]
@@ -54609,6 +57250,73 @@ mod tests {
         assert_eq!(ordered, vec!["a_thing", "z_thing"]);
     }
 
+    /// goose lists `provider` ahead of `model` and re-lists `model` for the
+    /// provider picked (#1504): the provider is replayed first, so the saved
+    /// model is sent against the list it was picked from. The mode and the
+    /// thought level it also lists keep their place after the model.
+    #[test]
+    fn preferred_config_values_apply_what_the_model_list_hangs_off_before_it() {
+        let options: Vec<SessionConfigOption> = serde_json::from_value(serde_json::json!([
+            {
+                "type": "select",
+                "id": "provider",
+                "name": "Provider",
+                "currentValue": "llama_swap",
+                "options": [
+                    {"value": "llama_swap", "name": "llama_swap"},
+                    {"value": "custom_deepseek", "name": "custom_deepseek"}
+                ]
+            },
+            {
+                "type": "select",
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "currentValue": "auto",
+                "options": [{"value": "auto", "name": "Auto"}]
+            },
+            {
+                "type": "select",
+                "id": "effort",
+                "name": "Effort",
+                "category": "thought_level",
+                "currentValue": "off",
+                "options": [{"value": "off", "name": "Off"}]
+            },
+            {
+                "type": "select",
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "currentValue": "qwen4",
+                "options": [{"value": "qwen4", "name": "qwen4"}]
+            },
+            {
+                "type": "select",
+                "id": "thinking_effort",
+                "name": "Thinking",
+                "currentValue": "off",
+                "options": [{"value": "off", "name": "Off"}]
+            },
+        ]))
+        .expect("parses");
+        let preferred = BTreeMap::from([
+            ("effort".to_string(), "off".to_string()),
+            ("mode".to_string(), "auto".to_string()),
+            ("model".to_string(), "deepseek-flash".to_string()),
+            ("provider".to_string(), "custom_deepseek".to_string()),
+            ("thinking_effort".to_string(), "off".to_string()),
+        ]);
+        let ordered: Vec<&str> = order_preferred_config_values(&options, &preferred)
+            .into_iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(
+            ordered,
+            vec!["provider", "model", "effort", "mode", "thinking_effort"]
+        );
+    }
+
     /// Establishment keeps what the agent picked on its own, read BEFORE the
     /// saved preferences replay over it. The options probe reports that for
     /// each option it applied (`report_agent_chosen_values` in the manager), so
@@ -58977,12 +61685,19 @@ mod tests {
 
     /// A session id as `agy acp` names one: the trajectory's file name.
     const AGY_RETRY_SESSION: &str = "5d0c1e2a-7b4f-4c55-9e3a-a9f1c0de7e57";
-    /// What agy 1.5.25 told the user for the 404 of 2026-12-07.
+    /// The failure line for the 404 of 2026-12-07, and what `agy acp` tells in
+    /// its reply chunk: the stored error, raw, behind a mark.
     const AGY_NOT_FOUND_TEXT: &str =
         "Agent execution error: NOT_FOUND (code 404): Requested entity was not found.";
+    const AGY_NOT_FOUND_CHUNK: &str =
+        "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n";
     const AGY_REFUSED_TEXT: &str = "Your current account is not eligible for Gemini Code Assist \
                                     for individuals because it is not currently available in \
                                     your location.";
+    const AGY_REFUSED_CHUNK: &str = "\n⚠ agent executor error: Error 403, Message: Your current \
+                                     account is not eligible for Gemini Code Assist for \
+                                     individuals because it is not currently available in your \
+                                     location., Status: PERMISSION_DENIED\n";
 
     /// How the scripted `agy acp` answers one prompt.
     #[derive(Debug, Clone, Copy)]
@@ -59070,8 +61785,8 @@ mod tests {
                                 .unwrap_or(AgyAnswer::Reply("ok"));
                             let (end, told) = match answer {
                                 AgyAnswer::Reply(text) => (TestRoundEnd::Reply(text), text),
-                                AgyAnswer::NotFound => (TestRoundEnd::NotFound, AGY_NOT_FOUND_TEXT),
-                                AgyAnswer::Refused => (TestRoundEnd::Refused, AGY_REFUSED_TEXT),
+                                AgyAnswer::NotFound => (TestRoundEnd::NotFound, AGY_NOT_FOUND_CHUNK),
+                                AgyAnswer::Refused => (TestRoundEnd::Refused, AGY_REFUSED_CHUNK),
                             };
                             append_test_round(
                                 &trajectories,
@@ -59388,7 +62103,7 @@ mod tests {
             !answer
                 .as_deref()
                 .unwrap_or_default()
-                .contains(AGY_NOT_FOUND_TEXT),
+                .contains("NOT_FOUND"),
             "{answer:?}"
         );
         let prompts = agy.prompts();
@@ -59410,6 +62125,12 @@ mod tests {
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert_eq!(failures[0].category, "access");
         assert_eq!(failures[0].title, AGY_REFUSED_TEXT);
+        assert!(failures[0].echoed_in_reply);
+        assert_eq!(
+            failures[0].echoed_text.as_deref(),
+            Some(AGY_REFUSED_CHUNK.trim())
+        );
+        assert_eq!(agy.state.read().await.last_assistant_text, None);
         assert_eq!(
             turn_completes(&agy.seen),
             vec![(end, "end_turn".to_string())]
@@ -59527,6 +62248,7 @@ mod tests {
             position: 3,
             failure: TurnFailure {
                 text: AGY_NOT_FOUND_TEXT.into(),
+                told: String::new(),
                 category: "unknown",
                 transient,
             },
@@ -62116,6 +64838,894 @@ mod tests {
             )),
             "{events:?}"
         );
+    }
+
+    struct FixedOutcomeAnswer(crate::acp::question::QuestionOutcome);
+
+    #[async_trait::async_trait]
+    impl crate::acp::question::SessionQuestionAccess for FixedOutcomeAnswer {
+        async fn register_question(
+            &self,
+            _parent_connection_id: &str,
+            _questions: Vec<crate::acp::question::QuestionSpec>,
+        ) -> Option<crate::acp::question::RegisteredQuestion> {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = tx.send(self.0.clone());
+            Some(crate::acp::question::RegisteredQuestion {
+                question_id: "q-fixed".to_string(),
+                answer_rx: rx,
+            })
+        }
+
+        async fn register_yielding_question(
+            &self,
+            parent_connection_id: &str,
+            questions: Vec<crate::acp::question::QuestionSpec>,
+        ) -> Option<crate::acp::question::RegisteredQuestion> {
+            self.register_question(parent_connection_id, questions)
+                .await
+        }
+
+        async fn cancel_question(&self, _parent_connection_id: &str, _question_id: &str) {}
+
+        async fn cancel_questions_by_parent(&self, _parent_connection_id: &str) {}
+    }
+
+    async fn run_form_elicitation_on_state(
+        state: Arc<RwLock<SessionState>>,
+        form: serde_json::Value,
+        ask_enabled: bool,
+        responder_impl: Arc<dyn crate::acp::question::SessionQuestionAccess>,
+    ) -> (serde_json::Value, Vec<AcpEvent>) {
+        use agent_client_protocol::Channel;
+
+        let (client_end, agent_end) = Channel::duplex();
+        let ask_config = crate::acp::question::QuestionRuntimeConfig::new();
+        ask_config
+            .set(crate::acp::question::QuestionConfig {
+                enabled: ask_enabled,
+            })
+            .await;
+        let access: Option<(
+            Arc<dyn crate::acp::question::SessionQuestionAccess>,
+            crate::acp::question::QuestionRuntimeConfig,
+        )> = Some((responder_impl, ask_config));
+
+        let agent = tokio::spawn(Agent.builder().connect_with(
+            agent_end,
+            async move |cx: ConnectionTo<Client>| {
+                cx.send_request_to(Client, CodexElicitationRequest(form))
+                    .block_task()
+                    .await
+            },
+        ));
+        let client = tokio::spawn({
+            let state = Arc::clone(&state);
+            let perms = PendingPermissions::default();
+            Client
+                .builder()
+                .on_receive_request(
+                    async move |req: CodexElicitationRequest,
+                                responder: Responder<serde_json::Value>,
+                                cx: ConnectionTo<Agent>| {
+                        handle_elicitation_request(
+                            &cx,
+                            &access,
+                            &perms,
+                            &state,
+                            &EventEmitter::Noop,
+                            "conn-test",
+                            req,
+                            responder,
+                        )
+                        .await;
+                        Ok(())
+                    },
+                    on_receive_request!(),
+                )
+                .connect_with(client_end, async |_cx: ConnectionTo<Agent>| {
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                })
+        });
+
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), agent)
+            .await
+            .expect("the elicitation is replied to")
+            .expect("agent task")
+            .expect("a response, not an error");
+        client.abort();
+        let events = state
+            .read()
+            .await
+            .recent_events_after(0)
+            .map(|events| events.iter().map(|e| e.payload.clone()).collect())
+            .unwrap_or_default();
+        (reply, events)
+    }
+
+    async fn run_form_elicitation_with(
+        agent_type: AgentType,
+        agent_info: Option<(String, String)>,
+        form: serde_json::Value,
+        ask_enabled: bool,
+        responder_impl: Arc<dyn crate::acp::question::SessionQuestionAccess>,
+    ) -> (serde_json::Value, Vec<AcpEvent>, Arc<RwLock<SessionState>>) {
+        let mut st = SessionState::new(
+            "conn-test".to_string(),
+            agent_type,
+            None,
+            "win".to_string(),
+            None,
+        );
+        st.agent_info = agent_info;
+        let state = Arc::new(RwLock::new(st));
+        let (reply, events) =
+            run_form_elicitation_on_state(Arc::clone(&state), form, ask_enabled, responder_impl)
+                .await;
+        (reply, events, state)
+    }
+
+    fn antigravity_ask_form(tool_call_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "mode": "form",
+            "sessionId": "ses-agy",
+            "toolCallId": tool_call_id,
+            "message": "The agent has 1 question.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "  Deploy now?  ",
+                        "oneOf": [
+                            {"const": "1", "title": "(Recommended) Yes"},
+                            {"const": "2", "title": "No"}
+                        ]
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Other"
+                    }
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn antigravity_opened_ask_elicitation_settles_via_tool_call_update() {
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-test".to_string(),
+            AgentType::Antigravity,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        let emitter = EventEmitter::Noop;
+        let mut cache = ToolCallOutputCache::default();
+        let mut cb = CodeBuddyLiveState::default();
+
+        // 1. Opening tool_call(in_progress) + pre-elicitation tool_call_update(pending)
+        for wire in [
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-opened-1",
+                "name": "ask_question",
+                "title": "Run ask_question",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"questions": [{"question": "  Deploy now?  "}]},
+            }),
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-opened-1",
+                "status": "pending",
+            }),
+        ] {
+            let update: SessionUpdate = serde_json::from_value(wire).unwrap();
+            emit_conversation_update(
+                &state,
+                &emitter,
+                AgentType::Antigravity,
+                update,
+                None,
+                &mut cache,
+                &mut cb,
+            )
+            .await;
+        }
+        assert_eq!(
+            state
+                .read()
+                .await
+                .active_tool_calls
+                .get("tc-opened-1")
+                .unwrap()
+                .status,
+            crate::acp::session_state::ToolCallStatus::Pending
+        );
+
+        // 2. Answering the elicitation settles the already-opened call via ToolCallUpdate
+        let (reply, events) = run_form_elicitation_on_state(
+            Arc::clone(&state),
+            antigravity_ask_form("tc-opened-1"),
+            true,
+            Arc::new(AnswersFirstOption),
+        )
+        .await;
+        assert_eq!(reply, serde_json::json!({"action": "accept", "content": {"q1": "1"}}));
+        assert!(state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .contains("tc-opened-1"));
+
+        let tool_call_count = events
+            .iter()
+            .filter(|e| matches!(e, AcpEvent::ToolCall { tool_call_id, .. } if tool_call_id == "tc-opened-1"))
+            .count();
+        assert_eq!(tool_call_count, 1, "must not emit a second AcpEvent::ToolCall");
+
+        let settled = events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                AcpEvent::ToolCallUpdate {
+                    tool_call_id,
+                    title,
+                    status,
+                    raw_input,
+                    raw_output,
+                    raw_output_append,
+                    ..
+                } if tool_call_id == "tc-opened-1" && status.as_deref() == Some("completed") => {
+                    Some((title, raw_input, raw_output, raw_output_append))
+                }
+                _ => None,
+            })
+            .expect("synthesized completed ToolCallUpdate");
+        assert_eq!(settled.0.as_deref(), Some("ask_question"));
+        assert!(settled.3.is_none(), "raw_output_append must be None");
+        let raw_input: serde_json::Value =
+            serde_json::from_str(settled.1.as_deref().unwrap()).unwrap();
+        let raw_output: serde_json::Value =
+            serde_json::from_str(settled.2.as_deref().unwrap()).unwrap();
+        assert_eq!(raw_input["questions"][0]["question"], "Deploy now?");
+        assert_eq!(raw_output["answers"][0]["question"], "Deploy now?");
+        assert_eq!(
+            raw_output["answers"][0]["selected"],
+            serde_json::json!(["(Recommended) Yes"])
+        );
+        assert_eq!(raw_output["declined"], false);
+
+        {
+            let s = state.read().await;
+            let tc = s.active_tool_calls.get("tc-opened-1").unwrap();
+            assert_eq!(tc.status, crate::acp::session_state::ToolCallStatus::Completed);
+            assert_eq!(tc.kind, crate::acp::session_state::ToolKind::Other);
+            assert_eq!(tc.label, "ask_question");
+            assert_eq!(tc.input.as_ref().unwrap()["questions"][0]["question"], "Deploy now?");
+            match &tc.output {
+                Some(crate::acp::session_state::ToolCallOutput::Json { value }) => {
+                    assert_eq!(value, &raw_output);
+                }
+                other => panic!("expected Json tool call output, got {other:?}"),
+            }
+        }
+
+        // 3. Trailing agy updates are still suppressed and must not overwrite result
+        for wire in [
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-opened-1",
+                "status": "in_progress",
+            }),
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-opened-1",
+                "status": "completed",
+                "rawOutput": "clobber",
+            }),
+        ] {
+            let update: SessionUpdate = serde_json::from_value(wire).unwrap();
+            emit_conversation_update(
+                &state,
+                &emitter,
+                AgentType::Antigravity,
+                update,
+                None,
+                &mut cache,
+                &mut cb,
+            )
+            .await;
+        }
+        let s = state.read().await;
+        let tc = s.active_tool_calls.get("tc-opened-1").unwrap();
+        assert_eq!(tc.status, crate::acp::session_state::ToolCallStatus::Completed);
+        assert_eq!(tc.label, "ask_question");
+        match &tc.output {
+            Some(crate::acp::session_state::ToolCallOutput::Json { value }) => {
+                assert_eq!(value, &raw_output);
+            }
+            other => panic!("expected Json tool call output, got {other:?}"),
+        }
+        assert!(!s.antigravity_answered_elicitations.contains("tc-opened-1"));
+    }
+
+    #[tokio::test]
+    async fn antigravity_elicitation_routing_and_builtin_isolation() {
+        // Built-in Antigravity
+        let (reply, events, state) = run_form_elicitation_with(
+            AgentType::Antigravity,
+            None,
+            antigravity_ask_form("tc-agy-1"),
+            true,
+            Arc::new(AnswersFirstOption),
+        )
+        .await;
+        assert_eq!(reply, serde_json::json!({"action": "accept", "content": {"q1": "1"}}));
+        assert!(state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .contains("tc-agy-1"));
+        let card = events
+            .iter()
+            .find_map(|e| match e {
+                AcpEvent::ToolCall {
+                    tool_call_id,
+                    title,
+                    status,
+                    raw_input,
+                    raw_output,
+                    ..
+                } if tool_call_id == "tc-agy-1" => Some((title, status, raw_input, raw_output)),
+                _ => None,
+            })
+            .expect("synthesized ask_question card");
+        assert_eq!(card.0, "ask_question");
+        assert_eq!(card.1, "completed");
+        let raw_input: serde_json::Value =
+            serde_json::from_str(card.2.as_deref().unwrap()).unwrap();
+        let raw_output: serde_json::Value =
+            serde_json::from_str(card.3.as_deref().unwrap()).unwrap();
+        assert_eq!(raw_input["questions"][0]["question"], "Deploy now?");
+        assert_eq!(raw_output["answers"][0]["question"], "Deploy now?");
+        assert_eq!(
+            raw_output["answers"][0]["selected"],
+            serde_json::json!(["(Recommended) Yes"])
+        );
+        assert_eq!(raw_output["declined"], false);
+
+        // Custom wrapper reporting `agent_info.name == "Antigravity ACP Server"`
+        let (reply_wrap, events_wrap, state_wrap) = run_form_elicitation_with(
+            AgentType::Custom("test-agy-wrapper"),
+            Some((ANTIGRAVITY_CLI_ACP_AGENT_NAME.to_string(), "1.6.1".to_string())),
+            antigravity_ask_form("tc-wrap-1"),
+            true,
+            Arc::new(AnswersFirstOption),
+        )
+        .await;
+        assert_eq!(
+            reply_wrap,
+            serde_json::json!({"action": "accept", "content": {"q1": "1"}})
+        );
+        assert!(state_wrap
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .contains("tc-wrap-1"));
+        assert!(events_wrap.iter().any(|e| matches!(
+            e,
+            AcpEvent::ToolCall { tool_call_id, title, .. }
+                if tool_call_id == "tc-wrap-1" && title == "ask_question"
+        )));
+
+        // Built-in isolation: a different built-in agent spoofing
+        // `agent_info.name == "Antigravity ACP Server"` must NOT route to
+        // ElicitationPeer::Antigravity.
+        let (reply_spoof, events_spoof, state_spoof) = run_form_elicitation_with(
+            AgentType::DeepSeek,
+            Some((ANTIGRAVITY_CLI_ACP_AGENT_NAME.to_string(), "1.6.1".to_string())),
+            antigravity_ask_form("tc-spoof-1"),
+            true,
+            Arc::new(AnswersFirstOption),
+        )
+        .await;
+        assert_eq!(
+            reply_spoof["action"], "accept",
+            "spoofed built-in still answers generically: {reply_spoof}"
+        );
+        assert!(
+            state_spoof
+                .read()
+                .await
+                .antigravity_answered_elicitations
+                .is_empty(),
+            "spoofed built-in must not insert into antigravity_answered_elicitations"
+        );
+        assert!(
+            events_spoof.iter().any(|e| matches!(
+                e,
+                AcpEvent::ToolCall { tool_call_id, title, .. }
+                    if tool_call_id == "tc-spoof-1" && title == "request_user_input"
+            )),
+            "spoofed built-in must keep generic title: {events_spoof:?}"
+        );
+    }
+
+    #[test]
+    fn antigravity_elicitation_routes_custom_agy_via_builtin_family() {
+        use crate::acp::custom_registry::{hydrate, hydrate_test_guard};
+
+        struct ResetRegistry;
+        impl Drop for ResetRegistry {
+            fn drop(&mut self) {
+                hydrate(&[]);
+            }
+        }
+
+        // Custom `agy` binary via builtin_family (even without agent_info).
+        // Sync test so `hydrate_test_guard()` is not held across `.await`.
+        let _guard = hydrate_test_guard();
+        let _reset = ResetRegistry;
+        assert!(hydrate(&[custom_binary_agent_def(
+            "test-custom-agy-elicit",
+            "Custom AGY Elicit",
+            "agy",
+        )])
+        .is_empty());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (reply_custom, events_custom, state_custom) = rt.block_on(run_form_elicitation_with(
+            AgentType::Custom("test-custom-agy-elicit"),
+            None,
+            antigravity_ask_form("tc-cust-1"),
+            true,
+            Arc::new(AnswersFirstOption),
+        ));
+        assert_eq!(
+            reply_custom,
+            serde_json::json!({"action": "accept", "content": {"q1": "1"}})
+        );
+        assert!(rt.block_on(async {
+            state_custom
+                .read()
+                .await
+                .antigravity_answered_elicitations
+                .contains("tc-cust-1")
+        }));
+        assert!(events_custom.iter().any(|e| matches!(
+            e,
+            AcpEvent::ToolCall { tool_call_id, title, .. }
+                if tool_call_id == "tc-cust-1" && title == "ask_question"
+        )));
+    }
+
+    #[tokio::test]
+    async fn antigravity_empty_non_declined_submission_records_declined_live_card() {
+        let (reply, events, _) = run_form_elicitation_with(
+            AgentType::Antigravity,
+            None,
+            antigravity_ask_form("tc-empty-1"),
+            true,
+            Arc::new(FixedOutcomeAnswer(crate::acp::question::QuestionOutcome {
+                answers: Vec::new(),
+                declined: false,
+            })),
+        )
+        .await;
+        assert_eq!(reply, serde_json::json!({"action": "decline"}));
+        let raw_output = events
+            .iter()
+            .find_map(|e| match e {
+                AcpEvent::ToolCall {
+                    tool_call_id,
+                    raw_output,
+                    ..
+                } if tool_call_id == "tc-empty-1" => raw_output.clone(),
+                _ => None,
+            })
+            .expect("synthesized card");
+        let parsed: serde_json::Value = serde_json::from_str(&raw_output).unwrap();
+        assert_eq!(parsed, serde_json::json!({"answers": [], "declined": true}));
+    }
+
+    #[tokio::test]
+    async fn antigravity_disabled_ask_does_not_suppress_updates() {
+        let (reply, events, state) = run_form_elicitation_with(
+            AgentType::Antigravity,
+            None,
+            antigravity_ask_form("tc-disabled-1"),
+            false,
+            Arc::new(AnswersFirstOption),
+        )
+        .await;
+        assert_eq!(reply, serde_json::json!({"action": "decline"}));
+        assert!(events
+            .iter()
+            .all(|e| !matches!(e, AcpEvent::ToolCall { .. })));
+        assert!(state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn antigravity_withdrawn_elicitation_does_not_suppress_updates() {
+        use agent_client_protocol::Channel;
+
+        let (client_end, agent_end) = Channel::duplex();
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-test".to_string(),
+            AgentType::Antigravity,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        let questions = Arc::new(UnansweredQuestions::default());
+        let ask_config = crate::acp::question::QuestionRuntimeConfig::new();
+        ask_config
+            .set(crate::acp::question::QuestionConfig { enabled: true })
+            .await;
+        let access: Option<(
+            Arc<dyn crate::acp::question::SessionQuestionAccess>,
+            crate::acp::question::QuestionRuntimeConfig,
+        )> = Some((questions.clone(), ask_config));
+        let agent = tokio::spawn(Agent.builder().connect_with(
+            agent_end,
+            async move |cx: ConnectionTo<Client>| {
+                let req = cx.send_request_to(
+                    Client,
+                    CodexElicitationRequest(antigravity_ask_form("tc-withdraw-1")),
+                );
+                req.cancel()?;
+                req.block_task().await
+            },
+        ));
+        let client = tokio::spawn({
+            let state = Arc::clone(&state);
+            let perms = PendingPermissions::default();
+            Client
+                .builder()
+                .on_receive_request(
+                    async move |req: CodexElicitationRequest,
+                                responder: Responder<serde_json::Value>,
+                                cx: ConnectionTo<Agent>| {
+                        handle_elicitation_request(
+                            &cx,
+                            &access,
+                            &perms,
+                            &state,
+                            &EventEmitter::Noop,
+                            "conn-test",
+                            req,
+                            responder,
+                        )
+                        .await;
+                        Ok(())
+                    },
+                    on_receive_request!(),
+                )
+                .connect_with(client_end, async |_cx: ConnectionTo<Agent>| {
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                })
+        });
+        let response = tokio::time::timeout(std::time::Duration::from_secs(5), agent)
+            .await
+            .expect("a withdrawn elicitation is answered without the user")
+            .expect("agent task")
+            .expect("a cancel response, not an error");
+        client.abort();
+        assert_eq!(response["action"], "cancel", "{response}");
+        assert_eq!(
+            questions.canceled.lock().unwrap().as_slice(),
+            ["q-1"],
+            "the withdrawn question card must be cancelled"
+        );
+        let events: Vec<AcpEvent> = state
+            .read()
+            .await
+            .recent_events_after(0)
+            .map(|events| events.iter().map(|e| e.payload.clone()).collect())
+            .unwrap_or_default();
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e, AcpEvent::ToolCall { .. })),
+            "withdrawn elicitation must not emit a synthesized card: {events:?}"
+        );
+        assert!(state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .is_empty());
+        assert!(
+            !suppress_antigravity_answered_elicitation_update(
+                &state,
+                "tc-withdraw-1",
+                Some(&agent_client_protocol::schema::v1::ToolCallStatus::Completed),
+            )
+            .await,
+            "withdrawn elicitation must not suppress trailing tool_call_update"
+        );
+    }
+
+    #[tokio::test]
+    async fn antigravity_elicitation_update_suppression_reopen_and_turn_clear() {
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-agy".to_string(),
+            AgentType::Antigravity,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        let emitter = EventEmitter::Noop;
+        let mut cache = ToolCallOutputCache::default();
+        let mut cb = CodeBuddyLiveState::default();
+
+        async fn send(
+            state: &Arc<RwLock<SessionState>>,
+            cache: &mut ToolCallOutputCache,
+            cb: &mut CodeBuddyLiveState,
+            wire: serde_json::Value,
+        ) {
+            let update: SessionUpdate = serde_json::from_value(wire).unwrap();
+            emit_conversation_update(
+                state,
+                &EventEmitter::Noop,
+                AgentType::Antigravity,
+                update,
+                None,
+                cache,
+                cb,
+            )
+            .await;
+        }
+
+        // 1. Opening tool_call(in_progress)
+        send(
+            &state,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-1",
+                "name": "ask_question",
+                "title": "Run ask_question",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"questions": [{"question": "  Q?  "}]},
+            }),
+        )
+        .await;
+        // 2. Pre-elicitation tool_call_update(pending) passes through
+        send(
+            &state,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "status": "pending",
+            }),
+        )
+        .await;
+        assert_eq!(
+            state
+                .read()
+                .await
+                .active_tool_calls
+                .get("tc-1")
+                .unwrap()
+                .status,
+            crate::acp::session_state::ToolCallStatus::Pending
+        );
+
+        // 3. Simulated answered elicitation: insert id + emit synthesized completed card
+        state
+            .write()
+            .await
+            .antigravity_answered_elicitations
+            .insert("tc-1".to_string());
+        emit_with_state(
+            &state,
+            &emitter,
+            AcpEvent::ToolCall {
+                tool_call_id: "tc-1".to_string(),
+                title: "ask_question".to_string(),
+                kind: "other".to_string(),
+                status: "completed".to_string(),
+                content: None,
+                raw_input: Some(r#"{"questions":[{"question":"Q?"}]}"#.to_string()),
+                raw_output: Some(r#"{"answers":[],"declined":false}"#.to_string()),
+                locations: None,
+                meta: None,
+                images: None,
+            },
+        )
+        .await;
+
+        // 4. Trailing non-terminal update is dropped, id retained
+        send(
+            &state,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "status": "in_progress",
+                "rawInput": {"questions": [{"question": "  Q?  "}]},
+            }),
+        )
+        .await;
+        assert!(state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .contains("tc-1"));
+        assert_eq!(
+            state
+                .read()
+                .await
+                .active_tool_calls
+                .get("tc-1")
+                .unwrap()
+                .status,
+            crate::acp::session_state::ToolCallStatus::Completed
+        );
+
+        // 5. Trailing terminal update (even with non-null rawOutput) is dropped, id removed
+        send(
+            &state,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "status": "completed",
+                "rawOutput": "clobber",
+            }),
+        )
+        .await;
+        assert!(!state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .contains("tc-1"));
+        {
+            let guard = state.read().await;
+            let tc = guard.active_tool_calls.get("tc-1").unwrap();
+            assert_eq!(tc.status, crate::acp::session_state::ToolCallStatus::Completed);
+            assert_eq!(tc.label, "ask_question");
+            assert_eq!(
+                tc.input,
+                Some(serde_json::json!({"questions": [{"question": "Q?"}]}))
+            );
+            match &tc.output {
+                Some(crate::acp::session_state::ToolCallOutput::Json { value }) => {
+                    assert_eq!(
+                        value,
+                        &serde_json::json!({"answers": [], "declined": false})
+                    );
+                }
+                other => panic!("expected synthesized json output, got {other:?}"),
+            }
+        }
+
+        // 6. Variant: status `failed` drops and removes id
+        state
+            .write()
+            .await
+            .antigravity_answered_elicitations
+            .insert("tc-1".to_string());
+        send(
+            &state,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "status": "failed",
+            }),
+        )
+        .await;
+        assert!(!state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .contains("tc-1"));
+        assert_eq!(
+            state
+                .read()
+                .await
+                .active_tool_calls
+                .get("tc-1")
+                .unwrap()
+                .status,
+            crate::acp::session_state::ToolCallStatus::Completed
+        );
+
+        // 7. Fresh wire SessionUpdate::ToolCall reopens a suppressed id
+        state
+            .write()
+            .await
+            .antigravity_answered_elicitations
+            .insert("tc-1".to_string());
+        send(
+            &state,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-1",
+                "name": "bash",
+                "title": "Run bash",
+                "kind": "execute",
+                "status": "in_progress",
+            }),
+        )
+        .await;
+        assert!(!state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .contains("tc-1"));
+        send(
+            &state,
+            &mut cache,
+            &mut cb,
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "status": "failed",
+                "rawOutput": "real failure",
+            }),
+        )
+        .await;
+        assert_eq!(
+            state
+                .read()
+                .await
+                .active_tool_calls
+                .get("tc-1")
+                .unwrap()
+                .status,
+            crate::acp::session_state::ToolCallStatus::Failed
+        );
+
+        // 8. TurnComplete clears any leftover suppressed ids
+        state
+            .write()
+            .await
+            .antigravity_answered_elicitations
+            .insert("tc-leftover".to_string());
+        state.write().await.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
+            session_id: "s".to_string(),
+            stop_reason: "end_turn".to_string(),
+            agent_type: AgentType::Antigravity.to_string(),
+        });
+        assert!(state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .is_empty());
+
+        // 9. begin_agent_initiated_turn also clears leftover suppressed ids
+        state
+            .write()
+            .await
+            .antigravity_answered_elicitations
+            .insert("tc-leftover-agent-turn".to_string());
+        assert!(state.write().await.begin_agent_initiated_turn());
+        assert!(state
+            .read()
+            .await
+            .antigravity_answered_elicitations
+            .is_empty());
     }
 
     /// The opening `tool_call` qodercli 1.1.67 streams for an `AskUserQuestion`.

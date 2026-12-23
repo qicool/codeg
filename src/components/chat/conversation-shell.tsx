@@ -25,9 +25,10 @@ import type {
   ClaudeApiRetryState,
 } from "@/contexts/acp-connections-context"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
+import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
 import { ChatWidthHandles } from "@/components/chat/chat-width-handles"
-import { chatGutterStyle } from "@/lib/chat-content-width"
+import { CHAT_DOCK_PX, chatGutterStyle } from "@/lib/chat-content-width"
 import { cn } from "@/lib/utils"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { PermissionDialog } from "@/components/chat/permission-dialog"
@@ -70,8 +71,13 @@ interface ConversationShellProps {
   onCancel: () => void
   /** Pass-through: see `MessageInput.isAdmitting`. */
   admitting?: boolean
-  onRespondPermission: (requestId: string, optionId: string) => void
-  onAnswerQuestion: (answer: string) => void
+  /** A returned promise gives the card its in-flight state and inline
+   *  failure (see `PermissionDialog` / `QuestionDialog`). */
+  onRespondPermission: (
+    requestId: string,
+    optionId: string
+  ) => void | Promise<void>
+  onAnswerQuestion: (answer: string) => void | Promise<void>
   onAnswerAskQuestion: (
     questionId: string,
     answer: QuestionAnswer
@@ -90,6 +96,8 @@ interface ConversationShellProps {
   onModeChange?: (modeId: string) => void
   onConfigOptionChange?: (configId: string, valueId: string) => void
   agentType?: AgentType | null
+  /** Pass-through: see `MessageInput.agentPicker`. */
+  agentPicker?: ComposerAgentPicker | null
   availableCommands?: AvailableCommandInfo[] | null
   /** The prompt the agent predicts the user will send next; the empty
    *  composer offers it (see `MessageInput.promptSuggestion`). */
@@ -203,6 +211,7 @@ export function ConversationShell({
   onModeChange,
   onConfigOptionChange,
   agentType,
+  agentPicker,
   availableCommands,
   promptSuggestion,
   attachmentTabId,
@@ -238,9 +247,15 @@ export function ConversationShell({
 }: ConversationShellProps) {
   return (
     // The gutter keeps the chat column (transcript and composer alike) off
-    // the window edge, so its width handles stay grabbable at any width.
+    // the window edge, so its width handles stay grabbable at any width. It
+    // comes with the `chat-shell` container: a narrow one drops the column's
+    // own padding for the gutter (`CHAT_DOCK_PX`, `THREAD_ROW`), which without
+    // a gutter (the phone UI, a canvas card) would leave no margin at all.
     <div
-      className="relative flex h-full min-h-0 flex-col"
+      className={cn(
+        "relative flex h-full min-h-0 flex-col",
+        resizableWidth && "@container/chat-shell"
+      )}
       style={resizableWidth ? chatGutterStyle : undefined}
     >
       {topBanner}
@@ -284,7 +299,7 @@ export function ConversationShell({
           to the input width. */}
       <div>
         {pendingAskQuestion && pendingAskQuestion.questions.length > 0 && (
-          <div className="mx-auto w-full chat-content-w px-4">
+          <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
             <AskQuestionCard
               question={pendingAskQuestion}
               onAnswer={onAnswerAskQuestion}
@@ -292,7 +307,7 @@ export function ConversationShell({
           </div>
         )}
         {pendingPlanApproval && (
-          <div className="mx-auto w-full chat-content-w px-4">
+          <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
             {/* key on approval_id so the card always remounts (fresh in-flight /
                 feedback state) if the slot is ever reused for a new approval. */}
             <MarkdownImageProvider rootPath={defaultPath ?? null}>
@@ -306,13 +321,15 @@ export function ConversationShell({
         )}
 
         {composerBanner && (
-          <div className="mx-auto w-full chat-content-w px-4 pb-2">
+          <div
+            className={cn("mx-auto w-full chat-content-w pb-2", CHAT_DOCK_PX)}
+          >
             {composerBanner}
           </div>
         )}
 
         {!hideInput && feedbackList && (
-          <div className="mx-auto w-full chat-content-w px-4">
+          <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
             {feedbackList}
           </div>
         )}
@@ -337,6 +354,7 @@ export function ConversationShell({
               onModeChange={onModeChange}
               onConfigOptionChange={onConfigOptionChange}
               agentType={agentType}
+              agentPicker={agentPicker}
               availableCommands={availableCommands}
               promptSuggestion={promptSuggestion}
               attachmentTabId={attachmentTabId}

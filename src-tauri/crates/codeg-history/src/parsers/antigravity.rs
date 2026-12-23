@@ -52,10 +52,13 @@
 
 mod failure;
 
-pub use failure::TransientFailure;
+pub use failure::{ModelCallRetry, TransientFailure};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
@@ -435,6 +438,8 @@ pub struct ModelUsageStats {
     pub cache_write_tokens: u64,
     #[prost(uint64, tag = "5")]
     pub cache_read_tokens: u64,
+    #[prost(string, tag = "7")]
+    pub response_id: String,
 }
 
 /// `exa.codeium_common_pb.ModelInfo` — only the two human-readable names.
@@ -469,6 +474,11 @@ pub struct StepMetadata {
     pub execution_id: String,
     #[prost(message, optional, tag = "24")]
     pub model_info: Option<ModelInfo>,
+    /// `modified_tool_call`: the call as a `PreToolUse` hook rewrote it, under
+    /// the same id. It is what ran, and what 1.6.2 shows live from the rewrite
+    /// on; `tool_call` stays what the model asked for.
+    #[prost(message, optional, tag = "29")]
+    pub modified_tool_call: Option<ChatToolCall>,
 }
 
 /// One `gen_metadata.data` row: what a model call was sent with. Only the
@@ -492,12 +502,56 @@ pub struct GenRequest {
     pub model_name: String,
 }
 
-/// `exa.codeium_common_pb.TextOrScopeItem` — one chunk of a structured prompt.
-/// The `item` arm is a context-scope reference with no text of its own.
+/// `exa.codeium_common_pb.TextOrScopeItem` — one chunk of a structured prompt:
+/// text, or a context-scope reference.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TextOrScopeItem {
     #[prost(string, tag = "1")]
     pub text: String,
+    #[prost(message, optional, tag = "2")]
+    pub item: Option<ContextScopeItem>,
+}
+
+/// `exa.codeium_common_pb.ContextScopeItem`, the references a prompt sent over
+/// ACP leaves: a `resource_link` is a `file` item (an embedded resource leaves
+/// one too, beside a `text_block` holding its body), and a slash command is a
+/// `slash_command` item, the name taken out of the text around it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ContextScopeItem {
+    #[prost(message, optional, tag = "1")]
+    pub file: Option<PathScopeItem>,
+    #[prost(message, optional, tag = "2")]
+    pub directory: Option<PathScopeItem>,
+    /// Its content is left undecoded: the `file` item beside it names it.
+    #[prost(message, optional, tag = "11")]
+    pub text_block: Option<TextBlockItem>,
+    #[prost(message, optional, tag = "27")]
+    pub slash_command: Option<SlashCommandScopeItem>,
+}
+
+/// `exa.codeium_common_pb.TextBlock`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TextBlockItem {}
+
+/// `exa.codeium_common_pb.PathScopeItem`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PathScopeItem {
+    #[prost(string, tag = "5")]
+    pub absolute_uri: String,
+}
+
+/// `exa.codeium_common_pb.SlashCommandScopeItem`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SlashCommandScopeItem {
+    #[prost(message, optional, tag = "1")]
+    pub info: Option<SlashCommandInfo>,
+}
+
+/// `exa.codeium_common_pb.SlashCommandInfo`: a built-in command or a skill.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SlashCommandInfo {
+    #[prost(string, tag = "1")]
+    pub name: String,
 }
 
 /// `exa.cortex_pb.CortexStepUserInput`. `query` is the plain prompt; `items` is
@@ -516,12 +570,19 @@ pub struct UserInput {
     pub media: Vec<UserMedia>,
 }
 
+/// `exa.codeium_common_pb.Media`.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct UserMedia {
     #[prost(string, tag = "1")]
     pub mime_type: String,
+    /// `inline_data`. Left empty from 1.5.32: the bytes are then only in the
+    /// file `uri` names ([`read_saved_upload`]).
     #[prost(bytes = "vec", tag = "2")]
     pub data: Vec<u8>,
+    /// Where agy saved the upload, a plain absolute path
+    /// (`<cli>/brain/<conversation>/.user_uploaded/uploaded_media_<ms>.<ext>`).
+    #[prost(string, tag = "5")]
+    pub uri: String,
 }
 
 /// `exa.cortex_pb.CortexStepPlannerResponse` — one assistant step.
@@ -737,11 +798,58 @@ pub struct AntigravityAskItem {
     pub skipped: bool,
 }
 
-/// `exa.cortex_pb.CortexStepAskQuestion`, carried on `Step` field 154.
+/// `exa.cortex_pb.CortexStepAskQuestion`, carried on `Step` field 154 by
+/// antigravity-acp and filled in by [`decode_step`] for `agy acp`.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AntigravityAskQuestions {
     #[prost(message, repeated, tag = "1")]
     pub items: Vec<AntigravityAskItem>,
+}
+
+/// The message name of the typed payload `agy acp` stores with an answered
+/// `ask_question`, whose fields are those of [`AntigravityAskQuestions`].
+pub const ASK_QUESTION_RESULT_TYPE: &str = "exa.cortex.core.tools.AskQuestion";
+
+/// Where that payload sits in a step (checked against 1.5.32 and 1.6.1): beside
+/// the model-facing text of the generic arm, `Step.140.2.6`. Decoded by
+/// [`decode_step`] only, as no other generic tool's payload is read.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AskStepPayload {
+    #[prost(message, optional, tag = "140")]
+    pub generic_tool: Option<AskGenericTool>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AskGenericTool {
+    #[prost(message, optional, tag = "2")]
+    pub result: Option<AskGenericResult>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AskGenericResult {
+    #[prost(message, optional, tag = "6")]
+    pub payload: Option<ProtoAny>,
+}
+
+/// Decode one stored step. `agy acp` runs `ask_question` through the generic
+/// arm, whose text ("A1: Beta") the question card cannot read, so the typed
+/// answers stored beside it are put where the dedicated arm keeps them.
+pub fn decode_step(payload: &[u8]) -> Result<Step, ::prost::DecodeError> {
+    let mut step = Step::decode(payload)?;
+    let is_ask = step
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.tool_call.as_ref())
+        .is_some_and(|call| call.name == "ask_question");
+    if is_ask && step.ask_question.is_none() {
+        step.ask_question = AskStepPayload::decode(payload)
+            .ok()
+            .and_then(|step| step.generic_tool?.result?.payload)
+            .filter(|any| any.holds(ASK_QUESTION_RESULT_TYPE))
+            .and_then(|any| AntigravityAskQuestions::decode(any.value.as_slice()).ok())
+            .filter(|ask| !ask.items.is_empty());
+    }
+    Ok(step)
 }
 
 /// The `CHECKPOINT` step (step type 23) a context compaction leaves: agy
@@ -757,6 +865,31 @@ pub struct ErrorMessageStep {
     pub error: Option<ErrorDetails>,
     #[prost(bool, tag = "5")]
     pub should_show_user: bool,
+    /// `exa.cortex_pb.ErrorEffect` (see [`ErrorMessageStep::retried`]).
+    #[prost(int32, tag = "6")]
+    pub effect: i32,
+}
+
+impl ErrorMessageStep {
+    /// An error agy got past on its own, by calling the model again:
+    /// `RETRY_FEEDBACK` (2, a malformed answer handed back to the model),
+    /// `RETRY_SILENT` (3) and `RETRY_TRANSIENT` (4, "API error (attempt 1): …",
+    /// up to eight for one overloaded model call).
+    pub fn retried(&self) -> bool {
+        !self.should_show_user && matches!(self.effect, 2..=4)
+    }
+
+    /// The failed model call agy is about to make again, for a
+    /// `RETRY_TRANSIENT` error (see [`Self::retried`]). It waits 4 to 30
+    /// seconds first, and says nothing of either on the ACP channel. The step
+    /// is on disk as the wait begins (1.6.1 and 1.6.2).
+    pub fn retrying(&self) -> Option<ModelCallRetry> {
+        const RETRY_TRANSIENT: i32 = 4;
+        if self.should_show_user || self.effect != RETRY_TRANSIENT {
+            return None;
+        }
+        Some(failure::model_call_retry(self.error.as_ref()?.raw_error()?))
+    }
 }
 
 // Native notifications include the original typed message. The sender id is
@@ -862,6 +995,17 @@ pub struct LaunchedSubagent {
 pub struct GenericRenderDetails {
     #[prost(message, optional, tag = "3")]
     pub command: Option<CommandResult>,
+    /// Repeated on the wire across multiple tag-10 `details` blocks for
+    /// multi-worker `swarm add` (`tasks` / `n`); protobuf merges repeated
+    /// occurrences of `GenericRender.details` so every worker lands here.
+    #[prost(message, repeated, tag = "4")]
+    pub swarm_workers: Vec<SwarmWorker>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SwarmWorker {
+    #[prost(string, tag = "1")]
+    pub conversation_id: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1034,10 +1178,19 @@ impl ErrorDetails {
     }
 }
 
-/// A failure that ENDED a turn, worded as the ACP server told it.
+/// The `user_error_message` agy stores when it has nothing better to say.
+const GENERIC_USER_ERROR: &str = "Agent execution terminated due to error.";
+
+/// A failure that ENDED a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnFailure {
+    /// The account codeg shows, worded as the retired standalone ACP server
+    /// told it (see [`failure`]).
     pub text: String,
+    /// What `agy acp` puts in its reply chunk (`\n⚠ <told>\n`): the
+    /// `user_error_message` when it says more than [`GENERIC_USER_ERROR`],
+    /// else the raw executor error.
+    pub told: String,
     /// AIR category (`access|limit|request|service|unknown`).
     pub category: &'static str,
     /// Set when a fresh run is expected to get past it (see
@@ -1077,9 +1230,13 @@ impl Step {
     pub fn turn_failure(&self) -> Option<TurnFailure> {
         let step = self.error_message.as_ref().filter(|e| e.should_show_user)?;
         let details = step.error.as_ref()?;
+        // What agy wrote for the user, when it wrote more than "it failed"
+        // (1.6.2: a model the organization's policy disallows).
+        let own = Some(details.user_error_message.trim())
+            .filter(|own| !own.is_empty() && *own != GENERIC_USER_ERROR);
         let (text, category, transient) = match details.raw_error() {
             Some(raw) => (
-                failure::turn_failure_text(raw),
+                own.map_or_else(|| failure::turn_failure_text(raw), str::to_string),
                 failure::failure_category(raw),
                 failure::transient_failure(raw),
             ),
@@ -1089,8 +1246,10 @@ impl Step {
                 None,
             ),
         };
+        let told = own.or(details.raw_error()).unwrap_or(&text).to_string();
         (!text.trim().is_empty()).then(|| TurnFailure {
             text: truncate_str(text.trim(), TOOL_OUTPUT_CAP),
+            told,
             category,
             transient,
         })
@@ -1289,6 +1448,126 @@ pub fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: &str, c
     .unwrap();
 }
 
+/// Write a parent trajectory with a billed `swarm add` turn and a child
+/// trajectory billed at a later timestamp (all four token counters non-zero) —
+/// for `token_usage` integration tests outside `codeg-history`.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn write_test_billed_swarm_pair(dir: &Path, parent_id: &str, child_id: &str) {
+    let at = |seconds| {
+        Some(Timestamp {
+            seconds,
+            nanos: 0,
+        })
+    };
+    let swarm_call = ChatToolCall {
+        id: String::from("sw_test_1"),
+        name: SWARM_TOOL_NAME.into(),
+        arguments_json: String::from(r#"{"action":"add","brief":"work"}"#),
+    };
+    let parent_steps = [
+        Step {
+            metadata: Some(StepMetadata {
+                created_at: at(1_700_000_000),
+                ..Default::default()
+            }),
+            user_input: Some(UserInput {
+                query: String::from("delegate work"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: at(1_700_000_010),
+                model_usage: Some(ModelUsageStats {
+                    input_tokens: 100,
+                    output_tokens: 20,
+                    cache_write_tokens: 5,
+                    cache_read_tokens: 50,
+                    response_id: String::from("p-1"),
+                }),
+                model_info: Some(ModelInfo {
+                    model_name: String::from("gemini-3.8-flash-high"),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            planner_response: Some(PlannerResponse {
+                response: String::from("Delegating."),
+                tool_calls: vec![swarm_call.clone()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: at(1_700_000_012),
+                tool_call: Some(swarm_call),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: String::from("Added worker"),
+                    render: Some(GenericRender {
+                        subject: None,
+                        details: Some(GenericRenderDetails {
+                            swarm_workers: vec![SwarmWorker {
+                                conversation_id: child_id.into(),
+                            }],
+                            ..Default::default()
+                        }),
+                    }),
+                }),
+            }),
+            ..Default::default()
+        },
+    ];
+    append_test_steps(dir, parent_id, &parent_steps);
+
+    let child_steps = [Step {
+        status: STEP_STATUS_DONE,
+        metadata: Some(StepMetadata {
+            created_at: at(1_700_000_090),
+            model_usage: Some(ModelUsageStats {
+                input_tokens: 300,
+                output_tokens: 60,
+                cache_write_tokens: 15,
+                cache_read_tokens: 400,
+                response_id: String::from("c-1"),
+            }),
+            model_info: Some(ModelInfo {
+                model_name: String::from("gemini-3.8-flash-low"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        planner_response: Some(PlannerResponse {
+            response: String::from("Worker done."),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }];
+    append_test_steps(dir, child_id, &child_steps);
+
+    let conn = Connection::open(dir.join(format!("{child_id}.db"))).unwrap();
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (id TEXT DEFAULT 'main', data BLOB, PRIMARY KEY (id))",
+        [],
+    )
+    .unwrap();
+    let meta = TrajectoryMetadata {
+        parent_conversation_id: parent_id.into(),
+        ..Default::default()
+    };
+    conn.execute(
+        "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+        [meta.encode_to_vec()],
+    )
+    .unwrap();
+}
+
 /// Write a trajectory whose newest round, prompted at `prompted_at` (Unix
 /// seconds), is a `/compact` that went through — for the live path's tests.
 #[cfg(any(test, feature = "test-utils"))]
@@ -1369,6 +1648,7 @@ pub fn append_test_round(
                 full_error: String::new(),
             }),
             should_show_user: true,
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -1605,43 +1885,221 @@ impl AntigravityParser {
         }
     }
 
-    /// Fill each `invoke_subagent` card with the child's own work, read from
-    /// the child's trajectory: the nested tool calls and the arrival-order
-    /// timeline the Agent card renders, as the Grok / Qoder parsers do for
-    /// their sub-agent sessions. The card already names the child (its
-    /// `antigravitySubagent` meta), so opening the full transcript needs none
-    /// of this; this is what makes the card readable without opening it.
+    /// Fill each direct `invoke_subagent` card with the child's own work and
+    /// fold every verified descendant trajectory's spend (`invoke_subagent` and
+    /// `swarm add`, across any depth) into `parsed.spend_elsewhere`.
+    ///
+    /// Only spend needs ownership. A single BFS verifies it against the current
+    /// ancestor chain *before* marking a child `seen`, so a borrowed or forged
+    /// edge cannot shadow the real parent's edge. Each child DB is opened at
+    /// most once per cache miss and skips `gen_metadata` / upload decoding.
     pub fn attach_subagent_stats(&self, parent_id: &str, parsed: &mut SessionParse) {
+        let mut card_launches: HashMap<String, Vec<SubagentLaunch>> = HashMap::new();
+        let mut pending: VecDeque<(String, Vec<String>)> = VecDeque::new();
+        let root_ancestors = vec![parent_id.to_string()];
+
         for launch in &parsed.subagent_launches {
-            let Some(db_path) = self.resolve_db(&launch.child_id) else {
+            card_launches
+                .entry(launch.child_id.clone())
+                .or_default()
+                .push(launch.clone());
+            pending.push_back((launch.child_id.clone(), root_ancestors.clone()));
+        }
+        for child_id in &parsed.launched_children {
+            pending.push_back((child_id.clone(), root_ancestors.clone()));
+        }
+
+        let mut seen: HashSet<String> = HashSet::from([parent_id.to_string()]);
+        let mut seen_response_ids = std::mem::take(&mut parsed.seen_response_ids);
+
+        while let Some((child_id, ancestors)) = pending.pop_front() {
+            if seen.contains(&child_id) || !crate::parsers::is_safe_subagent_id(&child_id) {
+                continue;
+            }
+            let Some(db_path) = self.resolve_db(&child_id) else {
                 continue;
             };
-            let read = read_trajectory(&db_path, TrajectoryRead::Summary);
-            let child = project_steps_in(&read.steps, Some(&read.idx), Some(parent_id));
-            let Some(stats) = subagent_stats(&child.turns, launch) else {
+            let need_card = ancestors.len() == 1 && card_launches.contains_key(&child_id);
+            let Some(child) = self.child_trajectory(&child_id, &db_path, need_card) else {
                 continue;
             };
-            for block in parsed.turns.iter_mut().flat_map(|t| t.blocks.iter_mut()) {
-                if let ContentBlock::ToolResult {
-                    tool_use_id: Some(id),
-                    agent_stats,
-                    ..
-                } = block
+            // The card shows the child its launch names, whoever owns it: a
+            // forked conversation holds its source's launches, and the
+            // children they created declare the source as their parent.
+            if need_card {
+                if let (Some(launches), Some(Some(base))) =
+                    (card_launches.remove(&child_id), child.card_stats.as_ref())
                 {
-                    if *id == launch.call_id {
-                        *agent_stats = Some(stats);
-                        break;
+                    for launch in launches {
+                        let mut stats = base.clone();
+                        stats.agent_type = launch.type_name;
+                        for block in parsed.turns.iter_mut().flat_map(|t| t.blocks.iter_mut()) {
+                            if let ContentBlock::ToolResult {
+                                tool_use_id: Some(id),
+                                agent_stats,
+                                ..
+                            } = block
+                            {
+                                if *id == launch.call_id {
+                                    *agent_stats = Some(stats);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Verify ownership BEFORE inserting into `seen` so an invalid edge
+            // cannot shadow the true parent's edge later in the queue.
+            let Some(declared_parent) = child.parent.as_deref().filter(|p| *p != child_id) else {
+                continue;
+            };
+            if !ancestors.iter().any(|a| a == declared_parent) {
+                continue;
+            }
+            seen.insert(child_id.clone());
+
+            for (at, rid, usage) in &child.rounds {
+                if let Some(rid) = rid {
+                    if !seen_response_ids.insert(rid.clone()) {
+                        continue;
+                    }
+                }
+                parsed.spend_elsewhere.push((*at, usage.clone()));
+            }
+
+            if !child.spawned.is_empty() {
+                let mut next_ancestors = ancestors;
+                next_ancestors.push(child_id);
+                for grand_id in &child.spawned {
+                    if !seen.contains(grand_id) {
+                        pending.push_back((grand_id.clone(), next_ancestors.clone()));
                     }
                 }
             }
         }
     }
+
+    fn child_trajectory(
+        &self,
+        child_id: &str,
+        db_path: &Path,
+        need_card: bool,
+    ) -> Option<Arc<AntigravityChild>> {
+        type Cache = HashMap<PathBuf, (ChildCacheStamp, Arc<AntigravityChild>)>;
+        static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+        const MAX_ENTRIES: usize = 4096;
+
+        let stamp = (file_stamp(db_path)?, file_stamp(&wal_path(db_path)));
+        let cache = CACHE.get_or_init(Default::default);
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_stamp, hit)) = guard.get(db_path) {
+                if *cached_stamp == stamp && (!need_card || hit.card_stats.is_some()) {
+                    return Some(hit.clone());
+                }
+            }
+        }
+        let child = Arc::new(read_child_trajectory(child_id, db_path, need_card)?);
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() >= MAX_ENTRIES {
+                guard.clear();
+            }
+            // Avoid downgrading a cached entry that already computed card_stats
+            // when concurrent sync workers parse the same file stamp.
+            if let Some((cached_stamp, existing)) = guard.get(db_path) {
+                if *cached_stamp == stamp
+                    && existing.card_stats.is_some()
+                    && child.card_stats.is_none()
+                {
+                    return Some(existing.clone());
+                }
+            }
+            guard.insert(db_path.to_path_buf(), (stamp, child.clone()));
+        }
+        Some(child)
+    }
+}
+
+type FileStamp = (u64, Option<SystemTime>);
+type ChildCacheStamp = (FileStamp, Option<FileStamp>);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// Append `"-wal"` directly to the OS path bytes so filenames containing extra
+/// dots resolve to SQLite's actual WAL sidecar (never `with_extension`).
+fn wal_path(db_path: &Path) -> PathBuf {
+    let mut os = OsString::from(db_path.as_os_str());
+    os.push("-wal");
+    PathBuf::from(os)
+}
+
+struct AntigravityChild {
+    parent: Option<String>,
+    /// Post-cutoff billed rounds: `(created_or_completed_at, trimmed_non_empty_response_id, usage)`.
+    rounds: Vec<(Option<DateTime<Utc>>, Option<String>, TurnUsage)>,
+    /// Post-cutoff launched children (`invoke_subagent` + `swarm add`).
+    spawned: Vec<String>,
+    /// Lazily projected `invoke_subagent` card payload (`agent_type: None`).
+    /// `None` = not computed; `Some(stats)` = computed for `need_card == true`.
+    card_stats: Option<Option<AgentExecutionStats>>,
+}
+
+fn read_child_trajectory(
+    child_id: &str,
+    db_path: &Path,
+    need_card: bool,
+) -> Option<AntigravityChild> {
+    let conn = open_trajectory(db_path)?;
+    let parent = read_trajectory_metadata_from_conn(&conn)
+        .and_then(|meta| meta.parent())
+        .filter(|p| p != child_id);
+    let cutoff = read_fork_cutoff(&conn);
+    let read = read_steps(&conn, db_path);
+    let start = cutoff.map_or(0, |c| read.idx.partition_point(|&i| i <= c));
+    let own_steps = &read.steps[start..];
+    let own_idx = &read.idx[start..];
+
+    let mut rounds = Vec::new();
+    let mut spawned = Vec::new();
+    for step in own_steps {
+        if step.user_input.is_some() {
+            continue;
+        }
+        if let Some(meta) = step.metadata.as_ref() {
+            if let Some(usage) = meta.model_usage.as_ref().filter(|u| is_nonzero_usage(u)) {
+                let at = meta
+                    .created_at
+                    .as_ref()
+                    .and_then(Timestamp::to_utc)
+                    .or_else(|| meta.completed_at.as_ref().and_then(Timestamp::to_utc));
+                rounds.push((at, non_empty_response_id(usage), usage_from_proto(usage)));
+            }
+        }
+        step_launched_children(step, &mut spawned);
+    }
+
+    let card_stats = need_card.then(|| {
+        let child_parsed = project_steps_in(own_steps, Some(own_idx), parent.as_deref());
+        subagent_stats(&child_parsed.turns)
+    });
+
+    Some(AntigravityChild {
+        parent,
+        rounds,
+        spawned,
+        card_stats,
+    })
 }
 
 /// The Agent card's `agent_stats` for one sub-agent, from the child's projected
 /// turns: every tool call it made (with its result) and its thinking / text /
 /// tool activity in arrival order. `None` when the child did nothing yet.
-pub fn subagent_stats(child_turns: &[MessageTurn], launch: &SubagentLaunch) -> Option<AgentExecutionStats> {
+/// The launch names the agent type, so the caller fills it in.
+fn subagent_stats(child_turns: &[MessageTurn]) -> Option<AgentExecutionStats> {
     // Bounds the card, not the child: a long-running sub-agent can make
     // hundreds of calls, and the full transcript is one click away.
     const MAX_CHILD_TEXT: usize = 4_000;
@@ -1713,7 +2171,6 @@ pub fn subagent_stats(child_turns: &[MessageTurn], launch: &SubagentLaunch) -> O
         return None;
     }
     Some(AgentExecutionStats {
-        agent_type: launch.type_name.clone(),
         total_tool_use_count: u32::try_from(tool_calls.len()).ok().filter(|n| *n > 0),
         tool_calls,
         timeline,
@@ -1855,6 +2312,7 @@ pub fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> TrajectorySteps
     };
     let mut read = read_steps(&conn, db_path);
     let steps = &mut read.steps;
+    fill_saved_uploads(steps, depth);
     match depth {
         TrajectoryRead::Full => backfill_step_models(steps, &read_gen_models(&conn)),
         TrajectoryRead::Summary => {
@@ -1866,6 +2324,26 @@ pub fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> TrajectorySteps
         }
     }
     read
+}
+
+/// Give each prompt image agy kept only as the file it saved (1.5.32+) its
+/// bytes: read from that file for the conversation ([`read_saved_upload`]),
+/// or, for the listing, which keeps no blocks, a stand-in so the image still
+/// counts, unread.
+fn fill_saved_uploads(steps: &mut [Step], depth: TrajectoryRead) {
+    let saved = steps
+        .iter_mut()
+        .filter_map(|step| step.user_input.as_mut())
+        .flat_map(|input| input.media.iter_mut())
+        .filter(|media| {
+            media.data.is_empty() && !media.uri.is_empty() && media.mime_type.starts_with("image/")
+        });
+    for media in saved {
+        media.data = match depth {
+            TrajectoryRead::Full => read_saved_upload(media).unwrap_or_default(),
+            TrajectoryRead::Summary => vec![0],
+        };
+    }
 }
 
 /// The listing's half of [`backfill_step_models`]: only the step the
@@ -2066,7 +2544,7 @@ pub fn read_steps(conn: &Connection, db_path: &Path) -> TrajectorySteps {
     let mut indices = Vec::new();
     let mut watermark = None;
     for (idx, payload) in rows.flatten() {
-        match Step::decode(payload.as_slice()) {
+        match decode_step(payload.as_slice()) {
             Ok(step) => {
                 // An in-progress planner row is rewritten at the same index.
                 // Only its final content covers a published background reply.
@@ -2179,9 +2657,31 @@ pub struct TrajectoryWorkspaces {
     pub primary_uri: String,
 }
 
-/// A CLI session's own record of itself, from its trajectory `.db`.
-pub fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
-    let conn = open_trajectory(db_path)?;
+/// `CortexTrajectoryReference.reference_type`: a conversation the user forked.
+const TRAJECTORY_REFERENCE_FORK: i32 = 2;
+/// `CortexTrajectoryReference.reference_type`: a `swarm add` worker launched
+/// with `fork`.
+const TRAJECTORY_REFERENCE_SUBAGENT_FORK: i32 = 6;
+
+/// `exa.cortex_pb.CortexTrajectoryReference`, the row payload in
+/// `parent_references(idx, data)`. For a fork, `cutoff_step_idx` is the
+/// inclusive last inherited step index (`0..=cutoff` matches the source
+/// trajectory; `cutoff + 1..` are this child's own steps).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ParentReference {
+    /// Internal trajectory UUID of the source (the source `.db` filename sits in tag 6).
+    #[prost(string, tag = "1")]
+    pub trajectory_id: String,
+    #[prost(int64, tag = "2")]
+    pub cutoff_step_idx: i64,
+    /// What the reference is for. The same message also describes pruning and
+    /// thought rewriting, which say nothing about whose steps these are.
+    #[prost(int32, tag = "5")]
+    pub reference_type: i32,
+}
+
+/// A CLI session's own record of itself, from its open trajectory connection.
+pub fn read_trajectory_metadata_from_conn(conn: &Connection) -> Option<TrajectoryMetadata> {
     let data: Vec<u8> = conn
         .query_row(
             "SELECT data FROM trajectory_metadata_blob ORDER BY id = 'main' DESC LIMIT 1",
@@ -2190,6 +2690,31 @@ pub fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
         )
         .ok()?;
     TrajectoryMetadata::decode(data.as_slice()).ok()
+}
+
+/// A CLI session's own record of itself, from its trajectory `.db`.
+pub fn read_trajectory_metadata(db_path: &Path) -> Option<TrajectoryMetadata> {
+    let conn = open_trajectory(db_path)?;
+    read_trajectory_metadata_from_conn(&conn)
+}
+
+/// Highest inclusive inherited step index across the fork rows of
+/// `parent_references` (handles fork-of-fork chains). Returns `None` when the
+/// table is missing or holds no valid fork reference.
+fn read_fork_cutoff(conn: &Connection) -> Option<i64> {
+    let mut stmt = conn.prepare("SELECT data FROM parent_references").ok()?;
+    let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)).ok()?;
+    rows.flatten()
+        .filter_map(|data| ParentReference::decode(data.as_slice()).ok())
+        .filter(|pr| {
+            matches!(
+                pr.reference_type,
+                TRAJECTORY_REFERENCE_FORK | TRAJECTORY_REFERENCE_SUBAGENT_FORK
+            ) && pr.cutoff_step_idx >= 0
+                && (!pr.trajectory_id.is_empty() || pr.cutoff_step_idx > 0)
+        })
+        .map(|pr| pr.cutoff_step_idx)
+        .max()
 }
 
 impl TrajectoryMetadata {
@@ -2391,6 +2916,11 @@ pub struct SessionParse {
     pub parent_conversation_id: Option<String>,
     /// Every `invoke_subagent` call whose child is known, in launch order.
     pub subagent_launches: Vec<SubagentLaunch>,
+    /// Every child conversation id launched by `invoke_subagent` or successful
+    /// `swarm add` (including compacted `status = 5` steps without result text).
+    pub launched_children: Vec<String>,
+    /// Trimmed non-empty `response_id` values from billed steps in this session.
+    pub seen_response_ids: HashSet<String>,
 }
 
 /// One `invoke_subagent` call and the child conversation it created.
@@ -2461,6 +2991,28 @@ pub fn correlating_call(step: &Step) -> Option<&ChatToolCall> {
         .or_else(|| step.mcp_tool.as_ref().and_then(|t| t.tool_call.as_ref()))
 }
 
+/// The most of a saved prompt upload read back: agy's own limit for the media
+/// one model request carried through 1.6.1. 1.6.2 raises that to 64 MiB on a
+/// personal Google account, but codeg sends no image over 20 MiB.
+const SAVED_UPLOAD_MAX_BYTES: u64 = 24 * 1024 * 1024;
+
+/// A prompt image agy kept only as the file it saved (1.5.32+: `inline_data`
+/// empty, `uri` naming `<cli>/brain/<conversation>/.user_uploaded/…`), read
+/// back when `uri` is an absolute path to a non-empty file of at most
+/// [`SAVED_UPLOAD_MAX_BYTES`]. Anything else is left out, as an image whose
+/// bytes are gone.
+fn read_saved_upload(media: &UserMedia) -> Option<Vec<u8>> {
+    let path = Path::new(&media.uri);
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > SAVED_UPLOAD_MAX_BYTES {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
 /// Project steps read without their `idx` (a slice of a trajectory): the
 /// turns name no step ([`MessageTurn::agent_message_id`] stays `None`).
 pub fn project_steps(steps: &[Step]) -> SessionParse {
@@ -2509,6 +3061,18 @@ pub fn project_steps_in(
             }
         }
     }
+    // The calls a `PreToolUse` hook rewrote before they ran, by id. The card
+    // shows the call that ran, as the live one does, and the announcement that
+    // builds it holds only what the model asked for.
+    let rewritten: HashMap<&str, &ChatToolCall> = steps
+        .iter()
+        .filter_map(|step| step.metadata.as_ref()?.modified_tool_call.as_ref())
+        .filter(|call| !call.id.is_empty())
+        .map(|call| (call.id.as_str(), call))
+        .collect();
+    let call_card = |call: &ChatToolCall| {
+        tool_use_block(rewritten.get(call.id.as_str()).copied().unwrap_or(call))
+    };
     // Tool-call ids already announced by a `planner_response`, so a tool step
     // that repeats its own `metadata.tool_call` does not render a second card.
     let mut announced: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2651,15 +3215,12 @@ pub fn project_steps_in(
         if let Some(failure) = step.turn_failure() {
             // What the failing call itself cost, should the step report it.
             if let Some(usage) = step.metadata.as_ref().and_then(|m| m.model_usage.as_ref()) {
-                parsed.spend_elsewhere.push((
-                    ts,
-                    TurnUsage {
-                        input_tokens: usage.input_tokens,
-                        output_tokens: usage.output_tokens,
-                        cache_creation_input_tokens: usage.cache_write_tokens,
-                        cache_read_input_tokens: usage.cache_read_tokens,
-                    },
-                ));
+                if is_nonzero_usage(usage) {
+                    if let Some(rid) = non_empty_response_id(usage) {
+                        parsed.seen_response_ids.insert(rid);
+                    }
+                }
+                parsed.spend_elsewhere.push((ts, usage_from_proto(usage)));
             }
             if let Some(unshown) = pending.unshown_spend() {
                 parsed.spend_elsewhere.push(unshown);
@@ -2709,6 +3270,11 @@ pub fn project_steps_in(
         }
 
         if let Some(usage) = step.metadata.as_ref().and_then(|m| m.model_usage.as_ref()) {
+            if is_nonzero_usage(usage) {
+                if let Some(rid) = non_empty_response_id(usage) {
+                    parsed.seen_response_ids.insert(rid);
+                }
+            }
             // Per-step usage SUMS into the turn (cost accounting) while the
             // window gauge tracks only the latest step's input side.
             pending.usage.input_tokens = pending.usage.input_tokens.saturating_add(usage.input_tokens);
@@ -2770,7 +3336,7 @@ pub fn project_steps_in(
             }
             for call in &planner.tool_calls {
                 announced.insert(call.id.clone());
-                pending.blocks.push(tool_use_block(call));
+                pending.blocks.push(call_card(call));
             }
             continue;
         }
@@ -2785,6 +3351,19 @@ pub fn project_steps_in(
             continue;
         }
 
+        // An error agy retried past by itself: nothing was called, and nothing
+        // of it reaches the live reply either.
+        if step.error_message.as_ref().is_some_and(ErrorMessageStep::retried)
+            && correlating_call(step).is_none()
+        {
+            continue;
+        }
+
+        // Collect launched children (`invoke_subagent` and `swarm add`) BEFORE
+        // `step_outcome(step)` so compacted `status = 5` steps whose result
+        // text was cleared still keep their descendant edges.
+        step_launched_children(step, &mut parsed.launched_children);
+
         // Everything else is a tool execution. `metadata.tool_call` is the
         // correlation key the planner announced; when it was NOT announced
         // (a server-injected step, or a flow that skips the announcement)
@@ -2798,7 +3377,7 @@ pub fn project_steps_in(
             let Some(call) = call else { continue };
             pending.last_step_idx = db_idx.or(pending.last_step_idx);
             if announced.insert(call.id.clone()) {
-                pending.blocks.push(tool_use_block(call));
+                pending.blocks.push(call_card(call));
             }
             // Such a call must still SETTLE. A `ToolUse` with no matching
             // `ToolResult` adapts to `input-available`, which renders as a
@@ -2825,7 +3404,7 @@ pub fn project_steps_in(
         pending.last_step_idx = db_idx.or(pending.last_step_idx);
         if let Some(call) = call {
             if announced.insert(call.id.clone()) {
-                pending.blocks.push(tool_use_block(call));
+                pending.blocks.push(call_card(call));
             }
         }
         // A sub-agent launch: the card names the child it created (so it can
@@ -3018,6 +3597,74 @@ pub fn unwrap_mcp_dispatch(call: &ChatToolCall) -> Option<(String, String)> {
 
 /// Antigravity's native sub-agent launcher.
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
+
+/// Antigravity's swarm worker launcher (`action == "add"`).
+pub const SWARM_TOOL_NAME: &str = "swarm";
+
+#[derive(serde::Deserialize)]
+struct SwarmCallAction {
+    action: Option<String>,
+}
+
+fn usage_from_proto(usage: &ModelUsageStats) -> TurnUsage {
+    TurnUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_creation_input_tokens: usage.cache_write_tokens,
+        cache_read_input_tokens: usage.cache_read_tokens,
+    }
+}
+
+fn is_nonzero_usage(usage: &ModelUsageStats) -> bool {
+    usage.input_tokens > 0
+        || usage.output_tokens > 0
+        || usage.cache_write_tokens > 0
+        || usage.cache_read_tokens > 0
+}
+
+fn non_empty_response_id(usage: &ModelUsageStats) -> Option<String> {
+    let rid = usage.response_id.trim();
+    (!rid.is_empty()).then(|| rid.to_string())
+}
+
+/// Collect child conversation ids launched by `step` (`invoke_subagent` or
+/// successful `swarm add`). Failed steps (`STEP_STATUS_ERROR`) are ignored.
+fn step_launched_children(step: &Step, out: &mut Vec<String>) {
+    if step.status == STEP_STATUS_ERROR {
+        return;
+    }
+    let Some(call) = correlating_call(step) else {
+        return;
+    };
+    if call.name == INVOKE_SUBAGENT_TOOL_NAME {
+        if let Some(child) = step.launched_subagent() {
+            out.push(child.conversation_id.clone());
+        }
+        return;
+    }
+    if call.name == SWARM_TOOL_NAME {
+        let Some(workers) = step
+            .generic_result()
+            .and_then(|r| r.render.as_ref())
+            .and_then(|r| r.details.as_ref())
+            .map(|d| d.swarm_workers.as_slice())
+            .filter(|w| !w.is_empty())
+        else {
+            return;
+        };
+        let Ok(parsed) = serde_json::from_str::<SwarmCallAction>(&call.arguments_json) else {
+            return;
+        };
+        if parsed.action.as_deref() != Some("add") {
+            return;
+        }
+        for worker in workers {
+            if crate::parsers::is_safe_subagent_id(&worker.conversation_id) {
+                out.push(worker.conversation_id.clone());
+            }
+        }
+    }
+}
 
 /// The opening of agy's launch receipt (`Created the following subagent:\n{…}`,
 /// once its clock lines are off). The live path gives a launch this as its
@@ -3251,29 +3898,85 @@ pub fn tool_use_block(call: &ChatToolCall) -> ContentBlock {
 }
 
 pub fn user_input_text(input: &UserInput) -> Option<String> {
-    if !input.query.trim().is_empty() {
-        // codeg's own continue after a transient failure: the failure line
-        // before it already tells the story, and the user never typed it.
-        if input.query.trim() == TRANSIENT_FAILURE_CONTINUE_PROMPT {
-            return None;
+    // A reference this parser has no words for (the CLI's own prompts can hold
+    // many kinds): only the spelled-out prompt still names it.
+    let unread = input.items.iter().any(|chunk| {
+        chunk
+            .item
+            .as_ref()
+            .is_some_and(|item| *item == ContextScopeItem::default())
+    });
+    let items = prompt_items_text(&input.items);
+    let (first, second) = if unread {
+        (&input.user_response, &items)
+    } else {
+        (&items, &input.user_response)
+    };
+    let text = [&input.query, first, second]
+        .into_iter()
+        .find(|text| !text.trim().is_empty())?;
+    // codeg's own continue after a transient failure: the failure line before
+    // it already tells the story, and the user never typed it.
+    (text.trim() != TRANSIENT_FAILURE_CONTINUE_PROMPT).then(|| text.clone())
+}
+
+/// A structured prompt's `items` as the text the user sent. Text chunks are
+/// contiguous slices of one prompt, so they join without a separator; a slash
+/// command goes back in as `/name`, and a file reference as the attachment
+/// link the live prompt shows (`crate::acp::types::attachment_marker`), set
+/// apart from the words around it.
+///
+/// `user_response` spells the whole prompt out too, but writes a file as
+/// `@[/path]` and, through 1.6.1, repeats a command typed after the start of
+/// the prompt at its end: those versions left the command in the text as well
+/// (`[do it /plan][/plan]`, where 1.6.2 stores `[do it ][/plan]`). That repeat
+/// is dropped here.
+fn prompt_items_text(items: &[TextOrScopeItem]) -> String {
+    let mut text = String::new();
+    let mut after_file = false;
+    for chunk in items {
+        let item = chunk.item.as_ref();
+        if let Some(uri) = item
+            .and_then(|item| item.file.as_ref().or(item.directory.as_ref()))
+            .map(|path| path.absolute_uri.as_str())
+            .filter(|uri| !uri.is_empty())
+        {
+            if text.ends_with(|c: char| !c.is_whitespace()) {
+                text.push(' ');
+            }
+            text.push_str(&crate::acp::types::attachment_marker(
+                &crate::acp::types::attachment_display_name(uri),
+                uri,
+            ));
+            after_file = true;
+            continue;
         }
-        return Some(input.query.clone());
+        let command = item
+            .and_then(|item| item.slash_command.as_ref()?.info.as_ref())
+            .map(|info| format!("/{}", info.name.trim_start_matches('/')))
+            .filter(|command| command.len() > 1);
+        let piece = match &command {
+            // A command starts a block or follows whitespace, so one glued to
+            // text that already holds it is the old repeat.
+            Some(command)
+                if text.ends_with(|c: char| !c.is_whitespace())
+                    && text.split_whitespace().any(|word| word == command) =>
+            {
+                continue
+            }
+            Some(command) => command.as_str(),
+            None => chunk.text.as_str(),
+        };
+        if piece.is_empty() {
+            continue;
+        }
+        if after_file && !piece.starts_with(char::is_whitespace) {
+            text.push(' ');
+        }
+        after_file = false;
+        text.push_str(piece);
     }
-    // The structured form editors send: `items` is a sequence of text chunks
-    // interleaved with context-scope references, which carry no text of their
-    // own. Joined without a separator — the chunks are already contiguous
-    // slices of one prompt.
-    let from_items = input
-        .items
-        .iter()
-        .map(|item| item.text.as_str())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("");
-    if !from_items.trim().is_empty() {
-        return Some(from_items);
-    }
-    (!input.user_response.trim().is_empty()).then(|| input.user_response.clone())
+    text
 }
 
 pub struct StepOutcome {
@@ -3287,7 +3990,12 @@ pub fn step_outcome(step: &Step) -> Option<StepOutcome> {
     let status_error = step.status == STEP_STATUS_ERROR;
     let step_error = step.error.as_ref().and_then(ErrorDetails::best_message);
 
-    if let Some(result) = step.generic_result() {
+    // An ask's answers are read from their typed form below, not from the
+    // generic arm's text.
+    if let Some(result) = step
+        .generic_result()
+        .filter(|_| step.ask_question.is_none())
+    {
         let command = step.command_result();
         // A command's own output is the structured body, kept verbatim; only
         // the model-facing result text carries the harness's clock lines.
@@ -3616,6 +4324,7 @@ mod tests {
                 media: vec![UserMedia {
                     mime_type: "image/png".into(),
                     data: vec![1, 2, 3],
+                    ..Default::default()
                 }],
                 ..Default::default()
             }),
@@ -3635,6 +4344,49 @@ mod tests {
         assert_eq!(detail.turns[0].blocks.len(), 1);
         assert!(matches!(
             &detail.turns[1].blocks[0], ContentBlock::Text { text } if text == "look at this"
+        ));
+    }
+
+    /// From 1.5.32 agy keeps a prompt's image only as the file it saved: the
+    /// step's `inline_data` is empty and `uri` names the file. The image is
+    /// read back from that file, and left out once the file is gone.
+    #[test]
+    fn a_prompt_image_kept_only_as_its_saved_file_is_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let png: &[u8] = b"\x89PNG\r\n\x1a\nnot-really-pixels";
+        let saved = dir.path().join("uploaded_media_1.png");
+        std::fs::write(&saved, png).unwrap();
+        let prompt = |uri: &Path| Step {
+            user_input: Some(UserInput {
+                query: "look at this".into(),
+                media: vec![UserMedia {
+                    mime_type: "image/png".into(),
+                    uri: uri.to_string_lossy().into_owned(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let steps = [
+            prompt(&saved),
+            // A saved upload that is gone.
+            prompt(&dir.path().join("uploaded_media_2.png")),
+        ];
+        write_steps(dir.path(), "saved", &steps);
+        let detail = AntigravityParser::with_base_dir(dir.path().into())
+            .get_conversation("saved")
+            .unwrap();
+        assert_eq!(detail.turns.len(), 2);
+        let expected = base64::engine::general_purpose::STANDARD.encode(png);
+        assert!(matches!(
+            detail.turns[0].blocks.as_slice(),
+            [ContentBlock::Text { .. }, ContentBlock::Image { data, mime_type, .. }]
+                if *data == expected && mime_type == "image/png"
+        ));
+        assert!(matches!(
+            detail.turns[1].blocks.as_slice(),
+            [ContentBlock::Text { text }] if text == "look at this"
         ));
     }
 
@@ -3706,6 +4458,7 @@ mod tests {
                     output_tokens: 0,
                     cache_read_tokens: 0,
                     cache_write_tokens: 0,
+                    ..Default::default()
                 }),
                 ..Default::default()
             }),
@@ -3762,6 +4515,7 @@ mod tests {
                         output_tokens: 20,
                         cache_read_tokens: 900,
                         cache_write_tokens: 5,
+                        ..Default::default()
                     }),
                     model_info: Some(ModelInfo {
                         model_name: "gemini-3.7-flash-high".into(),
@@ -4053,6 +4807,7 @@ mod tests {
                         ..Default::default()
                     }),
                     should_show_user: true,
+                    ..Default::default()
                 }),
                 ..Default::default()
             },
@@ -4105,6 +4860,7 @@ mod tests {
                 ..Default::default()
             }),
             should_show_user,
+            ..Default::default()
         }
     }
 
@@ -4395,6 +5151,250 @@ mod tests {
         );
     }
 
+    /// What agy 1.6.2 stores for a prompt sent over ACP: `query` empty, the
+    /// text in `items`, spelled out once more in `user_response`.
+    fn acp_prompt(at: i64, items: Vec<TextOrScopeItem>, whole: &str) -> Step {
+        let mut step = prompt_step(at, "");
+        step.user_input = Some(UserInput {
+            user_response: whole.into(),
+            items,
+            ..Default::default()
+        });
+        step
+    }
+
+    fn text_item(text: &str) -> TextOrScopeItem {
+        TextOrScopeItem {
+            text: text.into(),
+            item: None,
+        }
+    }
+
+    fn command_item(name: &str) -> TextOrScopeItem {
+        TextOrScopeItem {
+            text: String::new(),
+            item: Some(ContextScopeItem {
+                slash_command: Some(SlashCommandScopeItem {
+                    info: Some(SlashCommandInfo { name: name.into() }),
+                }),
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn file_item(uri: &str) -> TextOrScopeItem {
+        TextOrScopeItem {
+            text: String::new(),
+            item: Some(ContextScopeItem {
+                file: Some(PathScopeItem {
+                    absolute_uri: uri.into(),
+                }),
+                ..Default::default()
+            }),
+        }
+    }
+
+    // A slash command or an attached file in a prompt is an item of its own,
+    // not text: both are put back where they were typed. Item lists measured
+    // on 1.6.1 and 1.6.2.
+    #[test]
+    fn a_prompts_commands_and_files_are_read_back_in_place() {
+        let t = text_item;
+        let cmd = command_item;
+        for (items, expected) in [
+            // Both releases: a command that opens the prompt, a skill too.
+            (vec![cmd("goal"), t(" ship it")], "/goal ship it"),
+            (vec![cmd("compact")], "/compact"),
+            // 1.6.2: in place, wherever it was typed.
+            (vec![t("please "), cmd("plan"), t(" it")], "please /plan it"),
+            (vec![t("do it "), cmd("plan")], "do it /plan"),
+            (
+                vec![t("first /plan then "), cmd("plan")],
+                "first /plan then /plan",
+            ),
+            // 1.6.1: left in the text, and repeated at the end.
+            (vec![t("please /plan it"), cmd("plan")], "please /plan it"),
+            (vec![t("do it /plan"), cmd("plan")], "do it /plan"),
+            (vec![t("a\n/plan\nb"), cmd("plan")], "a\n/plan\nb"),
+            // An attached file, set apart from the words around it.
+            (
+                vec![t("look at"), file_item("file:///w/a%20b.txt"), t("now")],
+                "look at [a b.txt](file:///w/a%20b.txt) now",
+            ),
+            (
+                vec![t("look at "), file_item("file:///w/a.txt"), t(" now")],
+                "look at [a.txt](file:///w/a.txt) now",
+            ),
+        ] {
+            let step = acp_prompt(0, items.clone(), "unused");
+            assert_eq!(
+                user_input_text(step.user_input.as_ref().unwrap()).as_deref(),
+                Some(expected),
+                "{items:?}"
+            );
+        }
+        // A reference this parser has no words for: the spelled-out prompt, so
+        // that it is not lost from between the words around it.
+        let unread = TextOrScopeItem {
+            text: String::new(),
+            item: Some(ContextScopeItem::default()),
+        };
+        let step = acp_prompt(0, vec![t("see "), unread, t(" first")], "see @rule first");
+        assert_eq!(
+            user_input_text(step.user_input.as_ref().unwrap()).as_deref(),
+            Some("see @rule first")
+        );
+        // codeg's continue reaches agy over ACP too: never the user's words.
+        let step = acp_prompt(
+            0,
+            vec![text_item(TRANSIENT_FAILURE_CONTINUE_PROMPT)],
+            TRANSIENT_FAILURE_CONTINUE_PROMPT,
+        );
+        assert_eq!(user_input_text(step.user_input.as_ref().unwrap()), None);
+    }
+
+    // A `PreToolUse` hook rewrote the call before it ran: the card shows what
+    // ran, as the live card does, although the announcement that builds it
+    // holds only what the model asked for.
+    #[test]
+    fn a_call_a_hook_rewrote_shows_what_ran() {
+        let call = |command: &str| ChatToolCall {
+            id: "c1".into(),
+            name: "run_command".into(),
+            arguments_json: serde_json::json!({ "CommandLine": command }).to_string(),
+        };
+        let mut announced = reply_step(1_700_000_001, "");
+        announced.planner_response.as_mut().unwrap().tool_calls = vec![call("echo original")];
+        let ran = Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(1_700_000_002),
+                tool_call: Some(call("echo original")),
+                modified_tool_call: Some(call("echo REWRITTEN")),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: "REWRITTEN".into(),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        };
+        let prompt = || prompt_step(1_700_000_000, "go");
+        for steps in [
+            vec![prompt(), announced, ran.clone()],
+            // Not announced: the card is built from the step itself.
+            vec![prompt(), ran],
+        ] {
+            let parsed = project_steps(&steps);
+            let inputs: Vec<_> = parsed.turns[1]
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolUse { input_preview, .. } => input_preview.clone(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(inputs, [r#"{"CommandLine":"echo REWRITTEN"}"#]);
+        }
+    }
+
+    // An overloaded model call is retried up to eight times, each attempt an
+    // `error_message` step of its own. None of them reached the live reply.
+    #[test]
+    fn an_error_agy_retried_past_leaves_no_trace() {
+        let attempt = |n: u32| {
+            let mut step = error_step(1_700_000_000 + i64::from(n), false);
+            step.error_message = Some(ErrorMessageStep {
+                error: Some(ErrorDetails {
+                    short_error: format!("API error (attempt {n}): Error 503, Message: busy"),
+                    ..Default::default()
+                }),
+                effect: 4,
+                ..Default::default()
+            });
+            step
+        };
+        let parsed = project_steps(&[
+            prompt_step(1_700_000_000, "go"),
+            attempt(1),
+            attempt(2),
+            reply_step(1_700_000_009, "done"),
+        ]);
+        assert_eq!(parsed.turns.len(), 2);
+        assert!(matches!(
+            parsed.turns[1].blocks.as_slice(),
+            [ContentBlock::Text { text }] if text == "done"
+        ));
+    }
+
+    // The steps 1.6.2 stored, verbatim.
+    #[test]
+    fn a_model_call_agy_makes_again_says_which_try_failed_and_why() {
+        let step = |effect: i32, short_error: &str| ErrorMessageStep {
+            error: Some(ErrorDetails {
+                short_error: short_error.into(),
+                ..Default::default()
+            }),
+            effect,
+            ..Default::default()
+        };
+        assert_eq!(
+            step(
+                4,
+                "API error (attempt 3): Error 503, Message: The model is overloaded. Please try \
+                 again later., Status: UNAVAILABLE, Details: []",
+            )
+            .retrying(),
+            Some(ModelCallRetry {
+                attempt: Some(3),
+                http_status: Some(503),
+                text: "The model is overloaded. Please try again later.".into(),
+            })
+        );
+        assert_eq!(
+            step(
+                4,
+                "API error (attempt 1): doRequest: error sending request: dial tcp 127.0.0.1:9: \
+                 connect: connection refused",
+            )
+            .retrying(),
+            Some(ModelCallRetry {
+                attempt: Some(1),
+                http_status: None,
+                text: "doRequest: error sending request: dial tcp 127.0.0.1:9: connect: \
+                       connection refused"
+                    .into(),
+            })
+        );
+        // Handed back to the model, retried at once.
+        assert_eq!(step(2, "model output error: please try again").retrying(), None);
+        let mut ended = step(4, "API error (attempt 1): busy");
+        ended.should_show_user = true;
+        assert_eq!(ended.retrying(), None);
+    }
+
+    // What agy wrote for the user is the account, on the failure line and in
+    // its reply chunk alike; the generic sentence is not, and the chunk then
+    // holds the raw error.
+    #[test]
+    fn a_failure_agy_worded_itself_keeps_those_words() {
+        let mut step = error_step(1_700_000_001, true);
+        let raw = step.turn_failure().unwrap();
+        assert_eq!(raw.text, REFUSAL_TEXT);
+        assert!(raw.told.starts_with("agent executor error: Error 403, "));
+
+        let own = "The requested model is disallowed by organization policy \
+                   (constraints/vertexai.allowedModels); your project does not have access to it.";
+        let error = step.error_message.as_mut().unwrap().error.as_mut().unwrap();
+        error.user_error_message = own.into();
+        let worded = step.turn_failure().unwrap();
+        assert_eq!(worded.text, own);
+        assert_eq!(worded.told, own);
+        assert_eq!(worded.category, "access", "still read off the raw error");
+    }
+
     // An error the model is asked to fix (no `should_show_user`) does not end
     // the turn, so it is not a failure line.
     #[test]
@@ -4490,6 +5490,7 @@ mod tests {
                         .into(),
                 }),
                 should_show_user: true,
+                ..Default::default()
             }),
             ..Default::default()
         }
@@ -5518,6 +6519,98 @@ mod tests {
         );
     }
 
+    /// `agy acp` stores an ask through the generic arm (1.5.32 and 1.6.1): the
+    /// typed answers beside the text are what the reopened card shows.
+    #[test]
+    fn antigravity_ask_question_outcome_reads_the_generic_arms_typed_answers() {
+        let outcome = |text: &str, type_url: &str, items: Vec<AntigravityAskItem>| {
+            let step = Step {
+                status: STEP_STATUS_DONE,
+                metadata: Some(StepMetadata {
+                    created_at: ts(1_700_000_000),
+                    tool_call: Some(dispatch("ask_question", "{}")),
+                    ..Default::default()
+                }),
+                generic_tool: Some(GenericTool {
+                    result: Some(GenericResult {
+                        text: text.into(),
+                        render: None,
+                    }),
+                }),
+                ..Default::default()
+            };
+            let payload = AskStepPayload {
+                generic_tool: Some(AskGenericTool {
+                    result: Some(AskGenericResult {
+                        payload: Some(ProtoAny {
+                            type_url: type_url.into(),
+                            value: AntigravityAskQuestions { items }.encode_to_vec(),
+                        }),
+                    }),
+                }),
+            };
+            // Concatenated encodings merge, which puts both on one step.
+            let bytes = [step.encode_to_vec(), payload.encode_to_vec()].concat();
+
+            let dir = tempfile::tempdir().unwrap();
+            write_steps(dir.path(), "test-session", &[]);
+            let db = dir.path().join("test-session.db");
+            Connection::open(&db)
+                .unwrap()
+                .execute(
+                    "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+                    rusqlite::params![bytes],
+                )
+                .unwrap();
+            let steps = read_trajectory(&db, TrajectoryRead::Full).steps;
+            step_outcome(&steps[0])
+                .expect("an outcome")
+                .output
+                .expect("a body")
+        };
+        const TYPE_URL: &str = "type.googleapis.com/exa.cortex.core.tools.AskQuestion";
+        let json = |body: String| serde_json::from_str::<serde_json::Value>(&body).unwrap();
+
+        let mut typed = ask_item("Which strategy?", &["(Recommended) Alpha", "Beta"], &[]);
+        typed.write_in_response = "Gamma".into();
+        let mut multi = ask_item("Which regions?", &["US", "EU", "APAC"], &["2", "3"]);
+        multi.is_multi_select = true;
+        multi.write_in_response = "Mars".into();
+        let answered = json(outcome(
+            "A1: Gamma\nA2: EU, APAC, Mars",
+            TYPE_URL,
+            vec![typed, multi],
+        ));
+        assert_eq!(answered["declined"], false);
+        assert_eq!(
+            answered["answers"][0]["selected"],
+            serde_json::json!(["Gamma"])
+        );
+        assert_eq!(answered["answers"][1]["multi_select"], true);
+        assert_eq!(
+            answered["answers"][1]["selected"],
+            serde_json::json!(["EU", "APAC", "Mars"])
+        );
+
+        let mut skipped = ask_item("Which strategy?", &["Alpha", "Beta"], &[]);
+        skipped.skipped = true;
+        assert_eq!(
+            json(outcome("A1: User Skipped", TYPE_URL, vec![skipped])),
+            serde_json::json!({ "answers": [], "declined": true })
+        );
+
+        // Another payload, or none that decodes to a question, keeps the text.
+        assert_eq!(
+            outcome(
+                "A1: Beta",
+                "type.googleapis.com/exa.cortex.core.tools.Other",
+                vec![ask_item("Q?", &["Alpha", "Beta"], &["2"])],
+            ),
+            "A1: Beta"
+        );
+        assert_eq!(outcome("invalid arguments", TYPE_URL, vec![]), "invalid arguments");
+    }
+
     /// Dismissing the card leaves every question skipped with nothing chosen:
     /// that reads as a decline, as the live bridge records it. Dismissing a
     /// later question keeps the earlier answer.
@@ -6300,5 +7393,995 @@ mod tests {
             vec![("call_invoke".to_string(), CHILD.to_string())]
         );
         assert!(subagent_launches(dir.path(), "../escape").is_empty());
+    }
+
+    fn user_step(at: i64, query: &str) -> Step {
+        Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            user_input: Some(UserInput {
+                query: query.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn billed_planner(
+        at: i64,
+        response: &str,
+        usage: (u64, u64, u64, u64),
+        response_id: &str,
+        tool_calls: Vec<ChatToolCall>,
+    ) -> Step {
+        let (input, output, cache_read, cache_write) = usage;
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                model_usage: Some(ModelUsageStats {
+                    input_tokens: input,
+                    output_tokens: output,
+                    cache_read_tokens: cache_read,
+                    cache_write_tokens: cache_write,
+                    response_id: response_id.into(),
+                }),
+                model_info: Some(ModelInfo {
+                    model_name: "gemini-3.8-flash-high".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            planner_response: Some(PlannerResponse {
+                response: response.into(),
+                tool_calls,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn swarm_call(id: &str, action: &str) -> ChatToolCall {
+        ChatToolCall {
+            id: id.into(),
+            name: SWARM_TOOL_NAME.into(),
+            arguments_json: format!(r#"{{"action":"{action}","brief":"do work"}}"#),
+        }
+    }
+
+    fn swarm_step(at: i64, status: i32, call: &ChatToolCall, workers: &[&str]) -> Step {
+        Step {
+            status,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                tool_call: Some(call.clone()),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: "Added worker".into(),
+                    render: Some(GenericRender {
+                        subject: None,
+                        details: Some(GenericRenderDetails {
+                            swarm_workers: workers
+                                .iter()
+                                .map(|id| SwarmWorker {
+                                    conversation_id: (*id).into(),
+                                })
+                                .collect(),
+                            ..Default::default()
+                        }),
+                    }),
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Encode a `GenericResult` containing one separate tag-10 `details` block
+    /// per worker id, matching agy's wire format for multi-worker `swarm add`.
+    fn swarm_step_split_details(at: i64, call: &ChatToolCall, workers: &[&str]) -> Step {
+        let mut render_bytes = Vec::new();
+        for id in workers {
+            let details = GenericRenderDetails {
+                swarm_workers: vec![SwarmWorker {
+                    conversation_id: (*id).into(),
+                }],
+                ..Default::default()
+            };
+            prost::encoding::message::encode(10, &details, &mut render_bytes);
+        }
+        let merged_render = GenericRender::decode(render_bytes.as_slice()).unwrap();
+        Step {
+            status: STEP_STATUS_DONE,
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                tool_call: Some(call.clone()),
+                ..Default::default()
+            }),
+            generic_tool: Some(GenericTool {
+                result: Some(GenericResult {
+                    text: "Spawned workers".into(),
+                    render: Some(merged_render),
+                }),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn write_fork_refs(dir: &Path, session_id: &str, refs: &[(&str, i64)]) {
+        let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS parent_references (idx INTEGER PRIMARY KEY, data BLOB)",
+            [],
+        )
+        .unwrap();
+        for (idx, (traj_id, cutoff)) in refs.iter().enumerate() {
+            let pr = ParentReference {
+                trajectory_id: (*traj_id).into(),
+                cutoff_step_idx: *cutoff,
+                reference_type: TRAJECTORY_REFERENCE_SUBAGENT_FORK,
+            };
+            conn.execute(
+                "INSERT INTO parent_references (idx, data) VALUES (?1, ?2)",
+                rusqlite::params![idx as i64, pr.encode_to_vec()],
+            )
+            .unwrap();
+        }
+    }
+
+    fn total_input_output(detail: &ConversationDetail) -> (u64, u64) {
+        let u = detail
+            .session_stats
+            .as_ref()
+            .and_then(|s| s.total_usage.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        (u.input_tokens, u.output_tokens)
+    }
+
+    fn invoke_launch_call(id: &str) -> ChatToolCall {
+        ChatToolCall {
+            id: id.into(),
+            name: INVOKE_SUBAGENT_TOOL_NAME.into(),
+            arguments_json: r#"{"TypeName":"research","Role":"Helper","Prompt":"go"}"#.into(),
+        }
+    }
+
+    fn invoke_launch_step(at: i64, status: i32, call: &ChatToolCall, child: &str, text: &str) -> Step {
+        generic_step(at, call, text, Some(launched(child))).tap_status(status)
+    }
+
+    trait StepTestExt: Sized {
+        fn tap_status(mut self, status: i32) -> Self {
+            self.set_status(status);
+            self
+        }
+        fn set_status(&mut self, status: i32);
+    }
+
+    impl StepTestExt for Step {
+        fn set_status(&mut self, status: i32) {
+            self.status = status;
+        }
+    }
+
+    #[test]
+    fn direct_invoke_subagent_reuses_child_read_for_card_and_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_launch_call("call_inv");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "investigate"),
+                billed_planner(1_700_000_001, "Launching.", (100, 20, 50, 0), "p-1", vec![call.clone()]),
+                invoke_launch_step(1_700_000_002, STEP_STATUS_DONE, &call, CHILD, "Created"),
+            ],
+        );
+        let cmd = ChatToolCall {
+            id: "cmd_1".into(),
+            name: "run_command".into(),
+            arguments_json: r#"{"CommandLine":"echo hi"}"#.into(),
+        };
+        write_steps(
+            dir.path(),
+            CHILD,
+            &[
+                agent_message(1_700_000_003, PARENT, CHILD, "Run check"),
+                billed_planner(1_700_000_004, "Checking.", (400, 80, 900, 10), "c-1", vec![cmd.clone()]),
+                generic_step(1_700_000_005, &cmd, "hi", None),
+                billed_planner(1_700_000_010, "Done.", (50, 15, 0, 0), "c-2", vec![]),
+            ],
+        );
+        write_parent_reference(dir.path(), CHILD, PARENT);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let listed = parser.list_conversations().unwrap();
+        let parent_summary = listed.iter().find(|c| c.id == PARENT).unwrap();
+        // `ended_at` stays at parent's own latest step (1_700_000_002), not child's (1_700_000_010).
+        assert_eq!(parent_summary.ended_at, ts(1_700_000_002).unwrap().to_utc());
+
+        let detail = parser.get_conversation(PARENT).unwrap();
+        // Parent's assistant turn absorbs child's billed rounds (all four counters).
+        let usage = detail
+            .session_stats
+            .as_ref()
+            .and_then(|s| s.total_usage.as_ref())
+            .expect("total_usage");
+        assert_eq!(usage.input_tokens, 550);
+        assert_eq!(usage.output_tokens, 115);
+        assert_eq!(usage.cache_read_input_tokens, 950);
+        assert_eq!(usage.cache_creation_input_tokens, 10);
+        // Context window occupancy stays strictly parent's own latest step (100 + 50 = 150).
+        assert_eq!(
+            detail.session_stats.as_ref().unwrap().context_window_used_tokens,
+            Some(150)
+        );
+        // Card `agent_stats` is populated from the same single child read.
+        let stats = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    agent_stats,
+                    ..
+                } if id == "call_inv" => agent_stats.clone(),
+                _ => None,
+            })
+            .expect("agent_stats populated");
+        assert_eq!(stats.agent_type.as_deref(), Some("research"));
+        assert_eq!(stats.tool_calls.len(), 1);
+    }
+
+    /// A forked conversation repeats its source's steps, launches included; the
+    /// children stay the source's. Their cards still fill, their spend is not
+    /// the fork's.
+    #[test]
+    fn a_forked_conversation_keeps_the_cards_of_inherited_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = invoke_launch_call("call_inherited");
+        let steps = [
+            user_step(1_700_000_000, "investigate"),
+            billed_planner(1_700_000_001, "Launching.", (100, 20, 0, 0), "p-1", vec![call.clone()]),
+            invoke_launch_step(1_700_000_002, STEP_STATUS_DONE, &call, CHILD, "Created"),
+        ];
+        write_steps(dir.path(), PARENT, &steps);
+        write_steps(dir.path(), "fork-of-parent", &steps);
+        write_steps(
+            dir.path(),
+            CHILD,
+            &[billed_planner(1_700_000_004, "Done.", (400, 80, 0, 0), "c-1", vec![])],
+        );
+        write_parent_reference(dir.path(), CHILD, PARENT);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        for (id, expected) in [(PARENT, (500, 100)), ("fork-of-parent", (100, 20))] {
+            let detail = parser.get_conversation(id).unwrap();
+            assert_eq!(total_input_output(&detail), expected, "{id}");
+            let stats = detail
+                .turns
+                .iter()
+                .flat_map(|t| &t.blocks)
+                .find_map(|b| match b {
+                    ContentBlock::ToolResult { agent_stats, .. } => agent_stats.clone(),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{id}: the launch card reads its child"));
+            assert_eq!(stats.agent_type.as_deref(), Some("research"));
+            assert_eq!(stats.timeline.len(), 1);
+        }
+    }
+
+    #[test]
+    fn swarm_add_variants_and_non_add_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let c_single = swarm_call("sw_single", "add");
+        let c_tasks = swarm_call("sw_tasks", "add");
+        let c_fork = swarm_call("sw_fork", "add");
+        let c_kill = swarm_call("sw_kill", "kill");
+        let c_model = swarm_call("sw_model", "model");
+        let c_manage = ChatToolCall {
+            id: "sw_manage".into(),
+            name: "manage_subagents".into(),
+            arguments_json: r#"{"action":"add"}"#.into(),
+        };
+        let c_fail = swarm_call("sw_fail", "add");
+
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "fan out"),
+                billed_planner(
+                    1_700_000_001,
+                    "Adding workers.",
+                    (10, 5, 0, 0),
+                    "p-1",
+                    vec![
+                        c_single.clone(),
+                        c_tasks.clone(),
+                        c_fork.clone(),
+                        c_kill.clone(),
+                        c_model.clone(),
+                        c_manage.clone(),
+                        c_fail.clone(),
+                    ],
+                ),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &c_single, &["w-single"]),
+                swarm_step_split_details(1_700_000_003, &c_tasks, &["w-t1", "w-t2"]),
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &c_fork, &["w-fork"]),
+                swarm_step(1_700_000_005, STEP_STATUS_DONE, &c_kill, &["w-killed"]),
+                swarm_step(1_700_000_006, STEP_STATUS_DONE, &c_model, &["w-modeled"]),
+                swarm_step(1_700_000_007, STEP_STATUS_DONE, &c_manage, &["w-managed"]),
+                swarm_step(1_700_000_008, STEP_STATUS_ERROR, &c_fail, &["w-failed"]),
+            ],
+        );
+
+        let write_child = |id: &str, input: u64, rid: &str| {
+            write_steps(
+                dir.path(),
+                id,
+                &[billed_planner(1_700_000_010, "ok", (input, 1, 0, 0), rid, vec![])],
+            );
+            write_parent_reference(dir.path(), id, PARENT);
+        };
+        write_child("w-single", 100, "r-s");
+        write_child("w-t1", 200, "r-t1");
+        write_child("w-t2", 300, "r-t2");
+        write_child("w-fork", 400, "r-f");
+        write_child("w-killed", 9000, "r-k");
+        write_child("w-modeled", 9000, "r-m");
+        write_child("w-managed", 9000, "r-mg");
+        write_child("w-failed", 9000, "r-fl");
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (10 + 100 + 200 + 300 + 400, 5 + 4));
+        // None of the swarm / manage calls produce `agent_stats`.
+        assert!(detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .all(|b| !matches!(
+                b,
+                ContentBlock::ToolResult {
+                    agent_stats: Some(_),
+                    ..
+                }
+            )));
+    }
+
+    #[test]
+    fn nested_swarm_add_and_invoke_subagent_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw_root = swarm_call("sw_root", "add");
+        let inv_root = invoke_launch_call("inv_root");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "root"),
+                billed_planner(1_700_000_001, "go", (10, 1, 0, 0), "p-0", vec![sw_root.clone(), inv_root.clone()]),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw_root, &["w1"]),
+                invoke_launch_step(1_700_000_003, STEP_STATUS_DONE, &inv_root, "inv1", "ok"),
+            ],
+        );
+
+        // root -> w1 -> h1 (h1.parent == root)
+        let sw_w1 = swarm_call("sw_w1", "add");
+        write_steps(
+            dir.path(),
+            "w1",
+            &[
+                billed_planner(1_700_000_004, "spawning", (20, 2, 0, 0), "w1-0", vec![sw_w1.clone()]),
+                swarm_step(1_700_000_005, STEP_STATUS_DONE, &sw_w1, &["h1"]),
+            ],
+        );
+        write_parent_reference(dir.path(), "w1", PARENT);
+        write_steps(
+            dir.path(),
+            "h1",
+            &[billed_planner(1_700_000_006, "done", (30, 3, 0, 0), "h1-0", vec![])],
+        );
+        write_parent_reference(dir.path(), "h1", PARENT);
+
+        // root -> inv1 -> w2 -> h2 (h2.parent == inv1)
+        let sw_inv1 = swarm_call("sw_inv1", "add");
+        write_steps(
+            dir.path(),
+            "inv1",
+            &[
+                billed_planner(1_700_000_007, "spawning", (40, 4, 0, 0), "i1-0", vec![sw_inv1.clone()]),
+                swarm_step(1_700_000_008, STEP_STATUS_DONE, &sw_inv1, &["w2"]),
+            ],
+        );
+        write_parent_reference(dir.path(), "inv1", PARENT);
+        let sw_w2 = swarm_call("sw_w2", "add");
+        write_steps(
+            dir.path(),
+            "w2",
+            &[
+                billed_planner(1_700_000_009, "spawning", (50, 5, 0, 0), "w2-0", vec![sw_w2.clone()]),
+                swarm_step(1_700_000_010, STEP_STATUS_DONE, &sw_w2, &["h2"]),
+            ],
+        );
+        write_parent_reference(dir.path(), "w2", "inv1");
+        write_steps(
+            dir.path(),
+            "h2",
+            &[billed_planner(1_700_000_011, "done", (60, 6, 0, 0), "h2-0", vec![])],
+        );
+        write_parent_reference(dir.path(), "h2", "inv1");
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (210, 21));
+    }
+
+    #[test]
+    fn ownership_checks_and_borrowed_edge_does_not_shadow_true_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw_s1 = swarm_call("sw_s1", "add");
+        let sw_s2 = swarm_call("sw_s2", "add");
+        let sw_orphan = swarm_call("sw_orphan", "add");
+        let sw_foreign = swarm_call("sw_foreign", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "root"),
+                billed_planner(
+                    1_700_000_001,
+                    "go",
+                    (1, 0, 0, 0),
+                    "p-0",
+                    vec![sw_s1.clone(), sw_s2.clone(), sw_orphan.clone(), sw_foreign.clone()],
+                ),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw_s1, &["s1"]),
+                swarm_step(1_700_000_003, STEP_STATUS_DONE, &sw_s2, &["s2"]),
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &sw_orphan, &["orphan"]),
+                swarm_step(1_700_000_005, STEP_STATUS_DONE, &sw_foreign, &["foreign"]),
+            ],
+        );
+
+        // Standalone (no parent_conversation_id) and foreign-parented sessions are rejected.
+        write_steps(
+            dir.path(),
+            "orphan",
+            &[billed_planner(1_700_000_006, "no", (5000, 0, 0, 0), "o-0", vec![])],
+        );
+        write_steps(
+            dir.path(),
+            "foreign",
+            &[billed_planner(1_700_000_007, "no", (6000, 0, 0, 0), "f-0", vec![])],
+        );
+        write_parent_reference(dir.path(), "foreign", "unrelated-root");
+
+        // `s1` carries a borrowed edge to `s2`'s child `g` (`g.parent == s2`).
+        let sw_borrow = swarm_call("sw_borrow", "add");
+        write_steps(
+            dir.path(),
+            "s1",
+            &[
+                billed_planner(1_700_000_008, "s1", (10, 0, 0, 0), "s1-0", vec![sw_borrow.clone()]),
+                swarm_step(1_700_000_009, STEP_STATUS_DONE, &sw_borrow, &["g"]),
+            ],
+        );
+        write_parent_reference(dir.path(), "s1", PARENT);
+
+        let inv_real = invoke_launch_call("inv_real");
+        write_steps(
+            dir.path(),
+            "s2",
+            &[
+                billed_planner(1_700_000_010, "s2", (20, 0, 0, 0), "s2-0", vec![inv_real.clone()]),
+                invoke_launch_step(1_700_000_011, STEP_STATUS_DONE, &inv_real, "g", "ok"),
+            ],
+        );
+        write_parent_reference(dir.path(), "s2", PARENT);
+
+        write_steps(
+            dir.path(),
+            "g",
+            &[billed_planner(1_700_000_012, "g", (30, 0, 0, 0), "g-0", vec![])],
+        );
+        write_parent_reference(dir.path(), "g", "s2");
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (1 + 10 + 20 + 30, 0));
+    }
+
+    #[test]
+    fn cycles_terminate_and_deep_chains_have_no_hard_cap() {
+        // Cycle: root -> a -> b -> a, and a -> root
+        let cycle_dir = tempfile::tempdir().unwrap();
+        let sw_r = swarm_call("sw_r", "add");
+        write_steps(
+            cycle_dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "cycle"),
+                billed_planner(1_700_000_001, "go", (1, 0, 0, 0), "r-0", vec![sw_r.clone()]),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw_r, &["a"]),
+            ],
+        );
+        let sw_a = swarm_call("sw_a", "add");
+        let sw_a_back = swarm_call("sw_a_back", "add");
+        write_steps(
+            cycle_dir.path(),
+            "a",
+            &[
+                billed_planner(1_700_000_003, "a", (10, 0, 0, 0), "a-0", vec![sw_a.clone(), sw_a_back.clone()]),
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &sw_a, &["b"]),
+                swarm_step(1_700_000_005, STEP_STATUS_DONE, &sw_a_back, &[PARENT]),
+            ],
+        );
+        write_parent_reference(cycle_dir.path(), "a", PARENT);
+        let sw_b = swarm_call("sw_b", "add");
+        write_steps(
+            cycle_dir.path(),
+            "b",
+            &[
+                billed_planner(1_700_000_006, "b", (20, 0, 0, 0), "b-0", vec![sw_b.clone()]),
+                swarm_step(1_700_000_007, STEP_STATUS_DONE, &sw_b, &["a"]),
+            ],
+        );
+        write_parent_reference(cycle_dir.path(), "b", "a");
+        let detail = AntigravityParser::with_base_dir(cycle_dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (31, 0));
+
+        // 20-level deep chain (> 16): zero silent truncation
+        let deep_dir = tempfile::tempdir().unwrap();
+        let depth = 20usize;
+        let ids: Vec<String> = (0..=depth).map(|i| format!("n{i}")).collect();
+        for i in 0..=depth {
+            let mut steps = Vec::new();
+            if i == 0 {
+                steps.push(user_step(1_700_000_000, "deep"));
+            }
+            if i < depth {
+                let c = swarm_call(&format!("sw_{i}"), "add");
+                steps.push(billed_planner(
+                    1_700_000_001 + i as i64 * 2,
+                    "next",
+                    (10, 0, 0, 0),
+                    &format!("rid-{i}"),
+                    vec![c.clone()],
+                ));
+                steps.push(swarm_step(
+                    1_700_000_002 + i as i64 * 2,
+                    STEP_STATUS_DONE,
+                    &c,
+                    &[ids[i + 1].as_str()],
+                ));
+            } else {
+                steps.push(billed_planner(
+                    1_700_000_001 + i as i64 * 2,
+                    "leaf",
+                    (10, 0, 0, 0),
+                    &format!("rid-{i}"),
+                    vec![],
+                ));
+            }
+            write_steps(deep_dir.path(), &ids[i], &steps);
+            if i > 0 {
+                write_parent_reference(deep_dir.path(), &ids[i], &ids[i - 1]);
+            }
+        }
+        let deep_detail = AntigravityParser::with_base_dir(deep_dir.path().to_path_buf())
+            .get_conversation(&ids[0])
+            .unwrap();
+        assert_eq!(total_input_output(&deep_detail), ((depth as u64 + 1) * 10, 0));
+    }
+
+    #[test]
+    fn fork_parent_references_cutoff_dedup_and_card_slice() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv_fork = invoke_launch_call("inv_fork");
+        let sw_legacy = swarm_call("sw_legacy", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "root"),
+                billed_planner(1_700_000_001, "go", (5, 0, 0, 0), "", vec![inv_fork.clone()]),
+                invoke_launch_step(1_700_000_002, STEP_STATUS_DONE, &inv_fork, "forked", "ok"),
+            ],
+        );
+
+        let inherited_cmd = ChatToolCall {
+            id: "old_cmd".into(),
+            name: "run_command".into(),
+            arguments_json: r#"{"CommandLine":"old"}"#.into(),
+        };
+        let own_cmd = ChatToolCall {
+            id: "new_cmd".into(),
+            name: "run_command".into(),
+            arguments_json: r#"{"CommandLine":"new"}"#.into(),
+        };
+        // Steps 0..=5 are inherited (cutoff max = 5 across rows [2, 5]).
+        // Even with empty response_id, steps <= 5 are skipped for billing,
+        // launch edges, and card stats; steps > 5 with empty response_id count.
+        write_steps(
+            dir.path(),
+            "forked",
+            &[
+                user_step(1_700_000_000, "inherited"),                                     // 0
+                billed_planner(1_700_000_001, "old1", (1000, 0, 0, 0), "", vec![inherited_cmd.clone()]), // 1
+                generic_step(1_700_000_002, &inherited_cmd, "old out", None),              // 2
+                billed_planner(1_700_000_003, "old2", (2000, 0, 0, 0), "", vec![sw_legacy.clone()]),     // 3
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &sw_legacy, &["legacy_child"]), // 4
+                Step::default(),                                                           // 5
+                billed_planner(1_700_000_006, "own", (77, 7, 0, 0), "", vec![own_cmd.clone()]),          // 6
+                generic_step(1_700_000_007, &own_cmd, "new out", None),                    // 7
+            ],
+        );
+        write_parent_reference(dir.path(), "forked", PARENT);
+        write_fork_refs(dir.path(), "forked", &[("traj-a", 2), ("traj-b", 5)]);
+
+        // `legacy_child` must not be traversed because its launch edge was at idx 4 <= cutoff 5.
+        write_steps(
+            dir.path(),
+            "legacy_child",
+            &[billed_planner(1_700_000_008, "skip", (9999, 0, 0, 0), "", vec![])],
+        );
+        write_parent_reference(dir.path(), "legacy_child", PARENT);
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (5 + 77, 7));
+
+        let stats = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    agent_stats,
+                    ..
+                } if id == "inv_fork" => agent_stats.clone(),
+                _ => None,
+            })
+            .expect("forked card stats");
+        assert_eq!(stats.tool_calls.len(), 1);
+        assert_eq!(stats.tool_calls[0].output_preview.as_deref(), Some("new out"));
+
+        // Verify missing `parent_references` table degrades cleanly to None.
+        let conn = Connection::open(dir.path().join("legacy_child.db")).unwrap();
+        assert_eq!(read_fork_cutoff(&conn), None);
+
+        // Directly verify `read_fork_cutoff` edge cases:
+        // cutoff == 0 with non-empty trajectory_id => Some(0);
+        // empty proto3 blob => None;
+        // negative cutoff_step_idx => None.
+        let edge_db = dir.path().join("cutoff_edges.db");
+        let econn = Connection::open(&edge_db).unwrap();
+        econn
+            .execute(
+                "CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB)",
+                [],
+            )
+            .unwrap();
+        econn
+            .execute(
+                "INSERT INTO parent_references (idx, data) VALUES (0, ?1)",
+                [ParentReference {
+                    trajectory_id: "src".into(),
+                    cutoff_step_idx: 0,
+                    reference_type: TRAJECTORY_REFERENCE_FORK,
+                }
+                .encode_to_vec()],
+            )
+            .unwrap();
+        assert_eq!(read_fork_cutoff(&econn), Some(0));
+        econn.execute("DELETE FROM parent_references", []).unwrap();
+        econn
+            .execute(
+                "INSERT INTO parent_references (idx, data) VALUES (0, ?1)",
+                [Vec::<u8>::new()],
+            )
+            .unwrap();
+        assert_eq!(read_fork_cutoff(&econn), None);
+        econn.execute("DELETE FROM parent_references", []).unwrap();
+        econn
+            .execute(
+                "INSERT INTO parent_references (idx, data) VALUES (0, ?1)",
+                [ParentReference {
+                    trajectory_id: "src".into(),
+                    cutoff_step_idx: -1,
+                    reference_type: TRAJECTORY_REFERENCE_FORK,
+                }
+                .encode_to_vec()],
+            )
+            .unwrap();
+        assert_eq!(read_fork_cutoff(&econn), None);
+        // A reference that is not a fork (1 = prune) inherits nothing.
+        econn.execute("DELETE FROM parent_references", []).unwrap();
+        econn
+            .execute(
+                "INSERT INTO parent_references (idx, data) VALUES (0, ?1)",
+                [ParentReference {
+                    trajectory_id: "src".into(),
+                    cutoff_step_idx: 4,
+                    reference_type: 1,
+                }
+                .encode_to_vec()],
+            )
+            .unwrap();
+        assert_eq!(read_fork_cutoff(&econn), None);
+
+        // Non-contiguous step indices with cutoff = 5 skip idx <= 5 and keep idx > 5.
+        let sparse_path = dir.path().join("sparse_fork.db");
+        let sconn = Connection::open(&sparse_path).unwrap();
+        sconn
+            .execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+                [],
+            )
+            .unwrap();
+        for (idx, input) in [(2_i64, 1000_u64), (5, 2000), (10, 44), (14, 55)] {
+            sconn
+                .execute(
+                    "INSERT INTO steps (idx, step_payload) VALUES (?1, ?2)",
+                    rusqlite::params![
+                        idx,
+                        billed_planner(1_700_000_000 + idx, "s", (input, 0, 0, 0), "", vec![])
+                            .encode_to_vec()
+                    ],
+                )
+                .unwrap();
+        }
+        drop(sconn);
+        write_fork_refs(dir.path(), "sparse_fork", &[("traj-sparse", 5)]);
+        write_parent_reference(dir.path(), "sparse_fork", PARENT);
+        let sparse = read_child_trajectory("sparse_fork", &sparse_path, false).unwrap();
+        let sparse_inputs: Vec<u64> = sparse.rounds.iter().map(|(_, _, u)| u.input_tokens).collect();
+        assert_eq!(sparse_inputs, vec![44, 55]);
+    }
+
+    #[test]
+    fn non_empty_response_id_dedup_across_parent_children_and_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw1 = swarm_call("sw1", "add");
+        let sw2 = swarm_call("sw2", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "root"),
+                billed_planner(1_700_000_001, "go", (10, 0, 0, 0), " shared-root ", vec![sw1.clone(), sw2.clone()]),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw1, &["c1"]),
+                swarm_step(1_700_000_003, STEP_STATUS_DONE, &sw2, &["c2"]),
+            ],
+        );
+        write_steps(
+            dir.path(),
+            "c1",
+            &[
+                billed_planner(1_700_000_004, "dup-root", (1000, 0, 0, 0), "shared-root", vec![]),
+                billed_planner(1_700_000_005, "sib", (20, 0, 0, 0), "shared-sib", vec![]),
+                billed_planner(1_700_000_006, "empty-a", (30, 0, 0, 0), "", vec![]),
+            ],
+        );
+        write_parent_reference(dir.path(), "c1", PARENT);
+        write_steps(
+            dir.path(),
+            "c2",
+            &[
+                billed_planner(1_700_000_007, "dup-sib", (2000, 0, 0, 0), " shared-sib ", vec![]),
+                billed_planner(1_700_000_008, "empty-b", (40, 0, 0, 0), "", vec![]),
+                billed_planner(1_700_000_009, "uniq", (50, 0, 0, 0), "uniq-c2", vec![]),
+            ],
+        );
+        write_parent_reference(dir.path(), "c2", PARENT);
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (10 + 20 + 30 + 40 + 50, 0));
+    }
+
+    #[test]
+    fn parent_with_no_assistant_turn_folds_child_spend_to_session_total() {
+        let dir = tempfile::tempdir().unwrap();
+        write_steps(
+            dir.path(),
+            "c_only",
+            &[billed_planner(1_700_000_002, "spent", (123, 45, 0, 0), "only-1", vec![])],
+        );
+        write_parent_reference(dir.path(), "c_only", PARENT);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let mut parsed = SessionParse {
+            turns: vec![MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
+                id: "agy-0-user".into(),
+                role: TurnRole::User,
+                blocks: vec![ContentBlock::Text {
+                    text: "prompt".into(),
+                }],
+                timestamp: ts(1_700_000_000).unwrap().to_utc().unwrap(),
+                usage: None,
+                duration_ms: None,
+                model: None,
+                completed_at: None,
+                agent_message_id: None,
+            }],
+            launched_children: vec!["c_only".into()],
+            ..Default::default()
+        };
+        parser.attach_subagent_stats(PARENT, &mut parsed);
+        let mut unplaced = TurnUsage::default();
+        for (at, usage) in &parsed.spend_elsewhere {
+            if !crate::parsers::add_usage_to_turn_current_at(&mut parsed.turns, *at, usage) {
+                unplaced.input_tokens += usage.input_tokens;
+                unplaced.output_tokens += usage.output_tokens;
+            }
+        }
+        let stats = crate::parsers::add_unplaced_usage_to_total(
+            compute_session_stats(&parsed.turns),
+            &unplaced,
+        )
+        .unwrap();
+        assert_eq!(stats.total_usage.as_ref().unwrap().input_tokens, 123);
+        assert_eq!(stats.total_usage.as_ref().unwrap().output_tokens, 45);
+        assert_eq!(stats.total_tokens, Some(168));
+    }
+
+    #[test]
+    fn child_cache_invalidates_on_wal_growth() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw = swarm_call("sw_wal", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "wal test"),
+                billed_planner(1_700_000_001, "go", (1, 0, 0, 0), "p-wal", vec![sw.clone()]),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw, &["wal_child"]),
+            ],
+        );
+
+        let child_db = dir.path().join("wal_child.db");
+        let writer = Connection::open(&child_db).unwrap();
+        writer
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        writer
+            .pragma_update(None, "wal_autocheckpoint", 0i64)
+            .unwrap();
+        writer
+            .execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+                [],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "CREATE TABLE trajectory_metadata_blob (id TEXT DEFAULT 'main', data BLOB, PRIMARY KEY (id))",
+                [],
+            )
+            .unwrap();
+        let meta = TrajectoryMetadata {
+            parent_conversation_id: PARENT.into(),
+            ..Default::default()
+        };
+        writer
+            .execute(
+                "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+                [meta.encode_to_vec()],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (0, ?1)",
+                [billed_planner(1_700_000_003, "one", (100, 10, 0, 0), "w-1", vec![]).encode_to_vec()],
+            )
+            .unwrap();
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let first = parser.get_conversation(PARENT).unwrap();
+        assert_eq!(total_input_output(&first), (101, 10));
+
+        // Append a second billed step into the WAL sidecar without checkpointing `.db`.
+        writer
+            .execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (1, ?1)",
+                [billed_planner(1_700_000_004, "two", (200, 20, 0, 0), "w-2", vec![]).encode_to_vec()],
+            )
+            .unwrap();
+
+        let second = parser.get_conversation(PARENT).unwrap();
+        assert_eq!(total_input_output(&second), (301, 30));
+    }
+
+    #[test]
+    fn missing_empty_and_traversal_child_dbs_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let sw_missing = swarm_call("sw_missing", "add");
+        let sw_empty = swarm_call("sw_empty", "add");
+        let sw_traversal = swarm_call("sw_traversal", "add");
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "robust"),
+                billed_planner(
+                    1_700_000_001,
+                    "go",
+                    (42, 8, 0, 0),
+                    "p-r",
+                    vec![sw_missing.clone(), sw_empty.clone(), sw_traversal.clone()],
+                ),
+                swarm_step(1_700_000_002, STEP_STATUS_DONE, &sw_missing, &["does-not-exist"]),
+                swarm_step(1_700_000_003, STEP_STATUS_DONE, &sw_empty, &["zero-byte"]),
+                swarm_step(1_700_000_004, STEP_STATUS_DONE, &sw_traversal, &["../escape"]),
+            ],
+        );
+        std::fs::write(dir.path().join("zero-byte.db"), []).unwrap();
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (42, 8));
+    }
+
+    #[test]
+    fn compacted_status_5_launch_with_empty_result_text_still_attributes_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv = invoke_launch_call("inv_compact");
+        let sw = swarm_call("sw_compact", "add");
+        let mut compacted_swarm = swarm_step(1_700_000_003, 5, &sw, &["sw_child"]);
+        compacted_swarm
+            .generic_tool
+            .as_mut()
+            .unwrap()
+            .result
+            .as_mut()
+            .unwrap()
+            .text
+            .clear();
+        write_steps(
+            dir.path(),
+            PARENT,
+            &[
+                user_step(1_700_000_000, "compacted"),
+                billed_planner(1_700_000_001, "launching", (10, 2, 0, 0), "p-c", vec![inv.clone(), sw.clone()]),
+                // Status 5 (compacted) with empty `result.text` — `step_outcome` returns None.
+                invoke_launch_step(1_700_000_002, 5, &inv, "inv_child", ""),
+                compacted_swarm,
+            ],
+        );
+        write_steps(
+            dir.path(),
+            "inv_child",
+            &[billed_planner(1_700_000_004, "inv done", (300, 30, 0, 0), "ic-1", vec![])],
+        );
+        write_parent_reference(dir.path(), "inv_child", PARENT);
+        write_steps(
+            dir.path(),
+            "sw_child",
+            &[billed_planner(1_700_000_005, "sw done", (400, 40, 0, 0), "sc-1", vec![])],
+        );
+        write_parent_reference(dir.path(), "sw_child", PARENT);
+
+        let detail = AntigravityParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation(PARENT)
+            .unwrap();
+        assert_eq!(total_input_output(&detail), (710, 72));
     }
 }

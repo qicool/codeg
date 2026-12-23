@@ -21,13 +21,18 @@ env:
   # link codeg_lib each map their own view, in parallel.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+# The release commit (`# Release version x.y.z`, only the version bump) runs
+# no job: what it ships was checked on the commits before it, and its own run
+# blocks nothing. It also takes a group of its own, so it cancels no run still
+# checking the commits before it.
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.ref }}${{ startsWith(github.event.head_commit.message, '# Release version') && '-release' || '' }}
   cancel-in-progress: true
 
 jobs:
   frontend:
     name: Frontend (lint + vitest + build)
+    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
     # Frontend tests are OS-independent (jsdom + pure TS), keep on Linux
     # to save CI minutes.
     runs-on: ubuntu-22.04
@@ -65,6 +70,18 @@ jobs:
         # repo-wide typecheck in `pnpm build` never sees our entry point.
         run: pnpm browser:agent:types
 
+      - name: Relay Shell bundle matches its source
+        # `src-tauri/apps/codeg-relay/shell/` is committed so the relay builds
+        # without node (`include_dir!` embeds it); the crates cell below and
+        # the relay's release build would embed a stale one without noticing.
+        run: pnpm relay:shell:check
+
+      - name: Relay Shell typecheck
+        # `relay-shell/` has its own tsconfig (DOM + WebWorker, erasable
+        # syntax only) and is excluded from the app's, so `pnpm build` never
+        # typechecks it.
+        run: pnpm relay:shell:types
+
       - name: Unit tests (vitest)
         run: pnpm test
 
@@ -73,6 +90,7 @@ jobs:
 
   rust:
     name: Rust ${{ matrix.mode }} on ${{ matrix.os }}
+    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -118,16 +136,23 @@ jobs:
           - mode: crates
             # Every other workspace member: the crates split out below the
             # app's middle layer (`crates/codeg-{base,protocol,db-schema,
-            # history}`), the extension contract (`crates/codeg-extension`)
-            # and the programs `codeg-mcp`, `codeg-cli` and
-            # `codeg-computer-helper` (`apps/`). None of them reaches the
-            # Tauri runtime, so no system libraries are needed, and the
-            # Windows cell runs these tests too. `codeg-history/test-utils`
+            # history}`), the extension contract (`crates/codeg-extension`),
+            # the relay protocol (`crates/codeg-relay-proto`) and the programs
+            # `codeg-mcp`, `codeg-cli`, `codeg-computer-helper` and
+            # `codeg-relay` (`apps/`), and the mobile app's core
+            # (`crates/codeg-mobile-core`: its loopback proxy, computer list
+            # and pairing). The mobile app itself (`apps/codeg-mobile`) is
+            # left out: it is a Tauri app, as are its own plugins
+            # (`tauri-plugin-codeg-native`, `tauri-plugin-codeg-secrets`;
+            # mobile-check.yml builds and lints them). None of the others
+            # reaches the Tauri runtime, so no system libraries are needed, and the Windows and macOS
+            # cells run these tests too (the relay ships for Linux only, but
+            # it is kept building everywhere). `codeg-history/test-utils`
             # is the parser scaffolding (`with_base_dir`) its snapshot tests
             # use; `codeg-extension/test-utils` opens the contract's doubles
             # (`codeg_extension::testing`) to its integration tests.
-            cargo_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --features codeg-history/test-utils,codeg-extension/test-utils"
-            clippy_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --all-targets --features codeg-history/test-utils,codeg-extension/test-utils"
+            cargo_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --exclude tauri-plugin-codeg-secrets --features codeg-history/test-utils,codeg-extension/test-utils"
+            clippy_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --exclude tauri-plugin-codeg-secrets --all-targets --features codeg-history/test-utils,codeg-extension/test-utils"
     steps:
       - uses: actions/checkout@v4
 

@@ -12,10 +12,12 @@ import {
 import { useTranslations } from "next-intl"
 import {
   Check,
+  CircleDot,
   ExternalLink,
   Funnel,
   GitPullRequestArrow,
   Layers,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -70,6 +72,7 @@ import {
   type FolderSelectOption,
 } from "@/components/shared/folder-select"
 import { OPEN_FORGE_SETTINGS_EVENT } from "@/components/forge/forge-chrome-actions"
+import { AuxPanelEmptyState } from "@/components/layout/aux-panel-empty-state"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "@/components/layout/git-toolbar-controls"
 import { ForgeIssueDetailSheet } from "@/components/forge/forge-issue-detail-sheet"
 import { ForgeMarkdownProvider } from "@/components/forge/forge-markdown"
@@ -100,7 +103,9 @@ import {
 import { buildForgeSourceKey } from "@/lib/forge-source-key"
 import { chipStateForLink } from "@/lib/forge-task-chip"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import {
+  DEFAULT_FORGE_PAGE_SIZE,
   FORGE_PAGE_SIZES,
   loadForgeFolderId,
   loadForgePageSize,
@@ -180,6 +185,14 @@ const CHECKS_PROVIDERS: ReadonlySet<ForgeProviderId> = new Set<ForgeProviderId>(
   ["github", "gitlab", "gitea"]
 )
 
+/** Room under the last thing on a phone's page: the floating tab bar's where
+ *  there is one, else the screen's own edge. */
+const PHONE_END =
+  "pb-[var(--mobile-tabbar-inset,max(var(--safe-bottom,0px),0.75rem))]"
+
+/** How far before the end of an endless list its next page is asked for. */
+const LOAD_MORE_MARGIN = "400px"
+
 /** Page-number slots the strip may use. Narrow phones cannot fit the desktop
  *  seven next to the page-size select without the footer wrapping twice. */
 const PAGE_SLOTS_DESKTOP = 7
@@ -203,17 +216,17 @@ const STATE_OPTIONS = [
 
 /** The pill treatment the workbench toolbars share (see the Tasks page). */
 const PILL =
-  "h-8 gap-1.5 rounded-full bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
+  "h-8 gap-1.5 rounded-4xl bg-muted/70 px-3 text-[0.8125rem] font-medium ws-msg-chip hover:bg-muted"
 
 /** The same pill a size down, for the aux panel's sidebar-width copy of the
  *  page: two filters to a line there instead of one. */
 const PILL_COMPACT =
-  "h-7 gap-1 rounded-full bg-muted/70 px-2.5 text-xs font-medium ws-msg-chip hover:bg-muted"
+  "h-7 gap-1 rounded-4xl bg-muted/70 px-2.5 text-xs font-medium ws-msg-chip hover:bg-muted"
 
 /** A select trigger in the pill row, at either size. */
 function pillSelectClass(compact: boolean): string {
   return cn(
-    "w-auto rounded-full border-transparent font-medium shadow-none hover:bg-muted",
+    "w-auto rounded-4xl border-transparent font-medium shadow-none hover:bg-muted",
     compact ? "h-7 gap-1 px-2.5 text-xs" : "h-8 gap-1.5 px-3 text-[0.8125rem]"
   )
 }
@@ -296,6 +309,27 @@ interface ListFailure {
 interface LoadedList {
   scope: string
   data: ForgeIssueList
+  /** Read with no filter narrowing it — open items, page 1, nobody's, no
+   *  label, no search — so an empty one means the repository has none. */
+  unfiltered: boolean
+}
+
+/** The list's controls at their defaults — see `LoadedList.unfiltered`. Sort
+ *  is not a filter: it reorders the same items. */
+function isUnfiltered(filters: {
+  stateFilter: StateFilter
+  assignedMe: boolean
+  labelFilter: readonly string[]
+  search: string
+  page: number
+}): boolean {
+  return (
+    filters.stateFilter === "open" &&
+    !filters.assignedMe &&
+    filters.labelFilter.length === 0 &&
+    filters.search === "" &&
+    filters.page === 1
+  )
 }
 
 /** An item's identity across every list this page can show. Both halves are
@@ -388,16 +422,20 @@ function belongsOnPage(
  * pushed off the end belongs to page 2 now — and the counters the new row is
  * part of moved up by one.
  *
+ * An `endless` list keeps that row: its next page is asked of an index that may
+ * not have the new row yet, and so would not start with it.
+ *
  * Split out from `insertRow` because `reconcile` needs the same placement on a
  * bare `ForgeIssueList`, and a page that gains a row in two places must gain it
  * the same way in both.
  */
 function prependRow(
   data: ForgeIssueList,
-  created: ForgeIssueRow
+  created: ForgeIssueRow,
+  endless: boolean
 ): ForgeIssueList {
   const rows = [created, ...data.rows]
-  const overflow = rows.length > data.per_page
+  const overflow = !endless && rows.length > data.per_page
   // `reachable_count` is a CEILING, not a tally — how many matches the forge
   // will page through at all (GitHub Search serves 1000 and answers 422 past
   // them), and it is what the footer builds page NUMBERS from. Filing an issue
@@ -427,7 +465,8 @@ function prependRow(
  */
 function insertRow(
   held: LoadedList | null,
-  created: ForgeIssueRow
+  created: ForgeIssueRow,
+  endless: boolean
 ): LoadedList | null {
   if (held == null) return held
   // The index is allowed to be ahead of this page for once — a refresh may have
@@ -435,7 +474,35 @@ function insertRow(
   if (held.data.rows.some((r) => sameItem(r, created))) {
     return replaceRow(held, created)
   }
-  return { ...held, data: prependRow(held.data, created) }
+  return { ...held, data: prependRow(held.data, created, endless) }
+}
+
+/**
+ * The next page put after the ones an endless list already shows, which is
+ * then as far as that page: its number, whether more follows, its totals.
+ *
+ * Pages are cut by position, so a row that moved down since the last one was
+ * read comes back in this one: the copy on screen stays, since it may carry a
+ * write the forge's index has not caught up with.
+ */
+function appendPage(
+  held: LoadedList | null,
+  scope: string,
+  next: ForgeIssueList
+): LoadedList | null {
+  if (held == null || held.scope !== scope) return held
+  const shown = new Set(held.data.rows.map(rowKey))
+  return {
+    ...held,
+    data: {
+      ...next,
+      rows: [
+        ...held.data.rows,
+        ...next.rows.filter((r) => !shown.has(rowKey(r))),
+      ],
+      incomplete: held.data.incomplete || next.incomplete,
+    },
+  }
 }
 
 /**
@@ -478,7 +545,8 @@ function reconcile(
   data: ForgeIssueList,
   requestId: number,
   scope: string,
-  adopted: Map<string, AdoptedRow>
+  adopted: Map<string, AdoptedRow>,
+  endless: boolean
 ): ForgeIssueList {
   if (adopted.size === 0) return data
   for (const [key, entry] of adopted) {
@@ -503,7 +571,7 @@ function reconcile(
   for (const entry of adopted.values()) {
     if (entry.insertScope !== scope) continue
     if (held.has(rowKey(entry.row))) continue
-    next = prependRow(next, entry.row)
+    next = prependRow(next, entry.row, endless)
   }
   return next
 }
@@ -602,6 +670,11 @@ function AddAccountButton({ label }: { label: string }) {
  * different list than the count and the page numbers describe. The page SIZE is
  * remembered across sessions; the page number deliberately is not — coming back
  * to page 7 of a list that has since moved is worse than page 1.
+ *
+ * On a phone (`useMobileUi`) there is no footer: the list is `endless`, its next
+ * page put after the last as the end comes near (`loadMore`). `page` then stays
+ * 1 — what a filter, a reload or a visit starts from — and how far the list has
+ * got is the loaded data's own `page`.
  */
 /**
  * The page drawn inside the aux panel's Issues or Pull requests tab: the same
@@ -627,8 +700,22 @@ export interface ForgePageEmbed {
   onOpenFullPage: () => void
 }
 
-export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
+export function ForgePage({
+  embed,
+  tab: fixedTab,
+  newIssueInChrome = false,
+}: {
+  embed?: ForgePageEmbed
+  /** The full page held to one kind of item, its switcher not shown: the
+   *  phone's tasks tab, whose title switches between them. The repository
+   *  picker and everything else stay. */
+  tab?: ForgeTab
+  /** "New issue" handed to the header's buttons (the phone's, through
+   *  `useForgeRefreshStore`) instead of drawn beside the repository picker. */
+  newIssueInChrome?: boolean
+} = {}) {
   const embedded = embed != null
+  const endless = useMobileUi() && !embedded
   const t = useTranslations("Forge")
   // Root-scoped translator: backend errors carry FULL dotted keys
   // (`Forge.errors.noAccount`), which the namespaced `t` above cannot resolve.
@@ -669,7 +756,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   // Restored synchronously, like the page size below and for the same reason.
   // Embedded, the tab is fixed by the host and nothing is remembered.
   const [pageTab, setTab] = useState<ForgeTab>(loadForgeTab)
-  const tab = embed?.tab ?? pageTab
+  const tab = embed?.tab ?? fixedTab ?? pageTab
   // Open by default: a triage list opens on the work that is still work.
   const [stateFilter, setStateFilter] = useState<StateFilter>("open")
   const [assignedMe, setAssignedMe] = useState(false)
@@ -682,7 +769,10 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   const [page, setPage] = useState(1)
   // Restored synchronously: this page only mounts after a client-side route
   // switch, so there is no SSR markup for the remembered size to mismatch.
-  const [pageSize, setPageSize] = useState<ForgePageSize>(loadForgePageSize)
+  const [pickedPageSize, setPageSize] =
+    useState<ForgePageSize>(loadForgePageSize)
+  // An endless list has no size to pick, nor one picked elsewhere to follow.
+  const pageSize = endless ? DEFAULT_FORGE_PAGE_SIZE : pickedPageSize
   const [loaded, setLoaded] = useState<LoadedList | null>(null)
   const [loading, setLoading] = useState(false)
   const [counts, setCounts] = useState<TabCounts>({})
@@ -692,6 +782,10 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   const [countsInFlight, setCountsInFlight] = useState(0)
   const countsLoading = countsInFlight > 0
   const [error, setError] = useState<ListFailure | null>(null)
+  /** The next page of an endless list, on its way or failed. Its own state: the
+   *  rows on screen are not out of date for it, nor lost with it. */
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [moreError, setMoreError] = useState<ListFailure | null>(null)
   const [links, setLinks] = useState<Map<string, ForgeTaskLink>>(new Map())
   const [startRow, setStartRow] = useState<ForgeIssueRow | null>(null)
   /**
@@ -757,6 +851,19 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   const [labelOptions, setLabelOptions] = useState<ForgeLabel[]>([])
   const [labelsTruncated, setLabelsTruncated] = useState(false)
   const reqRef = useRef(0)
+  /** A list request is out — the first page or a next one. Read by `loadMore`
+   *  as it is called: its own request would supersede one that replaces the
+   *  list. */
+  const listBusyRef = useRef(false)
+  /** The list's scroll viewport, once there is one: state for the end of the
+   *  list, which watches it, and a ref for `fetchPage`, which must not run
+   *  again because it came. */
+  const [viewport, setViewport] = useState<HTMLElement | null>(null)
+  const viewportRef = useRef<HTMLElement | null>(null)
+  const onViewport = useCallback((element: HTMLElement | null) => {
+    viewportRef.current = element
+    setViewport(element)
+  }, [])
   /** Rows taken from a write, keyed by item — what `reconcile` writes back
    *  over a list response that went out before the write. A ref, not state: it
    *  has to be readable by a fetch already in flight, and changing it must
@@ -977,8 +1084,12 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   const fetchPage = useCallback(async () => {
     if (effectiveFolderId == null || readable == null) return
     const id = ++reqRef.current
+    listBusyRef.current = true
     setLoading(true)
     setError(null)
+    // This replaces the list, and any next page on its way to the old one.
+    setLoadingMore(false)
+    setMoreError(null)
     try {
       const result = await forgeListIssues(effectiveFolderId, {
         tab,
@@ -995,8 +1106,27 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
       // request went out put back over it — see `reconcile`. Landing it raw
       // would undo a close the user watched succeed, because the list is
       // served from an index that lags a write by seconds.
-      const data = reconcile(result, id, placementScope, adoptedRef.current)
-      setLoaded({ scope: listScope, data })
+      const data = reconcile(
+        result,
+        id,
+        placementScope,
+        adoptedRef.current,
+        endless
+      )
+      // From its head: left where it was scrolled to, an endless list cut back
+      // to one page would be at its end, and ask for the next at once.
+      if (endless && viewportRef.current) viewportRef.current.scrollTop = 0
+      setLoaded({
+        scope: listScope,
+        data,
+        unfiltered: isUnfiltered({
+          stateFilter,
+          assignedMe,
+          labelFilter,
+          search,
+          page,
+        }),
+      })
       // Every successful read of the list — a page turn, a filter, the reload
       // button — re-reads the marks of what it brought back. Not awaited: the
       // rows are on screen now, and the marks fill in when they come.
@@ -1032,7 +1162,10 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
       setLoaded(null)
       setError({ raw: e })
     } finally {
-      if (id === reqRef.current) setLoading(false)
+      if (id === reqRef.current) {
+        listBusyRef.current = false
+        setLoading(false)
+      }
     }
   }, [
     effectiveFolderId,
@@ -1051,7 +1184,65 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
     sort,
     page,
     pageSize,
+    endless,
   ])
+
+  /**
+   * The page after `after`, put at the end of an endless list.
+   *
+   * Never while another list request is out: this one would supersede it. A
+   * filter change or a reload meanwhile supersedes this one in turn, and its
+   * rows are dropped. A failure leaves the list as it is and waits to be asked
+   * again (see `EndlessFoot`).
+   */
+  const loadMore = useCallback(
+    async (after: number) => {
+      if (effectiveFolderId == null || readable == null) return
+      if (listBusyRef.current) return
+      const id = ++reqRef.current
+      listBusyRef.current = true
+      setLoadingMore(true)
+      setMoreError(null)
+      try {
+        const result = await forgeListIssues(effectiveFolderId, {
+          tab,
+          state: stateFilter,
+          assignedMe,
+          labels: labelFilter,
+          search,
+          sort,
+          page: after + 1,
+          perPage: pageSize,
+        })
+        if (id !== reqRef.current) return
+        // No placement scope: a row filed here belongs at the head of the list,
+        // never at the head of a later page.
+        const data = reconcile(result, id, "", adoptedRef.current, true)
+        setLoaded((held) => appendPage(held, listScope, data))
+        void fetchChecks(data.rows.filter((r) => r.is_pr).map((r) => r.number))
+      } catch (e) {
+        if (id === reqRef.current) setMoreError({ raw: e })
+      } finally {
+        if (id === reqRef.current) {
+          listBusyRef.current = false
+          setLoadingMore(false)
+        }
+      }
+    },
+    [
+      effectiveFolderId,
+      readable,
+      listScope,
+      fetchChecks,
+      tab,
+      stateFilter,
+      assignedMe,
+      labelFilter,
+      search,
+      sort,
+      pageSize,
+    ]
+  )
 
   /**
    * The OTHER tab's badge — the one number this page cannot get for free.
@@ -1156,9 +1347,12 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
   // above. The panel has its own reload button instead.
   const publishRefresh = useForgeRefreshStore((s) => s.publish)
   const withdrawRefresh = useForgeRefreshStore((s) => s.withdraw)
+  const canFileIssue = readable != null && effectiveFolderId != null
   useEffect(() => {
     if (embedded) return
     publishRefresh({
+      newIssue:
+        newIssueInChrome && canFileIssue ? () => setNewIssueOpen(true) : null,
       refresh:
         readable == null
           ? null
@@ -1175,6 +1369,8 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
     })
   }, [
     embedded,
+    newIssueInChrome,
+    canFileIssue,
     publishRefresh,
     fetchPage,
     fetchCount,
@@ -1559,7 +1755,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
         // existed and cannot contain it — puts the row back instead of
         // quietly dropping it (see `reconcile`).
         rememberWrite(created, placementScope)
-        setLoaded((held) => insertRow(held, created))
+        setLoaded((held) => insertRow(held, created, endless))
       }
       // The badge counts MATCHES, not the rows on screen, so it moves on the
       // filters alone: a reader on page 2, or sorted oldest-first, still has
@@ -1593,6 +1789,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
       rememberWrite,
       claimCount,
       recordCount,
+      endless,
     ]
   )
 
@@ -1773,6 +1970,13 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
         extractAppCommandError(error.raw)?.i18n_key === NO_ACCOUNT_I18N_KEY,
     }
   }, [error, tRoot])
+  const moreFailure =
+    moreError == null
+      ? null
+      : toLocalizedErrorMessage(
+          moreError.raw,
+          tRoot as unknown as AppErrorTranslator
+        )
 
   // GitLab and CNB call the same thing a merge request; GitHub and Gitea a
   // pull request.
@@ -1780,6 +1984,98 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
     remote?.provider === "gitlab" || remote?.provider === "cnb"
       ? "tabMrs"
       : "tabPrs"
+
+  /**
+   * Embedded, a list with nothing in it is the aux panel's empty-state page —
+   * in place of the filter row AND the list, the way the automations tab shows
+   * a project with none. Only when nothing is narrowing it, on screen or in
+   * the read the rows came from: an empty result UNDER a filter keeps the
+   * filters, since they are the way back out of it. Also a remote this panel
+   * cannot read, where there is no list for the filters to narrow at all.
+   */
+  const embeddedEmpty: ReactNode = (() => {
+    if (!embedded || effectiveFolderId == null || remoteLoading) return null
+    const icon = tab === "issues" ? CircleDot : GitPullRequestArrow
+    if (remote == null) {
+      return (
+        <AuxPanelEmptyState
+          icon={icon}
+          title={t("noRemoteTitle")}
+          hint={t("noRemote")}
+        />
+      )
+    }
+    if (!remote.supported) {
+      return (
+        <AuxPanelEmptyState
+          icon={icon}
+          title={t("unsupportedHostTitle")}
+          hint={t(UNSUPPORTED_HOST_KEY, { host: remote.server_host })}
+          action={<AddAccountButton label={t("addAccount")} />}
+        />
+      )
+    }
+    const controlsUnfiltered = isUnfiltered({
+      stateFilter,
+      assignedMe,
+      labelFilter,
+      search: searchInput.trim() || search,
+      page,
+    })
+    if (
+      failure != null ||
+      list == null ||
+      rows.length > 0 ||
+      // A search the forge gave up on (GitHub's timeout) proves nothing is
+      // missing from it — the list and its footer say so instead.
+      list.incomplete ||
+      loaded?.unfiltered !== true ||
+      !controlsUnfiltered
+    ) {
+      return null
+    }
+    const showAll = (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={() => resetTo(() => setStateFilter("all"))}
+      >
+        {t("showAllStates")}
+      </Button>
+    )
+    if (tab === "issues") {
+      return (
+        <AuxPanelEmptyState
+          icon={icon}
+          title={t("emptyOpenIssues")}
+          hint={t("emptyOpenIssuesHint")}
+          action={
+            <>
+              <Button
+                type="button"
+                size="sm"
+                className="gap-1.5"
+                onClick={() => setNewIssueOpen(true)}
+              >
+                <Plus className="size-3.5" aria-hidden />
+                {t("newIssue")}
+              </Button>
+              {showAll}
+            </>
+          }
+        />
+      )
+    }
+    return (
+      <AuxPanelEmptyState
+        icon={icon}
+        title={t(changeNounKey === "tabMrs" ? "emptyOpenMrs" : "emptyOpenPrs")}
+        hint={t("emptyOpenChangesHint")}
+        action={showAll}
+      />
+    )
+  })()
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1803,15 +2099,17 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
           onOpenFullPage={embed.onOpenFullPage}
         />
       ) : null}
-      {/* `relative` for the pending bar, which rides the bottom edge. */}
-      <div
-        className={cn(
-          "relative flex shrink-0 flex-col border-b border-border/60",
-          embedded ? "gap-2 px-3 py-2" : "gap-2.5 px-4 pb-2.5 pt-3"
-        )}
-      >
-        {embedded ? null : (
-          /* WHERE the list comes from, and WHICH kind of thing is in it. No
+      {embeddedEmpty ?? (
+        <>
+          {/* `relative` for the pending bar, which rides the bottom edge. */}
+          <div
+            className={cn(
+              "relative flex shrink-0 flex-col border-b border-border/60",
+              embedded ? "gap-2 px-3 py-2" : "gap-2.5 px-4 pb-2.5 pt-3"
+            )}
+          >
+            {embedded ? null : (
+              /* WHERE the list comes from, and WHICH kind of thing is in it. No
             heading: the switcher already names what you are looking at, in a
             control you can act on, and the route's own name is in the chrome
             strip directly above — three words for one fact was two too many.
@@ -1821,305 +2119,326 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
             Two ends, nothing between: the source on the left, the switcher
             pinned right. Everything that merely NARROWS the list is a row
             down, the search box included. */
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <RepoBar
-              folders={projectFolders}
-              folderId={effectiveFolderId}
-              onPickFolder={pickFolder}
-              remote={remote}
-            />
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <RepoBar
+                  folders={projectFolders}
+                  folderId={effectiveFolderId}
+                  onPickFolder={pickFolder}
+                  remote={remote}
+                />
 
-            {/* Only once a repository is resolved: without one there is nowhere
+                {/* Only once a repository is resolved: without one there is nowhere
               for the issue to go and the backend would refuse it. Sits with
               the SOURCE rather than with the filters below because it acts on
               the repository, not on the list. It stays offered on the pull
               request tab too — "file an issue about this" is exactly the
               thought a review produces, and putting it behind a tab switch
               would be hiding it. */}
-            {readable != null && effectiveFolderId != null ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                className="h-8 shrink-0 gap-1.5 rounded-full px-3 text-[0.8125rem] font-medium"
-                onClick={() => setNewIssueOpen(true)}
-              >
-                <Plus className="size-3.5" aria-hidden />
-                {t("newIssue")}
-              </Button>
-            ) : null}
+                {canFileIssue && !newIssueInChrome ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-8 shrink-0 gap-1.5 rounded-4xl px-3 text-[0.8125rem] font-medium"
+                    onClick={() => setNewIssueOpen(true)}
+                  >
+                    <Plus className="size-3.5" aria-hidden />
+                    {t("newIssue")}
+                  </Button>
+                ) : null}
 
-            <Tabs
-              className="shrink-0 sm:ms-auto"
-              value={tab}
-              onValueChange={(v) => {
-                // Written on the CLICK, not from an effect on `tab`: the value
-                // worth remembering is the one the user chose, and an effect
-                // would also persist the initial value it just read back.
-                saveForgeTab(v as ForgeTab)
-                // Issues and changes are never handled together: the other
-                // tab starts with nothing picked.
-                clearSelection()
-                resetTo(() => setTab(v as ForgeTab))
-              }}
-            >
-              <TabsList className="h-8">
-                <TabsTrigger value="issues">
-                  {t("tabIssues")}
-                  <TabCount
-                    value={badge("issues")}
-                    state={stateFilter}
-                    pending={pending}
-                  />
-                </TabsTrigger>
-                <TabsTrigger value="prs">
-                  {t(changeNounKey)}
-                  <TabCount
-                    value={badge("prs")}
-                    state={stateFilter}
-                    pending={pending}
-                  />
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </div>
-        )}
+                {fixedTab ? null : (
+                  <Tabs
+                    className="shrink-0 sm:ms-auto"
+                    value={tab}
+                    onValueChange={(v) => {
+                      // Written on the CLICK, not from an effect on `tab`: the value
+                      // worth remembering is the one the user chose, and an effect
+                      // would also persist the initial value it just read back.
+                      saveForgeTab(v as ForgeTab)
+                      // Issues and changes are never handled together: the other
+                      // tab starts with nothing picked.
+                      clearSelection()
+                      resetTo(() => setTab(v as ForgeTab))
+                    }}
+                  >
+                    <TabsList className="h-8">
+                      <TabsTrigger value="issues">
+                        {t("tabIssues")}
+                        <TabCount
+                          value={badge("issues")}
+                          state={stateFilter}
+                          pending={pending}
+                        />
+                      </TabsTrigger>
+                      <TabsTrigger value="prs">
+                        {t(changeNounKey)}
+                        <TabCount
+                          value={badge("prs")}
+                          state={stateFilter}
+                          pending={pending}
+                        />
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                )}
+              </div>
+            )}
 
-        {/* One family of h-8 controls (h-7 embedded), all of them narrowing the
+            {/* One family of h-8 controls (h-7 embedded), all of them narrowing the
             same list — WHERE it comes from is the row above. */}
-        <div
-          className={cn(
-            "flex flex-wrap items-center",
-            embedded ? "gap-1.5" : "gap-2"
-          )}
-        >
-          {/* Leads the row: it is the widest net of the four, and the three
+            <div
+              className={cn(
+                "flex flex-wrap items-center",
+                embedded ? "gap-1.5" : "gap-2"
+              )}
+            >
+              {/* Leads the row: it is the widest net of the four, and the three
               pills after it narrow whatever it caught. A whole row to itself
               on a phone (`w-full` forces the wrap) — sharing one would leave
               too little of it to read back what you typed. */}
-          {supportsSearch(remote?.provider, tab) ? (
-            <InputGroup
-              className={cn(
-                "w-full rounded-full",
-                embedded ? "h-7" : "h-8 sm:w-64"
-              )}
-            >
-              <InputGroupAddon align="inline-start">
-                <Search className="size-3.5" aria-hidden />
-              </InputGroupAddon>
-              <InputGroupInput
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape" && searchInput !== "") {
-                    e.preventDefault()
-                    setSearchInput("")
-                  }
-                }}
-                placeholder={t("searchPlaceholder")}
-                aria-label={t("searchPlaceholder")}
-                className={embedded ? "h-7 text-xs" : "h-8 text-[0.8125rem]"}
-              />
-              {searchInput !== "" ? (
-                <InputGroupAddon align="inline-end">
-                  <InputGroupButton
-                    size="icon-xs"
-                    aria-label={t("clearSearch")}
-                    title={t("clearSearch")}
-                    onClick={() => setSearchInput("")}
-                  >
-                    <X className="size-3" />
-                  </InputGroupButton>
-                </InputGroupAddon>
+              {supportsSearch(remote?.provider, tab) ? (
+                <InputGroup
+                  className={cn(
+                    "w-full rounded-4xl",
+                    embedded ? "h-7" : "h-8 sm:w-64"
+                  )}
+                >
+                  <InputGroupAddon align="inline-start">
+                    <Search className="size-3.5" aria-hidden />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && searchInput !== "") {
+                        e.preventDefault()
+                        setSearchInput("")
+                      }
+                    }}
+                    placeholder={t("searchPlaceholder")}
+                    aria-label={t("searchPlaceholder")}
+                    className={
+                      embedded ? "h-7 text-xs" : "h-8 text-[0.8125rem]"
+                    }
+                  />
+                  {searchInput !== "" ? (
+                    <InputGroupAddon align="inline-end">
+                      <InputGroupButton
+                        size="icon-xs"
+                        aria-label={t("clearSearch")}
+                        title={t("clearSearch")}
+                        onClick={() => setSearchInput("")}
+                      >
+                        <X className="size-3" />
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  ) : null}
+                </InputGroup>
               ) : null}
-            </InputGroup>
-          ) : null}
 
-          {/* Was a button whose LABEL changed on click, which reads equally as
+              {/* Was a button whose LABEL changed on click, which reads equally as
               "you are here" and "go here". Named options remove the guess —
               and "All" is one of them, because "open" and "closed" together
               are not everything: a merged pull request is in neither on
               GitLab, and neither tab shows you a whole history. */}
-          <Select
-            value={stateFilter}
-            onValueChange={(v) =>
-              resetTo(() => setStateFilter(v as StateFilter))
-            }
-          >
-            <SelectTrigger
-              size="sm"
-              aria-label={t("stateFilter")}
-              className={cn(pillSelectClass(embedded), "bg-muted/70")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {STATE_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {t(option.labelKey)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+              <Select
+                value={stateFilter}
+                onValueChange={(v) =>
+                  resetTo(() => setStateFilter(v as StateFilter))
+                }
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={t("stateFilter")}
+                  className={cn(pillSelectClass(embedded), "bg-muted/70")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STATE_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {t(option.labelKey)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
 
-          {/* A toggle, so its OFF state is still a control: as a bare ghost
+              {/* A toggle, so its OFF state is still a control: as a bare ghost
               button it had no surface at all and read as floating text. */}
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            aria-pressed={assignedMe}
-            className={cn(
-              embedded ? PILL_COMPACT : PILL,
-              assignedMe &&
-                "bg-primary/10 text-primary hover:bg-primary/15 dark:hover:bg-primary/15"
-            )}
-            onClick={() => resetTo(() => setAssignedMe((v) => !v))}
-          >
-            {t("assignedMe")}
-          </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-pressed={assignedMe}
+                className={cn(
+                  embedded ? PILL_COMPACT : PILL,
+                  assignedMe &&
+                    "bg-primary/10 text-primary hover:bg-primary/15 dark:hover:bg-primary/15"
+                )}
+                onClick={() => resetTo(() => setAssignedMe((v) => !v))}
+              >
+                {t("assignedMe")}
+              </Button>
 
-          {/* Hidden entirely when the repository has no labels: a control that
+              {/* Hidden entirely when the repository has no labels: a control that
               can only ever open an empty list is worse than no control. */}
-          {labelOptions.length > 0 || labelFilter.length > 0 ? (
-            <LabelFilter
-              options={labelOptions}
-              truncated={labelsTruncated}
-              selected={labelFilter}
-              onChange={(next) => resetTo(() => setLabelFilter(next))}
-              compact={embedded}
-            />
-          ) : null}
+              {labelOptions.length > 0 || labelFilter.length > 0 ? (
+                <LabelFilter
+                  options={labelOptions}
+                  truncated={labelsTruncated}
+                  selected={labelFilter}
+                  onChange={(next) => resetTo(() => setLabelFilter(next))}
+                  compact={embedded}
+                />
+              ) : null}
 
-          {/* Trails the row on a wide screen; on a phone it just wraps in
+              {/* Trails the row on a wide screen; on a phone it just wraps in
               flow, because `ms-auto` there would strand it on its own line.
               Absent entirely on a forge that cannot order its list — see
               `canSort`. */}
-          {canSort(remote?.provider) ? (
-            <Select
-              value={sort}
-              onValueChange={(v) => resetTo(() => setSort(v as ForgeSort))}
-            >
-              <SelectTrigger
-                size="sm"
-                aria-label={t("sortBy")}
-                className={cn(
-                  pillSelectClass(embedded),
-                  "text-muted-foreground",
-                  // In flow when embedded: at sidebar width the row wraps, and
-                  // pushed to the end it would sit stranded on its own line.
-                  !embedded && "sm:ms-auto"
-                )}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                {sortOptionsFor(remote?.provider).map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {t(option.labelKey)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
-        </div>
+              {canSort(remote?.provider) ? (
+                <Select
+                  value={sort}
+                  onValueChange={(v) => resetTo(() => setSort(v as ForgeSort))}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={t("sortBy")}
+                    className={cn(
+                      pillSelectClass(embedded),
+                      "text-muted-foreground",
+                      // In flow when embedded: at sidebar width the row wraps, and
+                      // pushed to the end it would sit stranded on its own line.
+                      !embedded && "sm:ms-auto"
+                    )}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    {sortOptionsFor(remote?.provider).map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {t(option.labelKey)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
+            </div>
 
-        {pending ? <PendingBar /> : null}
-      </div>
+            {pending ? <PendingBar /> : null}
+          </div>
 
-      {/* The app's own scrollbar (OverlayScrollbars, same as the sidebar's
+          {/* The app's own scrollbar (OverlayScrollbars, same as the sidebar's
           conversation list) rather than the platform's. Besides matching, it
           OVERLAYS: a native scrollbar eats a column of the viewport, which
           pulled every row's trailing action a scrollbar's width left of the
           filters directly above them. */}
-      <ScrollArea className="min-h-0 flex-1">
-        {effectiveFolderId == null ? (
-          <EmptyHint text={t("pickFolder")} />
-        ) : remoteLoading ? (
-          <ListSkeleton rows={skeletonRows} />
-        ) : remote == null ? (
-          <EmptyHint text={t("noRemote")} />
-        ) : !remote.supported ? (
-          // Said BEFORE anything is fetched, and in place of the list: the
-          // remote is real, it just is not one of the two forges codeg speaks.
-          // What used to happen here was a request nobody could serve, reported
-          // as whatever the wrong API said back — "no GitHub account for
-          // gitee.com", or a raw 404 — neither of which names the actual
-          // limitation. The account button stays, because it is also the way IN
-          // for a self-hosted instance under a name that says nothing (declaring
-          // an account for the host is what tells us which forge it runs).
-          <EmptyHint
-            text={t(UNSUPPORTED_HOST_KEY, { host: remote.server_host })}
-            action={<AddAccountButton label={t("addAccount")} />}
-          />
-        ) : failure != null ? (
-          <EmptyHint
-            text={failure.message}
-            action={
-              // Only for the ONE failure adding an account fixes. A dead token
-              // or a stale pinned account id lands here too, and sending those
-              // to the "add" flow would be advice that cannot work.
-              failure.needsAccount ? (
-                <AddAccountButton label={t("addAccount")} />
-              ) : null
-            }
-          />
-        ) : list == null ? (
-          // Nothing to keep: either the first page has not arrived yet, or the
-          // last one belongs to a repository/tab this is no longer showing.
-          <ListSkeleton rows={skeletonRows} />
-        ) : rows.length === 0 ? (
-          <EmptyHint text={page > 1 ? t("emptyPage") : t("empty")} />
-        ) : (
-          // Still the page you were reading, marked as no longer current. The
-          // alternative — swapping in a skeleton on every filter change —
-          // throws away the thing you are looking at to tell you it is being
-          // replaced.
-          <div
-            aria-busy={pending}
-            onKeyDown={escapeClears}
-            className={cn(
-              "flex flex-col divide-y divide-border/40 transition-opacity",
-              pending && "opacity-50"
-            )}
+          <ScrollArea
+            className="min-h-0 flex-1"
+            onViewportRef={endless ? onViewport : undefined}
           >
-            {rows.map((row, index) => (
-              <ForgeIssueRowItem
-                key={`${row.is_pr ? "pr" : "issue"}-${row.number}`}
-                row={row}
-                link={linkFor(row)}
-                compact={isMobile || embedded}
-                selection={selectionFor(row, index)}
-                checks={
-                  row.is_pr && checks?.scope === listScope
-                    ? checks.byNumber.get(row.number)
-                    : undefined
-                }
-                checksLoading={
-                  row.is_pr &&
-                  checksPending?.scope === listScope &&
-                  checksPending.numbers.has(row.number)
-                }
-                onOpenDetail={() => setDetailRow(row)}
-                onOpenChecks={() => {
-                  setDetailRow(row)
-                  checksTabNonceRef.current += 1
-                  setChecksTabRequest({
-                    number: row.number,
-                    nonce: checksTabNonceRef.current,
-                  })
-                }}
-                onStart={() => setStartRow(row)}
+            {effectiveFolderId == null ? (
+              <EmptyHint text={t("pickFolder")} />
+            ) : remoteLoading ? (
+              <ListSkeleton rows={skeletonRows} />
+            ) : remote == null ? (
+              <EmptyHint text={t("noRemote")} />
+            ) : !remote.supported ? (
+              // Said BEFORE anything is fetched, and in place of the list: the
+              // remote is real, it just is not one of the two forges codeg speaks.
+              // What used to happen here was a request nobody could serve, reported
+              // as whatever the wrong API said back — "no GitHub account for
+              // gitee.com", or a raw 404 — neither of which names the actual
+              // limitation. The account button stays, because it is also the way IN
+              // for a self-hosted instance under a name that says nothing (declaring
+              // an account for the host is what tells us which forge it runs).
+              <EmptyHint
+                text={t(UNSUPPORTED_HOST_KEY, { host: remote.server_host })}
+                action={<AddAccountButton label={t("addAccount")} />}
               />
-            ))}
-          </div>
-        )}
-      </ScrollArea>
+            ) : failure != null ? (
+              <EmptyHint
+                text={failure.message}
+                action={
+                  // Only for the ONE failure adding an account fixes. A dead token
+                  // or a stale pinned account id lands here too, and sending those
+                  // to the "add" flow would be advice that cannot work.
+                  failure.needsAccount ? (
+                    <AddAccountButton label={t("addAccount")} />
+                  ) : null
+                }
+              />
+            ) : list == null ? (
+              // Nothing to keep: either the first page has not arrived yet, or the
+              // last one belongs to a repository/tab this is no longer showing.
+              <ListSkeleton rows={skeletonRows} />
+            ) : rows.length === 0 && !(endless && list.has_next) ? (
+              <EmptyHint text={page > 1 ? t("emptyPage") : t("empty")} />
+            ) : (
+              // Still the page you were reading, marked as no longer current. The
+              // alternative — swapping in a skeleton on every filter change —
+              // throws away the thing you are looking at to tell you it is being
+              // replaced.
+              <div
+                aria-busy={pending}
+                onKeyDown={escapeClears}
+                className={cn(
+                  "flex flex-col divide-y divide-border/40 transition-opacity",
+                  pending && "opacity-50"
+                )}
+              >
+                {rows.map((row, index) => (
+                  <ForgeIssueRowItem
+                    key={`${row.is_pr ? "pr" : "issue"}-${row.number}`}
+                    row={row}
+                    link={linkFor(row)}
+                    compact={isMobile || embedded}
+                    selection={selectionFor(row, index)}
+                    checks={
+                      row.is_pr && checks?.scope === listScope
+                        ? checks.byNumber.get(row.number)
+                        : undefined
+                    }
+                    checksLoading={
+                      row.is_pr &&
+                      checksPending?.scope === listScope &&
+                      checksPending.numbers.has(row.number)
+                    }
+                    onOpenDetail={() => setDetailRow(row)}
+                    onOpenChecks={() => {
+                      setDetailRow(row)
+                      checksTabNonceRef.current += 1
+                      setChecksTabRequest({
+                        number: row.number,
+                        nonce: checksTabNonceRef.current,
+                      })
+                    }}
+                    onStart={() => setStartRow(row)}
+                  />
+                ))}
+                {endless ? (
+                  <EndlessFoot
+                    list={list}
+                    viewport={viewport}
+                    paused={pending}
+                    loading={loadingMore}
+                    failure={moreFailure}
+                    clearsTabBar={selected.size === 0}
+                    onMore={loadMore}
+                  />
+                ) : null}
+              </div>
+            )}
+          </ScrollArea>
+        </>
+      )}
 
       {selected.size > 0 && readable != null ? (
         <SelectionBar
           count={selected.size}
           offPage={offPageCount}
+          clearsTabBar={endless}
           onKeyDown={escapeClears}
           onClear={clearSelection}
           onCombine={() =>
@@ -2136,7 +2455,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
         />
       ) : null}
 
-      {embedded ? (
+      {endless ? null : embedded ? (
         // A sidebar has no room for page numbers and a size picker: previous,
         // where you are, next — and nothing at all for a list that fits on one
         // page. The page size is the full page's to choose.
@@ -2283,6 +2602,7 @@ export function ForgePage({ embed }: { embed?: ForgePageEmbed } = {}) {
 function SelectionBar({
   count,
   offPage,
+  clearsTabBar,
   onKeyDown,
   onClear,
   onCombine,
@@ -2290,6 +2610,8 @@ function SelectionBar({
   count: number
   /** How many of them the list on screen does not show. */
   offPage: number
+  /** Nothing is under it: on a phone, it keeps clear of the floating tabs. */
+  clearsTabBar: boolean
   onKeyDown: (e: ReactKeyboardEvent) => void
   onClear: () => void
   onCombine: () => void
@@ -2302,7 +2624,10 @@ function SelectionBar({
       aria-label={t("selectionLabel")}
       data-forge-select=""
       onKeyDown={onKeyDown}
-      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-muted/30 px-4 py-2 text-xs"
+      className={cn(
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-muted/30 px-4 py-2 text-xs",
+        clearsTabBar && PHONE_END
+      )}
     >
       <span className="font-medium">{t("selectionCount", { count })}</span>
       {offPage > 0 ? (
@@ -2326,7 +2651,7 @@ function SelectionBar({
         <Button
           type="button"
           size="sm"
-          className="h-7 gap-1.5 rounded-full px-3 text-xs"
+          className="h-7 gap-1.5 rounded-4xl px-3 text-xs"
           disabled={tooFew}
           onClick={onCombine}
         >
@@ -2371,25 +2696,26 @@ function EmbeddedHeader({
 }) {
   const t = useTranslations("Forge")
   const tAux = useTranslations("Folder.auxPanel")
-  return (
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
-      {remote != null ? (
-        <button
-          type="button"
-          className="inline-flex min-w-0 items-center gap-1 rounded-md font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-          title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
-          onClick={() => {
-            void openUrl(repoWebUrl(remote)).catch(() => {
-              // An unopenable remote must not take the panel down with it.
-            })
-          }}
-        >
-          <span className="min-w-0 truncate">{remote.owner_repo}</span>
-          <ExternalLink className="size-3 shrink-0 opacity-60" aria-hidden />
-        </button>
-      ) : null}
-      <TabCount value={count} state={state} pending={pending} />
-      <div className="min-w-0 flex-1" />
+  const repo =
+    remote != null ? (
+      <button
+        type="button"
+        className={cn(
+          "inline-flex min-w-0 items-center gap-1 rounded-md font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
+        )}
+        title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
+        onClick={() => {
+          void openUrl(repoWebUrl(remote)).catch(() => {
+            // An unopenable remote must not take the panel down with it.
+          })
+        }}
+      >
+        <span className="min-w-0 truncate">{remote.owner_repo}</span>
+        <ExternalLink className="size-3 shrink-0 opacity-60" aria-hidden />
+      </button>
+    ) : null
+  const actions = (
+    <>
       {onNewIssue != null ? (
         <Button
           type="button"
@@ -2429,6 +2755,14 @@ function EmbeddedHeader({
       >
         <SquareArrowOutUpRight className="size-3.5" aria-hidden />
       </Button>
+    </>
+  )
+  return (
+    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/50 pl-3 pr-2">
+      {repo}
+      <TabCount value={count} state={state} pending={pending} />
+      <div className="min-w-0 flex-1" />
+      {actions}
     </div>
   )
 }
@@ -2512,6 +2846,104 @@ function CompactListFooter({
 }
 
 /**
+ * The end of an endless list: what asks for the next page as it comes near,
+ * then a spinner, or why that page did not come and a way to ask again. Once
+ * there is no more, only the two notes of the desktop's footer about a list
+ * that is not the whole of its matches.
+ */
+function EndlessFoot({
+  list,
+  viewport,
+  paused,
+  loading,
+  failure,
+  clearsTabBar,
+  onMore,
+}: {
+  list: ForgeIssueList
+  viewport: HTMLElement | null
+  /** The list is about to be replaced: nothing is added to it. */
+  paused: boolean
+  loading: boolean
+  /** Why the last one failed. It waits to be asked again: scrolling about the
+   *  end must not repeat what a forge has just refused. */
+  failure: string | null
+  /** Nothing is between it and the phone's floating tabs. */
+  clearsTabBar: boolean
+  onMore: (after: number) => void
+}) {
+  const t = useTranslations("Forge")
+  const ref = useRef<HTMLDivElement>(null)
+  const { page, has_next: hasNext } = list
+  const armed = hasNext && !paused && !loading && failure == null
+  useEffect(() => {
+    const end = ref.current
+    if (!armed || end == null || viewport == null) return
+    // Made anew for every page (`page`): an observer speaks only when the end
+    // comes into view, and a short page leaves it there.
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) onMore(page)
+      },
+      { root: viewport, rootMargin: `0px 0px ${LOAD_MORE_MARGIN} 0px` }
+    )
+    observer.observe(end)
+    return () => observer.disconnect()
+  }, [armed, viewport, page, onMore])
+
+  return (
+    <div
+      ref={ref}
+      data-testid="forge-endless-foot"
+      className={cn(
+        "flex flex-col items-center gap-2 px-4 pt-3 text-center text-xs text-muted-foreground",
+        clearsTabBar ? PHONE_END : "pb-3"
+      )}
+    >
+      {failure != null || hasNext ? (
+        // As high for the spinner as for the button that may take its place,
+        // which would otherwise come up under the floating tabs.
+        <div className="flex min-h-9 items-center justify-center gap-3">
+          {failure != null ? (
+            <>
+              <span className="min-w-0 max-w-md text-start wrap-anywhere">
+                {failure}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="shrink-0"
+                onClick={() => onMore(page)}
+              >
+                {t("commentsRetry")}
+              </Button>
+            </>
+          ) : (
+            <Loader2
+              role="status"
+              aria-label={t("commentsLoading")}
+              className="size-4 animate-spin"
+            />
+          )}
+        </div>
+      ) : (
+        <>
+          {list.incomplete ? (
+            <span className="text-amber-600 dark:text-amber-500">
+              {t("incompleteResults")}
+            </span>
+          ) : null}
+          {list.reachable_count != null ? (
+            <span>{t("reachableCap", { count: list.reachable_count })}</span>
+          ) : null}
+        </>
+      )}
+    </div>
+  )
+}
+
+/**
  * How many items this tab holds, under the filters currently in force.
  *
  * On the switcher rather than under a heading, because the count that earns
@@ -2548,7 +2980,7 @@ function TabCount({
       // point; the title is what says WHICH twelve.
       title={t(countKey, { count: value })}
       className={cn(
-        "rounded-full bg-foreground/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums transition-opacity",
+        "rounded-4xl bg-foreground/10 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums transition-opacity",
         pending && "opacity-40"
       )}
     >
@@ -2618,7 +3050,7 @@ function RepoBar({
   return (
     // One chip of the same family as the filter pills below (`ws-msg-chip` is
     // what keeps it in step once a workspace background is on).
-    <div className="ws-msg-chip flex h-8 min-w-0 items-center gap-1 rounded-full bg-muted/50 px-0.5 py-0.5">
+    <div className="ws-msg-chip flex h-8 min-w-0 items-center gap-1 rounded-4xl bg-muted/50 px-0.5 py-0.5">
       <FolderSelect
         folders={folders}
         value={folderId}
@@ -2632,7 +3064,7 @@ function RepoBar({
           <Separator orientation="vertical" className="!h-4" />
           <button
             type="button"
-            className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full px-2 font-mono text-[0.8125rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex h-7 min-w-0 items-center gap-1 rounded-4xl px-2 font-mono text-[0.8125rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             title={`${t("openRepo")} · ${remote.server_host}/${remote.owner_repo}`}
             onClick={() => {
               void openUrl(repoWebUrl(remote)).catch(() => {
@@ -2694,7 +3126,7 @@ function LabelFilter({
           />
           {t("labelsFilter")}
           {active ? (
-            <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
+            <span className="rounded-4xl bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none tabular-nums">
               {selected.length}
             </span>
           ) : null}
@@ -2906,7 +3338,7 @@ function ListFooter({
             <SelectTrigger
               size="sm"
               aria-label={t("pageSize")}
-              className="h-7 w-auto gap-1 rounded-full px-2.5 text-xs"
+              className="h-7 w-auto gap-1 rounded-4xl px-2.5 text-xs"
             >
               <SelectValue />
             </SelectTrigger>
@@ -2933,7 +3365,7 @@ function EmptyHint({
   action?: ReactNode
 }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
+    <div className="flex h-full flex-col items-center justify-center gap-2 px-6 pb-[var(--mobile-tabbar-inset,0px)] text-center text-sm text-muted-foreground">
       <GitPullRequestArrow className="h-6 w-6 opacity-40" />
       <span className="max-w-md text-balance">{text}</span>
       {action != null ? <div className="mt-1">{action}</div> : null}
@@ -2965,7 +3397,7 @@ function ListSkeleton({ rows }: { rows: number }) {
             />
             <Skeleton className="h-3 w-28" />
           </div>
-          <Skeleton className="h-7 w-16 shrink-0 self-center rounded-full" />
+          <Skeleton className="h-7 w-16 shrink-0 self-center rounded-4xl" />
         </div>
       ))}
     </div>
@@ -2985,7 +3417,7 @@ function FooterPlaceholder() {
       data-testid="forge-footer"
       className="flex shrink-0 items-center justify-center border-t border-border/60 px-4 py-2"
     >
-      <Skeleton className="h-8 w-56 rounded-full" />
+      <Skeleton className="h-8 w-56 rounded-4xl" />
     </div>
   )
 }

@@ -938,9 +938,9 @@ type Action =
       message: string
       /** The agent's own words, as opposed to codeg's verdict. */
       fromAgent: boolean
-      /** `message` also streamed as reply text, which the line replaces
+      /** The reply text that told this failure, which the line replaces
        *  (`SessionFailureRecord.echoed_in_reply`). */
-      echoedInReply?: boolean
+      echoedText?: string
       /** The failure record's category is `limit`. */
       limit?: boolean
       failedAt?: number
@@ -1855,7 +1855,7 @@ function ensureLiveMessage(prev: LiveMessage | null): LiveMessage {
 }
 
 /**
- * `content` without the failure account `message` a reply chunk told (see
+ * `content` without the failure account `echo` a reply chunk told (see
  * `SessionFailureRecord.echoed_in_reply`): its LAST occurrence in the last
  * main-thread text block is cut out — anything the agent appended after it
  * (Antigravity's citation notice) stays — and the block goes once nothing is
@@ -1871,10 +1871,10 @@ function ensureLiveMessage(prev: LiveMessage | null): LiveMessage {
  */
 export function dropEchoedFailureText(
   content: LiveContentBlock[],
-  message: string,
+  echo: string,
   continued = false
 ): LiveContentBlock[] {
-  const account = message.trim()
+  const account = echo.trim()
   if (!account) return content
   let index = -1
   for (let i = content.length - 1; i >= 0; i--) {
@@ -3488,8 +3488,8 @@ function connectionsReducer(
       // The account already streamed as reply text (Antigravity tells a dead
       // executor as an ordinary reply chunk, and only its trajectory says it
       // ended the turn): the line takes those words' place, as on reload.
-      const content = action.echoedInReply
-        ? dropEchoedFailureText(prev.content, message)
+      const content = action.echoedText
+        ? dropEchoedFailureText(prev.content, action.echoedText)
         : prev.content
       const next = new Map(state)
       next.set(action.contextKey, {
@@ -3697,7 +3697,8 @@ function connectionsReducer(
 // ── Ref-based store (replaces useReducer + Context) ──
 
 /**
- * A `connect()` that has started but has not yet produced a store entry.
+ * A `connect()` that has started but has not yet produced a store entry (on a
+ * reconnect the dropped connection's entry is still there meanwhile).
  *
  * The whole establishment leg — agent spawn, ACP `initialize`, then
  * `session/resume|load|new` — happens inside ONE `await acpConnect(...)`, and
@@ -6622,8 +6623,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                 own ||
                 tFailure(sessionFailureCategoryLabelKey(e.record.category)),
               fromAgent: own.length > 0,
-              echoedInReply:
-                own.length > 0 && e.record.echoed_in_reply === true,
+              echoedText: e.record.echoed_in_reply
+                ? (e.record.echoed_text ?? own)
+                : undefined,
               limit: e.record.category === "limit",
               failedAt: Date.now(),
             })
@@ -6792,7 +6794,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               retryDelayMs: e.retry_delay_ms ?? null,
               reportsError: e.message.trim().length > 0,
             },
-            echoedText: e.echoed_in_reply ? e.message : undefined,
+            echoedText: e.echoed_in_reply
+              ? (e.echoed_text ?? e.message)
+              : undefined,
           })
           break
         }
@@ -7165,6 +7169,15 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                 return t("backendErrors.sessionLoadProviderMismatch", {
                   agent: agentLabel,
                   detail: e.message,
+                })
+              // codex-acp 2.16 reopens a thread with the permissions codex
+              // stored for it, and refuses one that none of the modes it offers
+              // now represents (a managed requirement removed that mode). A
+              // sandbox mode set in Codex's settings is passed up front and
+              // wins over the stored permissions, so the message points there.
+              case "permissions_mismatch":
+                return t("backendErrors.sessionLoadPermissionsMismatch", {
+                  agent: agentLabel,
                 })
               case "session_archived":
                 return recoveryCommand
@@ -8534,6 +8547,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           agentType,
           workingDir: nextWorkingDir,
         })
+        // The entry speaks for itself from here: with the marker still up, one
+        // that fails while its snapshot loads would read as still connecting.
+        setConnectPending(contextKey, null)
 
         // Subscribe-with-Snapshot path. When the active transport supports
         // the attach protocol (currently web mode), the per-connection WS
@@ -9283,11 +9299,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     async (contextKey: string, requestId: string, optionId: string) => {
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) {
-        console.error(
-          "[AcpConnections] respondPermission: no connection for",
-          contextKey
+        // Throw, don't silently return (as `answerQuestion` below): the
+        // permission card awaits this and holds its options disabled and its
+        // collapse locked until it settles. A quiet resolve clears nothing, so
+        // the card would sit "sending" for good; the throw routes to its
+        // retryable inline error instead.
+        throw new Error(
+          `[AcpConnections] respondPermission: no connection for ${contextKey}`
         )
-        return
       }
       try {
         lastActivityRef.current.set(contextKey, Date.now())

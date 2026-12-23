@@ -19,7 +19,10 @@ import {
   MessageInput,
   type ComposerInjectContent,
 } from "@/components/chat/message-input"
+import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { MessageQueueDisplay } from "@/components/chat/message-queue-display"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
+import { CHAT_DOCK_PX } from "@/lib/chat-content-width"
 import { cn } from "@/lib/utils"
 
 interface ChatInputProps {
@@ -41,6 +44,8 @@ interface ChatInputProps {
   onModeChange?: (modeId: string) => void
   onConfigOptionChange?: (configId: string, valueId: string) => void
   agentType?: AgentType | null
+  /** Pass-through: see `MessageInput.agentPicker`. */
+  agentPicker?: ComposerAgentPicker | null
   availableCommands?: AvailableCommandInfo[] | null
   /** Pass-through: see `MessageInput.promptSuggestion`. */
   promptSuggestion?: string | null
@@ -105,12 +110,8 @@ interface ChatInputProps {
   /** Pass-through: see `MessageInput.conversationId`. */
   conversationId?: number | null
   /** Drop the input's own horizontal padding when an ancestor already supplies
-   *  the gutter (the welcome column wraps this in its own `px-4`). */
+   *  the gutter (the welcome column has the same `CHAT_DOCK_PX`). */
   flush?: boolean
-  /** Use a taller minimum height for the composer. Set for the welcome
-   *  (new-conversation) composer, which sits in a roomy empty state; active and
-   *  historical conversations keep the compact default. */
-  tall?: boolean
 }
 
 export const ChatInput = memo(function ChatInput({
@@ -131,6 +132,7 @@ export const ChatInput = memo(function ChatInput({
   onModeChange,
   onConfigOptionChange,
   agentType,
+  agentPicker,
   availableCommands,
   promptSuggestion,
   attachmentTabId,
@@ -160,9 +162,9 @@ export const ChatInput = memo(function ChatInput({
   onInjectConsumed,
   conversationId,
   flush = false,
-  tall = false,
 }: ChatInputProps) {
   const t = useTranslations("Folder.chat.chatInput")
+  const phone = useMobileUi()
   const isConnected = status === "connected"
   const isPrompting = status === "prompting"
   const isConnecting = status === "connecting"
@@ -184,11 +186,11 @@ export const ChatInput = memo(function ChatInput({
   // composer's bottom edge, so the docked composer keeps only a tight bottom gap
   // (pb-1) — matching the row's own `pt-1` top gap, so the selectors read as
   // evenly spaced above and below rather than floating over a wide margin. The
-  // welcome/draft composer (`flush`) uses the same pb-1 but supplies its own
-  // px-4 gutter.
+  // welcome/draft composer (`flush`) uses the same pb-1; its column brings the
+  // side padding.
   return (
     <div
-      className={cn("pt-0", flush ? "pb-1" : "px-4 pb-1")}
+      className={cn("pt-0", flush ? "pb-1" : cn("pb-1", CHAT_DOCK_PX))}
       onContextMenu={(event) => event.stopPropagation()}
       // Touch and pen open a context menu from a LONG PRESS, which Radix arms on
       // pointerdown — and the whole conversation panel (composer included) sits
@@ -237,6 +239,7 @@ export const ChatInput = memo(function ChatInput({
         onModeChange={onModeChange}
         onConfigOptionChange={onConfigOptionChange}
         agentType={agentType}
+        agentPicker={agentPicker}
         availableCommands={availableCommands}
         promptSuggestion={promptSuggestion}
         commandsLoading={commandsLoading}
@@ -265,13 +268,11 @@ export const ChatInput = memo(function ChatInput({
             ? t("connecting")
             : isPrompting
               ? t("agentResponding", { agent: agentName ?? "Agent" })
-              : t("sendMessage")
+              : // A phone's one line has no room for the hints.
+                phone
+                ? t("askAnything")
+                : t("sendMessage")
         }
-        // The floor goes through `tall`, not through a `min-h-*` here: the box
-        // and its editable area carry two halves of the same number, and only
-        // MessageInput knows the action row that divides them.
-        tall={tall}
-        className="max-h-60"
       />
     </div>
   )

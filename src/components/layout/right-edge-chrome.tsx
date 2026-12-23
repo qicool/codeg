@@ -18,6 +18,7 @@ import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { rightChromeClusterWidth } from "@/lib/window-chrome"
 import {
   ExtensionWorkspaceActions,
+  SLOT_WIDTH,
   useExtensionWorkspaceActionsWidth,
 } from "@/components/extensions/mounts/workspace-actions"
 import { useExtensionPageActionsWidth } from "@/components/extensions/page-actions"
@@ -40,19 +41,22 @@ export function RightEdgeChrome() {
   // Full-page workbench routes (tasks / automations) overlay the workspace the
   // terminal and aux panel live in — toggling them there is invisible, so the
   // two buttons hide and the route's own page-level controls take their slots
-  // (WorkbenchRouteChromeActions below). The way OUT of such a route is the
-  // breadcrumb button at the head of its title (see WorkbenchPageTitle), not
-  // this corner.
-  const { isConversations } = useWorkbenchRoute()
+  // (WorkbenchRouteChromeActions below). The way OUT of such a route is its
+  // title's — the × on the title's tab (see WorkbenchPageTitle) — not this
+  // corner.
+  const { isConversations, routeId } = useWorkbenchRoute()
   const { isOpen: auxPanelOpen, toggle: toggleAuxPanel } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
   const isMac = useIsMac()
   const { shortcuts } = useShortcutSettings()
   const { zoomLevel } = useZoomLevel()
-  // Extension buttons past the built-in slots: workspace actions on the
-  // conversations, an extension page's header actions on its page.
-  const extensionActionsWidth =
-    useExtensionWorkspaceActionsWidth() + useExtensionPageActionsWidth()
+  // Buttons past the built-in slots: the extensions' workspace actions on the
+  // conversations, an extension page's header actions on its page, and the
+  // assistants' third (`PersonalAgentChromeActions`).
+  const extraWidth =
+    useExtensionWorkspaceActionsWidth() +
+    useExtensionPageActionsWidth() +
+    (routeId === "personalAgent" ? SLOT_WIDTH : 0)
 
   const handleOpenSettings = useCallback(() => {
     openSettingsWindow().catch((err) => {
@@ -64,7 +68,7 @@ export function RightEdgeChrome() {
     <div
       className="flex h-full items-center"
       style={{
-        width: rightChromeClusterWidth(zoomLevel, extensionActionsWidth),
+        width: rightChromeClusterWidth(zoomLevel, extraWidth),
       }}
     >
       {/* Empty head is a window-drag region; buttons stay flush right. */}

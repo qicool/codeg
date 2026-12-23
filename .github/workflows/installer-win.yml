@@ -98,6 +98,8 @@ jobs:
           set -euo pipefail
           cargo test --locked -p codeg-acp --no-default-features --lib acp::delegation
           cargo test --locked -p codeg-acp --no-default-features --lib acp::manager::tests::continuation_
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::manager::tests::passive_release_
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::manager::tests::retained_sweep_
           cargo test --locked -p codeg-acp --no-default-features --lib acp::lifecycle
           cargo test --locked -p codeg-acp --no-default-features --lib acp::session_state::tests::a_turns_terminal_failure_is_kept_at_turn_complete
           cargo test --locked -p codeg-acp --no-default-features --lib acp::background_watch::tests::a_clear_arms_its_rollover_hunt_only_once_taken

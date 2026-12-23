@@ -23,7 +23,9 @@ import { useAppI18n } from "@/components/i18n-provider"
 import { CliAccessSettings } from "@/components/settings/cli-access-settings"
 import { DataSyncSettings } from "@/components/settings/data-sync-settings"
 import { ReleaseNotes } from "@/components/settings/release-notes"
+import { SrnAccountCard } from "@/components/settings/srn-account-card"
 import { SettingsSection } from "@/components/shared/settings-section"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -54,7 +56,6 @@ import {
 } from "@/lib/api"
 import { isLocalDesktop, openUrl } from "@/lib/platform"
 import type { AppLocale } from "@/lib/types"
-import { readLastCheck } from "@/lib/update-check-storage"
 import { describeAppUpdateError, usesTauriUpdater } from "@/lib/updater"
 import { useAppUpdate } from "@/components/providers/update-provider"
 import { APP_LOCALES } from "@/lib/i18n"
@@ -111,6 +112,7 @@ export function SystemNetworkSettings() {
   const locale = useLocale()
   const { languageSettings, languageSettingsLoaded, setLanguageSettings } =
     useAppI18n()
+  const mobileUi = useMobileUi()
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -299,17 +301,13 @@ export function SystemNetworkSettings() {
       console.error("[Settings] load system settings failed:", err)
     })
     // The version, capability bits and "is there an update" answer all come
-    // from the provider: it seeds local status on mount, restores the last
-    // result from storage and runs the periodic manifest check. So opening
-    // this page no longer costs a second check — unless nothing has ever been
-    // checked (read from storage, not from provider state, which the provider
-    // seeds in its own effect and therefore may not have applied yet), or the
-    // last attempt failed, in which case opening this page is a natural retry.
-    if (!readLastCheck() || checkError) {
-      checkNow({ silent: true }).catch((err) => {
-        console.error("[Settings] auto check update failed:", err)
-      })
-    }
+    // from the provider, which also runs the periodic manifest check. Opening
+    // this page still asks once, whatever the cache says: it is where people
+    // come to see whether they're current. Silent, as nobody clicked — a
+    // failure shows in the banner rather than as a toast.
+    checkNow({ silent: true }).catch((err) => {
+      console.error("[Settings] auto check update failed:", err)
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -460,7 +458,7 @@ export function SystemNetworkSettings() {
             <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
             <Button
               variant="ghost"
-              className="size-5 rounded-full"
+              className="size-5 rounded-4xl"
               onClick={() => openUrl("https://github.com/spacering-net/codeg")}
             >
               <GithubMarkIcon className="size-5" />
@@ -470,6 +468,10 @@ export function SystemNetworkSettings() {
             {t("sectionDescription")}
           </p>
         </section>
+
+        {/* The phone's Settings tab heads with this computer's account
+            already, one screen up: a second card here would only repeat it. */}
+        {mobileUi ? null : <SrnAccountCard />}
 
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">
@@ -590,14 +592,14 @@ export function SystemNetworkSettings() {
                     </span>
                   )}
                 </div>
-                <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                <div className="h-1.5 rounded-4xl bg-muted overflow-hidden">
                   {downloadDeterminate ? (
                     <div
-                      className="h-full rounded-full bg-primary transition-all duration-300"
+                      className="h-full rounded-4xl bg-primary transition-all duration-300"
                       style={{ width: `${downloadPercent}%` }}
                     />
                   ) : (
-                    <div className="h-full w-1/3 rounded-full bg-primary animate-pulse" />
+                    <div className="h-full w-1/3 rounded-4xl bg-primary animate-pulse" />
                   )}
                 </div>
               </div>

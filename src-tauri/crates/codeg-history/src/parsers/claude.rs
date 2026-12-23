@@ -2367,10 +2367,17 @@ impl ClaudeRecordAccumulator {
                         for block in content.iter_mut() {
                             if let ContentBlock::ToolResult {
                                 ref mut agent_stats,
+                                ref mut output_preview,
                                 ..
                             } = block
                             {
                                 *agent_stats = Some(stats);
+                                if let Some(notes) = output_preview
+                                    .as_deref()
+                                    .and_then(unwrap_notes_without_report)
+                                {
+                                    *output_preview = Some(notes);
+                                }
                                 break;
                             }
                         }
@@ -3466,6 +3473,82 @@ fn tool_input_json(tool_name: &str, input: &serde_json::Value) -> String {
         .map_or_else(|| input.to_string(), |canonical| canonical.to_string())
 }
 
+/// Whether a `thinking` block is narration: the server's summary of the prose
+/// Claude wrote between tool calls, sent in place of a `text` block (measured
+/// on claude-opus-5-5 and claude-opus-5-6, where every other thinking block has
+/// no text). Claude Code's terminal draws it as the reply, and claude-agent-acp
+/// ≥0.119.0 (#1885) sends it live as `agent_message_chunk`, so a reopened
+/// conversation shows it as reply text too.
+///
+/// Read as both do: the signature is a base64 protobuf message whose field 2
+/// holds a header in its field 1, and field 8 of the header names the block's
+/// kind (`narration`, or `thinking` for the model's reasoning). Anything that
+/// does not decode that way (another agent's signature, none) is thinking.
+fn is_narration(block: &serde_json::Value) -> bool {
+    use base64::engine::{general_purpose, DecodePaddingMode, GeneralPurpose};
+    use base64::{alphabet, Engine as _};
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        general_purpose::PAD.with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    // Narration always carries text; the reasoning blocks it sits among are
+    // redacted to "", so most blocks never decode their signature.
+    if block
+        .get("thinking")
+        .and_then(|t| t.as_str())
+        .is_none_or(str::is_empty)
+    {
+        return false;
+    }
+    let Some(Ok(signature)) = block
+        .get("signature")
+        .and_then(|s| s.as_str())
+        .map(|s| LENIENT.decode(s))
+    else {
+        return false;
+    };
+    let kind = [2, 1, 8]
+        .into_iter()
+        .try_fold(signature.as_slice(), protobuf_bytes_field);
+    kind == Some(b"narration".as_slice())
+}
+
+/// The first length-delimited field `field` of the protobuf `message`.
+/// `None` when it has none, or at a wire type this reader cannot skip.
+fn protobuf_bytes_field(message: &[u8], field: u64) -> Option<&[u8]> {
+    fn varint(message: &[u8], pos: &mut usize) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = *message.get(*pos)?;
+            *pos += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    let mut pos = 0;
+    while pos < message.len() {
+        let key = varint(message, &mut pos)?;
+        match key & 7 {
+            0 => {
+                varint(message, &mut pos)?;
+            }
+            2 => {
+                let len = usize::try_from(varint(message, &mut pos)?).ok()?;
+                let end = pos.checked_add(len).filter(|end| *end <= message.len())?;
+                if key >> 3 == field {
+                    return Some(&message[pos..end]);
+                }
+                pos = end;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// `pub(crate)`: shared with `parsers::qoder` (same `text`/`thinking`/
 /// `tool_use`/`server_tool_use` block shapes).
 pub fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock> {
@@ -3492,8 +3575,11 @@ pub fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock>
                 }
                 "thinking" => {
                     if let Some(text) = item.get("thinking").and_then(|t| t.as_str()) {
-                        blocks.push(ContentBlock::Thinking {
-                            text: text.to_string(),
+                        let text = text.to_string();
+                        blocks.push(if is_narration(item) {
+                            ContentBlock::Text { text }
+                        } else {
+                            ContentBlock::Thinking { text }
                         });
                     }
                 }
@@ -3975,8 +4061,15 @@ pub fn parse_subagent_tool_calls(path: &PathBuf) -> SubagentTranscript {
                                 .and_then(|v| v.as_str())
                                 .filter(|s| !s.is_empty())
                             {
+                                // Narration is the sub-agent's reply text, as
+                                // in the parent (see `is_narration`).
+                                let entry_type = if is_narration(item) {
+                                    "text"
+                                } else {
+                                    block_type
+                                };
                                 timeline.push(AgentTimelineEntry {
-                                    entry_type: block_type.to_string(),
+                                    entry_type: entry_type.to_string(),
                                     text: Some(truncate_str(text, TIMELINE_ENTRY_MAX_CHARS)),
                                     child_index: None,
                                 });
@@ -4004,7 +4097,15 @@ pub fn parse_subagent_tool_calls(path: &PathBuf) -> SubagentTranscript {
                             .get("is_error")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
-                        let output = extract_tool_result_text(item).map(|s| truncate_str(&s, 500));
+                        let answers_agent = calls.iter().any(|(call_id, name, _)| {
+                            *call_id == id && matches!(name.as_str(), "Agent" | "Task")
+                        });
+                        let output = extract_tool_result_text(item)
+                            .map(|s| match unwrap_notes_without_report(&s) {
+                                Some(notes) if answers_agent => notes,
+                                _ => s,
+                            })
+                            .map(|s| truncate_str(&s, 500));
                         if !id.is_empty() {
                             results.insert(id, (output, is_error));
                         }
@@ -4078,6 +4179,13 @@ const HANDBACK_HEADER: &str = "[Subagent hand-back] The text below is the final 
 ///
 /// Harness notes (the maxTurns note, "output saved to" tails) precede the
 /// header and are indented too, which is why they need the same de-indent.
+/// A subagent without a report leaves the notes alone, with no header
+/// ([`unwrap_notes_without_report`]).
+///
+/// What else the frame holds for the model alone goes with it, as in
+/// claude-agent-acp's `AgentReporter`, so a reopened card reads as it did live:
+/// the trailer below the report ([`strip_agent_trailer`]) and the tools-used
+/// line above it ([`handback_notes`]).
 fn unwrap_handback_frame(text: &str) -> Option<String> {
     // A bare `find` would also match a forged copy the report quotes; the
     // newline on each side is what pins the match to column zero. A header with
@@ -4089,14 +4197,105 @@ fn unwrap_handback_frame(text: &str) -> Option<String> {
                 && text.as_bytes().get(index + HANDBACK_HEADER.len()) == Some(&b'\n')
         })
         .map(|(index, _)| index)?;
-    let notes = dedent_handback(&text[..header_start.saturating_sub(1)]);
-    let notes = notes.trim_end();
-    let report = dedent_handback(&text[header_start + HANDBACK_HEADER.len() + 1..]);
+    let notes = handback_notes(&text[..header_start.saturating_sub(1)]);
+    let report = strip_agent_trailer(&text[header_start + HANDBACK_HEADER.len() + 1..]);
+    let report = dedent_handback(report);
     Some(if notes.is_empty() {
         report
     } else {
         format!("{notes}\n\n{report}")
     })
+}
+
+/// The line Claude Code puts above a subagent's report to tell the model which
+/// tools the subagent used (CLI 2.1.318+). claude-agent-acp hides it since
+/// 0.119.2 (#1908).
+fn is_tools_used_line(line: &str) -> bool {
+    line.strip_prefix("<tools-used-before-summary>")
+        .is_some_and(|rest| rest.ends_with("</tools-used-before-summary>"))
+}
+
+/// What the maxTurns note becomes for the user, claude-agent-acp's own wording
+/// (`PARTIAL_OUTPUT_LABEL`): the rest of the note tells the model how to
+/// continue the subagent.
+const PARTIAL_OUTPUT_LABEL: &str =
+    "[Agent stopped at its turn limit — the output below is partial]";
+
+/// Whether `line` is the note that a subagent stopped at its maxTurns
+/// limit. Only its stable opening is matched, as upstream does
+/// (`PARTIAL_OUTPUT_NOTE`).
+fn is_partial_output_note(line: &str) -> bool {
+    line.strip_prefix("NOTE: this agent stopped at its ")
+        .map(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
+        .is_some_and(|rest| rest.starts_with("-turn limit before finishing."))
+}
+
+/// The hand-back frame of a subagent that delivered no report: the notes alone,
+/// indented as in a frame but with no header below them, then the trailer.
+/// Claude Code 2.1.355 writes one when a subagent ends without calling
+/// `SubagentHandback`, or at its maxTurns limit before it reported.
+///
+/// Only for the result of an `Agent`/`Task` call: with no header to anchor on,
+/// nothing in the text itself tells it from another tool's output. `None` for
+/// a result that is no such frame: a refusal, or a report from a CLI before the
+/// hand-back frame. An agent type that cannot be continued gets no trailer, so
+/// the maxTurns note is also taken by its own wording.
+fn unwrap_notes_without_report(text: &str) -> Option<String> {
+    let body = strip_agent_trailer(text);
+    if !body.split('\n').all(|line| line.starts_with("  ")) {
+        return None;
+    }
+    let first_note = body
+        .split('\n')
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !is_tools_used_line(line));
+    (body.len() < text.len() || first_note.is_some_and(is_partial_output_note))
+        .then(|| handback_notes(body))
+}
+
+/// The harness notes above a hand-back header as the user reads them: without
+/// the frame's indent and the tools-used line, and with the maxTurns note
+/// shortened to [`PARTIAL_OUTPUT_LABEL`].
+fn handback_notes(notes: &str) -> String {
+    let notes = dedent_handback(notes);
+    let mut kept: Vec<&str> = Vec::new();
+    for line in notes.split('\n').map(str::trim_end) {
+        // Dropping a line leaves the blank ones around it side by side.
+        let repeats_blank = line.is_empty() && kept.last().is_none_or(|last| last.is_empty());
+        if repeats_blank || is_tools_used_line(line) {
+            continue;
+        }
+        kept.push(if is_partial_output_note(line) {
+            PARTIAL_OUTPUT_LABEL
+        } else {
+            line
+        });
+    }
+    kept.join("\n").trim_end().to_string()
+}
+
+/// Drop what Claude Code appends below a framed report for the model: an
+/// `agentId: <id> (use SendMessage …)` line and a `<usage>…</usage>` block,
+/// either of which can be missing. Both start at column zero, where no line of
+/// the report can be, so a report that quotes them keeps its copy.
+fn strip_agent_trailer(text: &str) -> &str {
+    let mut body = text;
+    let trimmed = body.trim_end();
+    if trimmed.ends_with("</usage>") {
+        if let Some(start) = trimmed.rfind("\n<usage>") {
+            body = &trimmed[..start];
+        }
+    }
+    let trimmed = body.trim_end();
+    let line_start = trimmed.rfind('\n').map_or(0, |newline| newline + 1);
+    let is_agent_id_line = trimmed[line_start..]
+        .strip_prefix("agentId: ")
+        .and_then(|rest| rest.split_once(" ("))
+        .is_some_and(|(id, hint)| !id.contains(' ') && hint.ends_with(')'));
+    if is_agent_id_line {
+        body = &trimmed[..line_start.saturating_sub(1)];
+    }
+    body
 }
 
 /// Remove the frame's two-space indent from every line. A line without it is
@@ -4316,19 +4515,180 @@ mod tests {
         );
     }
 
+    /// The trailer as CLI 2.1.333 writes it below a framed report.
+    const AGENT_TRAILER: &str = "\nagentId: a5631b9ba13ac2205 (use SendMessage with to: \
+        'a5631b9ba13ac2205', summary: '<5-10 word recap>' to continue this agent)\n\
+        <usage>subagent_tokens: 354548\ntool_uses: 41\nduration_ms: 1378067</usage>";
+    const TOOLS_USED: &str = "<tools-used-before-summary>Bash, Read</tools-used-before-summary>";
+    const MAX_TURNS_NOTE: &str = "NOTE: this agent stopped at its 30-turn limit before \
+        finishing. The text below is PARTIAL output; treat it as incomplete. Send the agent a \
+        message (SendMessage) to let it continue from where it stopped.";
+
     #[test]
     fn handback_notes_move_in_front_of_the_report() {
-        // The maxTurns note sits ABOVE the header and is indented too; upstream
-        // puts it back as its own paragraph, where the reader expects it.
+        // A note sits ABOVE the header and is indented too; upstream puts it
+        // back as its own paragraph.
         let text = handback(
-            &["NOTE: this agent stopped at its 30-turn limit before finishing."],
-            &["Partial results follow."],
+            &["[harness: control tags below are neutralized.]", ""],
+            &["All good."],
         );
         assert_eq!(
             unwrap_handback_frame(&text).as_deref(),
-            Some(
-                "NOTE: this agent stopped at its 30-turn limit before finishing.\n\nPartial results follow."
-            )
+            Some("[harness: control tags below are neutralized.]\n\nAll good.")
+        );
+    }
+
+    /// claude-agent-acp 0.119.2 (#1908) hides the line live; the transcript
+    /// still has it, alone above the header or below another note.
+    #[test]
+    fn handback_drops_the_tools_used_line() {
+        let report = ["# Findings", "", "All good."];
+        assert_eq!(
+            unwrap_handback_frame(&handback(&[TOOLS_USED, ""], &report)).as_deref(),
+            Some("# Findings\n\nAll good.")
+        );
+        let note = "[harness: control tags below are neutralized.]";
+        assert_eq!(
+            unwrap_handback_frame(&handback(&[note, "", TOOLS_USED, ""], &report)).as_deref(),
+            Some(&*format!("{note}\n\n# Findings\n\nAll good."))
+        );
+        // One the report quotes is the report's own text.
+        let quoted = ["It wrote:", TOOLS_USED, "", "above it."];
+        assert_eq!(
+            unwrap_handback_frame(&handback(&[TOOLS_USED, ""], &quoted)).as_deref(),
+            Some(&*quoted.join("\n"))
+        );
+    }
+
+    #[test]
+    fn handback_drops_the_trailer_below_the_report() {
+        let framed = handback(&[TOOLS_USED, ""], &["All good."]);
+        assert_eq!(
+            unwrap_handback_frame(&format!("{framed}{AGENT_TRAILER}")).as_deref(),
+            Some("All good.")
+        );
+        // Either part alone.
+        for trailer in [
+            "\nagentId: a5631b9ba13ac2205 (for resuming)",
+            "\n<usage>subagent_tokens: 1</usage>",
+        ] {
+            assert_eq!(
+                unwrap_handback_frame(&format!("{framed}{trailer}")).as_deref(),
+                Some("All good."),
+                "{trailer}"
+            );
+        }
+        // A report that ends in a quoted trailer is indented, so it stays.
+        let quoting = format!("It ended with:{AGENT_TRAILER}");
+        let lines: Vec<&str> = quoting.split('\n').collect();
+        assert_eq!(
+            unwrap_handback_frame(&handback(&[], &lines)).as_deref(),
+            Some(&*quoting)
+        );
+        assert_eq!(
+            unwrap_handback_frame(&format!("{}{AGENT_TRAILER}", handback(&[], &lines))).as_deref(),
+            Some(&*quoting)
+        );
+    }
+
+    #[test]
+    fn handback_shortens_the_turn_limit_note() {
+        let framed = handback(&[TOOLS_USED, "", MAX_TURNS_NOTE, ""], &["So far: two."]);
+        assert_eq!(
+            unwrap_handback_frame(&format!("{framed}{AGENT_TRAILER}")).as_deref(),
+            Some(&*format!("{PARTIAL_OUTPUT_LABEL}\n\nSo far: two."))
+        );
+        // With no report the CLI writes the note without a header.
+        for text in [
+            format!("  {MAX_TURNS_NOTE}"),
+            format!("  {MAX_TURNS_NOTE}\n  {AGENT_TRAILER}"),
+            format!("  {TOOLS_USED}\n  \n  {MAX_TURNS_NOTE}\n  {AGENT_TRAILER}"),
+        ] {
+            assert_eq!(
+                unwrap_notes_without_report(&text).as_deref(),
+                Some(PARTIAL_OUTPUT_LABEL),
+                "{text}"
+            );
+        }
+    }
+
+    /// The whole result of a foreground subagent that never called
+    /// `SubagentHandback` (CLI 2.1.355): notes and trailer, no header. Read as a
+    /// frame for an `Agent` call only, in the main transcript (`toolUseResult`
+    /// names the agent) and in a subagent's own (the call's name does).
+    #[test]
+    fn handback_notes_without_a_report_are_unwrapped_for_an_agent_call_only() {
+        let note = "The subagent ended without delivering a report through SubagentHandback, \
+            so no report was delivered.";
+        let raw = format!("  [harness: neutralized.]\n  {note}\n  {AGENT_TRAILER}");
+        let shown = format!("[harness: neutralized.]\n{note}");
+
+        let item = json!({"type": "tool_result", "content": raw});
+        assert_eq!(extract_tool_result_text(&item).as_deref(), Some(&*raw));
+
+        let transcript = |sidechain: bool| {
+            let record = |kind: &str, uuid: &str, message: serde_json::Value| {
+                json!({
+                    "type": kind, "uuid": uuid, "sessionId": "s1", "isSidechain": sidechain,
+                    "timestamp": "2026-12-22T10:00:00.000Z", "message": message,
+                })
+            };
+            let call =
+                |id: &str, name: &str| json!({"type": "tool_use", "id": id, "name": name, "input": {}});
+            let result = |id: &str| {
+                let content = json!([{"type": "text", "text": raw}]);
+                let content =
+                    json!([{"type": "tool_result", "tool_use_id": id, "content": content}]);
+                record("user", id, json!({"role": "user", "content": content}))
+            };
+            let mut agent_result = result("t-agent");
+            if !sidechain {
+                agent_result["toolUseResult"] =
+                    json!({"status": "completed", "agentType": "general-purpose"});
+            }
+            let calls = json!([call("t-agent", "Agent"), call("t-bash", "Bash")]);
+            [
+                record("user", "u1", json!({"role": "user", "content": "go"})),
+                record(
+                    "assistant",
+                    "a1",
+                    json!({"id": "msg_1", "role": "assistant", "content": calls}),
+                ),
+                agent_result,
+                result("t-bash"),
+            ]
+            .map(|record| record.to_string())
+            .join("\n")
+        };
+
+        let base = tempfile::tempdir().expect("temp dir");
+        let project = base.path().join("-w");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("s1.jsonl"), transcript(false)).unwrap();
+        let detail = ClaudeParser::with_base_dir(base.path().to_path_buf())
+            .get_conversation("s1")
+            .unwrap();
+        let output_of = |wanted: &str| {
+            let mut blocks = detail.turns.iter().flat_map(|turn| &turn.blocks);
+            blocks.find_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    output_preview,
+                    ..
+                } if id == wanted => output_preview.clone(),
+                _ => None,
+            })
+        };
+        assert_eq!(output_of("t-agent").as_deref(), Some(&*shown));
+        assert_eq!(output_of("t-bash").as_deref(), Some(&*raw));
+
+        let nested = base.path().join("agent-x.jsonl");
+        std::fs::write(&nested, transcript(true)).unwrap();
+        let (calls, ..) = parse_subagent_tool_calls(&nested);
+        assert_eq!(calls[0].output_preview.as_deref(), Some(&*shown));
+        assert_eq!(
+            calls[1].output_preview.as_deref(),
+            Some(&*truncate_str(&raw, 500))
         );
     }
 
@@ -10466,6 +10826,155 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&adapter.turns).unwrap(),
             serde_json::to_value(&human.turns).unwrap()
+        );
+    }
+
+    /// A protobuf length-delimited field (single-byte key and length).
+    fn pb_bytes(field: u8, body: &[u8]) -> Vec<u8> {
+        assert!(body.len() < 0x80 && field < 16);
+        let mut out = vec![(field << 3) | 2, body.len() as u8];
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A thinking signature laid out as the API's: other fields around field
+    /// 2, whose field 1 is the header, whose field 8 names the block's kind.
+    fn signature_of_kind(kind: &str, padded: bool) -> String {
+        use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+        use base64::Engine as _;
+        let header = [
+            vec![0x08, 0x96, 0x01], // field 1, varint 150
+            pb_bytes(3, b"claude-opus-5-5"),
+            pb_bytes(8, kind.as_bytes()),
+        ]
+        .concat();
+        let inner = [pb_bytes(1, &header), pb_bytes(4, b"\x00\x01")].concat();
+        let message = [
+            pb_bytes(1, b"opaque"),
+            vec![0x10, 0x07],
+            pb_bytes(2, &inner),
+        ]
+        .concat();
+        if padded {
+            STANDARD.encode(message)
+        } else {
+            STANDARD_NO_PAD.encode(message)
+        }
+    }
+
+    #[test]
+    fn a_thinking_block_is_narration_only_when_its_signature_names_it() {
+        let block = |thinking: &str, signature: &str| {
+            json!({"type": "thinking", "thinking": thinking, "signature": signature})
+        };
+        for padded in [true, false] {
+            let narration = signature_of_kind("narration", padded);
+            assert!(is_narration(&block("Narrating.\n\n", &narration)));
+            // Redacted reasoning has no text to show either way.
+            assert!(!is_narration(&block("", &narration)));
+            assert!(!is_narration(&block(
+                "plan",
+                &signature_of_kind("thinking", padded)
+            )));
+        }
+        // Not a signature of this layout: another agent's, a placeholder,
+        // a cut-short or non-base64 one, or none at all.
+        let narration = signature_of_kind("narration", true);
+        for signature in ["s", "sig", "!!!", &narration[..narration.len() / 2]] {
+            assert!(!is_narration(&block("text", signature)), "{signature}");
+        }
+        let unsigned = json!({"type": "thinking", "thinking": "text"});
+        assert!(!is_narration(&unsigned));
+        assert!(!is_narration(&json!({"type": "text", "text": "text"})));
+    }
+
+    /// claude-agent-acp 0.119.0 (#1885) sends narration live as the reply; a
+    /// reopened conversation must show it there too, not as a thinking card.
+    /// The shape Claude Code writes (claude-opus-5-5): one block per line, the
+    /// redacted reasoning and the narration of one API message side by side.
+    #[test]
+    fn narration_between_tool_calls_reopens_as_reply_text() {
+        let narration = signature_of_kind("narration", true);
+        let reasoning = signature_of_kind("thinking", true);
+        let assistant = |uuid: &str, id: &str, block: serde_json::Value| {
+            json!({"type": "assistant", "timestamp": "2026-12-21T10:00:01.000Z", "uuid": uuid,
+                   "message": {"id": id, "role": "assistant", "model": "claude-opus-5-5",
+                               "content": [block]}})
+            .to_string()
+        };
+        let lines = vec![
+            json!({"type": "user", "timestamp": "2026-12-21T10:00:00.000Z", "uuid": "u1",
+                   "message": {"role": "user", "content": "read a"}})
+            .to_string(),
+            assistant(
+                "a1",
+                "m1",
+                json!({"type": "thinking", "thinking": "", "signature": reasoning}),
+            ),
+            assistant(
+                "a2",
+                "m1",
+                json!({"type": "thinking", "thinking": "Reading a first.\n\n",
+                       "signature": narration}),
+            ),
+            assistant(
+                "a3",
+                "m1",
+                json!({"type": "tool_use", "id": "tu1", "name": "Read",
+                       "input": {"file_path": "/a"}}),
+            ),
+            json!({"type": "user", "timestamp": "2026-12-21T10:00:02.000Z", "uuid": "u2",
+                   "message": {"role": "user", "content": [{
+                       "type": "tool_result", "tool_use_id": "tu1", "content": "1\tx"}]}})
+            .to_string(),
+            assistant("a4", "m2", json!({"type": "text", "text": "It holds x."})),
+        ];
+        let detail = parse_lines("narration", &lines);
+        let assistant_blocks: Vec<&ContentBlock> = detail
+            .turns
+            .iter()
+            .filter(|t| matches!(t.role, TurnRole::Assistant))
+            .flat_map(|t| t.blocks.iter())
+            .collect();
+        let texts: Vec<&str> = assistant_blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["Reading a first.\n\n", "It holds x."]);
+        assert!(
+            !assistant_blocks.iter().any(|b| matches!(
+                b,
+                ContentBlock::Thinking { text } if !text.is_empty()
+            )),
+            "{assistant_blocks:?}"
+        );
+    }
+
+    #[test]
+    fn a_subagent_timeline_lists_narration_as_text() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        for block in [
+            json!({"type": "thinking", "thinking": "Reasoning.",
+                   "signature": signature_of_kind("thinking", true)}),
+            json!({"type": "thinking", "thinking": "Checking the file.",
+                   "signature": signature_of_kind("narration", true)}),
+        ] {
+            writeln!(file, "{}", subagent_record_undated(block)).unwrap();
+        }
+        let (_, timeline, _, _, _) = parse_subagent_tool_calls(&file.path().to_path_buf());
+        let kinds: Vec<(&str, Option<&str>)> = timeline
+            .iter()
+            .map(|e| (e.entry_type.as_str(), e.text.as_deref()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("thinking", Some("Reasoning.")),
+                ("text", Some("Checking the file.")),
+            ]
         );
     }
 

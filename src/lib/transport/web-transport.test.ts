@@ -9,6 +9,31 @@ import {
 } from "vitest"
 import { WebTransport } from "./web-transport"
 
+const pendingExchange = vi.hoisted(() => ({
+  current: null as Promise<void> | null,
+}))
+
+// The mobile app's event stream: the handler the transport subscribed.
+const nativeEvents = vi.hoisted(() => ({
+  handler: null as ((event: "resumed" | "tunnel-ready") => void) | null,
+}))
+
+vi.mock("../native-shell", () => ({
+  subscribeNativeEvents: (
+    handler: (event: "resumed" | "tunnel-ready") => void
+  ) => {
+    nativeEvents.handler = handler
+    return () => {
+      nativeEvents.handler = null
+    }
+  },
+}))
+
+vi.mock("./web-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./web-auth")>()),
+  pendingDeviceTokenExchange: () => pendingExchange.current,
+}))
+
 // Minimal controllable WebSocket stand-in: records instances and lets the test
 // drive the lifecycle (open / __ready__ frame / drop) deterministically. The
 // real browser WS is event-driven and opaque; this exposes the transitions the
@@ -350,6 +375,56 @@ describe("WebTransport connection state machine", () => {
   })
 })
 
+describe("WebTransport inside the mobile app", () => {
+  beforeEach(() => {
+    ;(window as unknown as Record<string, unknown>).__CODEG_MOBILE__ = {
+      shell: 1,
+      platform: "ios",
+      version: "2.0.0",
+    }
+  })
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__CODEG_MOBILE__
+    nativeEvents.handler = null
+  })
+
+  it("reconnects at once when the app is back, rather than after its backoff", async () => {
+    const { t, ws } = connectReady()
+    expect(nativeEvents.handler).not.toBeNull()
+    // An open socket stays.
+    nativeEvents.handler?.("resumed")
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    ws.drop()
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    fetchMock.mockResolvedValue(ok200())
+    nativeEvents.handler?.("tunnel-ready")
+    // The health probe goes out now, not on the backoff timer.
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const ws2 = lastWs()
+    expect(ws2).not.toBe(ws)
+    ws2.open()
+    ws2.ready()
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    t.destroy()
+    expect(nativeEvents.handler).toBeNull()
+  })
+
+  it("leaves a session-expired dialog alone", async () => {
+    const { t, ws } = connectReady()
+    fetchMock.mockResolvedValue(resp401())
+    ws.drop()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(t.getConnectionSnapshot()).toBe("unauthorized")
+    const calls = fetchMock.mock.calls.length
+    nativeEvents.handler?.("resumed")
+    expect(fetchMock.mock.calls.length).toBe(calls)
+    expect(t.getConnectionSnapshot()).toBe("unauthorized")
+    t.destroy()
+  })
+})
+
 describe("WebTransport.call", () => {
   it("sends X-Requested-With alongside the bearer token", async () => {
     const t = new WebTransport("http://localhost")
@@ -367,6 +442,58 @@ describe("WebTransport.call", () => {
       Authorization: "Bearer tok",
       "X-Requested-With": "XMLHttpRequest",
     })
+  })
+
+  it("states the timeout it waits for in a header", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      text: async () => "{}",
+    })
+
+    await t.call("quick")
+    await t.call("slow", {}, { timeoutMs: 16 * 60_000 })
+
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      "x-codeg-timeout-ms": "60000",
+    })
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({
+      "x-codeg-timeout-ms": String(16 * 60_000),
+    })
+  })
+
+  /** A token typed to confirm one action: only that request carries it,
+   *  and nothing keeps it. */
+  it("sends a confirming token on that one call only, without storing it", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      text: async () => "{}",
+    })
+
+    await t.call("relay_set_srn_enabled", {}, { authToken: "shared" })
+    await t.call("relay_get_status")
+
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      Authorization: "Bearer shared",
+    })
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({
+      Authorization: "Bearer tok",
+    })
+    expect(localStorage.getItem("codeg_token")).toBe("tok")
+  })
+
+  /** A wrong typed token is the person's typo, not a lost session. */
+  it("fails a confirming call the server refuses without signing the browser out", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValueOnce(resp401())
+    await expect(
+      t.call("relay_set_srn_enabled", {}, { authToken: "wrong" })
+    ).rejects.toMatchObject({ detail: "auth_token_rejected" })
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    expect(localStorage.getItem("codeg_token")).toBe("tok")
   })
 
   it("classifies a 401 by its challenge: Codeg's → unauthorized, a proxy's → proxyUnauthorized", async () => {
@@ -536,5 +663,46 @@ describe("WebTransport opened without any credential", () => {
     t.destroy()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("WebTransport while the device token is exchanged", () => {
+  afterEach(() => {
+    pendingExchange.current = null
+  })
+
+  it("starts the ready bound only once the exchange settles", async () => {
+    let settle!: () => void
+    pendingExchange.current = new Promise<void>((resolve) => {
+      settle = () => {
+        pendingExchange.current = null
+        resolve()
+      }
+    })
+    const t = new WebTransport("http://localhost")
+    let subscribed = false
+    void t
+      .subscribe("evt", () => {})
+      .then(() => {
+        subscribed = true
+      })
+
+    // Longer than the ready bound: still waiting, and no socket yet.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(MockWebSocket.instances).toHaveLength(0)
+    expect(subscribed).toBe(false)
+
+    settle()
+    await vi.advanceTimersByTimeAsync(0)
+    const ws = lastWs()
+    expect(ws).toBeDefined()
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(subscribed).toBe(false)
+
+    ws.open()
+    ws.ready()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(subscribed).toBe(true)
+    t.destroy()
   })
 })

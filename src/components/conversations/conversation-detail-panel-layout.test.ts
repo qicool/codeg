@@ -49,7 +49,7 @@ describe("ConversationDetailPanel new conversation layout", () => {
 
     const welcomeBranchStart = source.indexOf("{isWelcomeMode ? (")
     const nextBranchStart = source.indexOf(
-      ") : showDraftHeader ?",
+      ") : (\n        messageListNode",
       welcomeBranchStart
     )
 
@@ -66,18 +66,22 @@ describe("ConversationDetailPanel new conversation layout", () => {
     expect(welcomeBranch).toContain('className="flex min-h-full flex-col"')
     expect(welcomeBranch).not.toContain("overflow-y-auto")
     expect(welcomeBranch).not.toContain("WelcomeBackdrop")
-    // The welcome input is flushed: the welcome column already supplies px-4, so
-    // the input must not double-pad (would make it narrower than the cards).
+    // The welcome input is flushed: the welcome column already supplies the
+    // docked composer's padding (`CHAT_DOCK_PX`, on the input's column and the
+    // tip's), so the input must not double-pad — it is as wide here as in a
+    // conversation with history, at every width.
+    expect(welcomeBranch.match(/^\s*CHAT_DOCK_PX$/gm)).toHaveLength(2)
+    expect(welcomeBranch).not.toContain("px-4")
     expect(welcomeBranch).toContain("flush")
-    // The welcome composer is taller (min-h-30) than the compact default kept by
-    // active/historical conversations.
-    expect(welcomeBranch).toContain("tall")
+    // The welcome composer has no floor of its own any more: one line, as
+    // every composer, until its text needs a second.
+    expect(welcomeBranch).not.toMatch(/^\s*tall$/m)
   })
 
   it("snaps the hidden keep-alive tab so `transition-all` descendants don't ghost", () => {
     // Inactive tabs stay mounted and hide with `visibility: hidden` (`invisible`).
     // In Tailwind v4 `transition-all` transitions `visibility` too, so welcome
-    // controls (agent pills, quick-action tabs, composer buttons) would linger
+    // controls (agent pills, composer buttons) would linger
     // 150–300ms as ghosts over the newly-active conversation. The wrapper must
     // carry `conversation-tab-hidden` next to `invisible`, and globals.css must
     // drop transitions for that subtree so visibility snaps. Both halves are
@@ -133,7 +137,7 @@ describe("ConversationDetailPanel new conversation layout", () => {
       'conversationFillsArea && "conversation-tab-hidden invisible"'
     )
     expect(workspaceLayoutSource).toMatch(
-      /conversationFillsArea &&\s*"absolute inset-0 z-30 bg-background ws-transparent-bg"/
+      /conversationFillsArea &&\s*"absolute inset-0 z-30 bg-canvas ws-transparent-bg"/
     )
     expect(workspaceLayoutSource).toContain(
       "inert={conversationFillsArea || undefined}"
@@ -162,7 +166,7 @@ describe("ConversationDetailPanel new conversation layout", () => {
     expect(conversationColumn).toContain('data-workspace-pane="conversation"')
     expect(conversationColumn).not.toContain('data-workspace-pane="files"')
     expect(conversationColumn).toMatch(
-      /conversationFillsArea &&\s*"absolute inset-0 z-30 bg-background ws-transparent-bg"/
+      /conversationFillsArea &&\s*"absolute inset-0 z-30 bg-canvas ws-transparent-bg"/
     )
     expect(conversationColumn).toContain("<TabBar maximizeControl />")
 
@@ -243,14 +247,16 @@ describe("ConversationDetailPanel new conversation layout", () => {
     // attached folder-branch-picker treatment still adds a solid surface
     // (`bg-background`, which goes transparent to reveal a workspace-bg image via
     // `ws-transparent-bg` instead of frosting) + the inset focus ring on top.
-    // The resting border is `border-foreground/20` (a touch darker than the
-    // near-invisible default `border-input`, and legible over a background image).
+    // The resting border is `border-foreground/15`, the assistant's box's:
+    // the two boxes share one measure (`ComposerFrame`), round-ended, the
+    // focus on the border alone.
     expect(messageInputSource).toContain(
-      "rounded-xl border border-foreground/20 bg-transparent transition-colors"
+      "codeg-composer-chrome codeg-composer-pill @container relative flex flex-col border border-foreground/15 bg-transparent transition-colors"
     )
-    expect(messageInputSource).toContain(
-      '"bg-background ws-transparent-bg focus-within:border-ring focus-within:ring-[3px] focus-within:ring-inset focus-within:ring-ring/50"'
-    )
+    expect(messageInputSource).toContain("COMPOSER_PILL_ROUND,")
+    expect(messageInputSource).toContain('"bg-background ws-transparent-bg"')
+    expect(messageInputSource).toContain('"focus-within:border-ring",')
+    expect(messageInputSource).not.toContain("focus-within:ring-[3px]")
     expect(pickerWrapper).not.toContain("border-t border-input")
     expect(pickerWrapper).not.toContain("bg-muted/30")
     expect(pickerWrapper).toContain("pt-1")
@@ -278,21 +284,26 @@ describe("ConversationDetailPanel new conversation layout", () => {
     expect(conversationShellSource).toContain(
       'className="mx-auto w-full chat-content-w"'
     )
-    // Ordinary (active/historical) chat input keeps its own px-4 gutter to align
-    // with the sibling cards in conversation-shell AND a tight bottom gap (pb-1)
-    // matching the attached folder/branch row's `pt-1` top gap; only the welcome
-    // input drops the gutter via `flush` (the welcome column already provides
-    // px-4) and uses the same pb-1.
-    expect(chatInputSource).toContain(
-      'cn("pt-0", flush ? "pb-1" : "px-4 pb-1")'
+    // Ordinary (active/historical) chat input keeps the dock's own padding
+    // (`CHAT_DOCK_PX`, shared with the sibling cards in conversation-shell, so
+    // they stay aligned) AND a tight bottom gap (pb-1) matching the attached
+    // folder/branch row's `pt-1` top gap; only the welcome input drops the
+    // padding via `flush` (the welcome column already provides it) and uses
+    // the same pb-1.
+    expect(chatInputSource).toMatch(
+      /flush \? "pb-1" : cn\("pb-1", CHAT_DOCK_PX\)/
     )
-    // The composer's ceiling is still the caller's, but its FLOOR travels
-    // through `tall` rather than a `min-h-*` smuggled in via `className`: the
-    // box's floor and the editable area's are two halves of one number, and
-    // only MessageInput knows the action row between them (composer-sizing.ts,
-    // #746). A `min-h-*` set from out here would re-open that split.
-    expect(chatInputSource).toContain("tall={tall}")
-    expect(chatInputSource).toContain('className="max-h-60"')
+    expect(conversationShellSource).toContain(
+      'cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)'
+    )
+    // No floor travels from out here: the box is as tall as its rows.
+    expect(chatInputSource).not.toContain("tall")
+    expect(chatInputSource).not.toMatch(/min-h-(?!0\b)/)
+    // The ceiling is on the editor now (`COMPOSER_EDITOR_MAX_HEIGHT`, the old
+    // box cap less the action row): the frame eases to its grid's height, so
+    // a cap on the box would clip the text instead of scrolling it.
+    expect(chatInputSource).not.toContain("max-h-60")
+    expect(messageInputSource).toContain("COMPOSER_EDITOR_MAX_HEIGHT")
     expect(chatInputSource).not.toMatch(/className=.*min-h-/)
     expect(chatInputSource).not.toContain("containerClassName")
     expect(source).not.toContain("containerClassName")
@@ -465,8 +476,8 @@ describe("ConversationDetailPanel chat-mode send path", () => {
   it("surfaces a non-silent error when the eager scratch-dir prepare fails", () => {
     // Without offline compose, a failed mkdir would silently disable the
     // composer forever; the eager effect must surface it instead.
-    expect(source).toContain(
-      'setAgentConnectError(tWelcome("prepareSessionFailed"))'
+    expect(source).toMatch(
+      /notify\(\{\s+level: "error",\s+key: [^\n]+\s+title: tWelcome\("prepareSessionFailed"\)/
     )
   })
 })
@@ -591,9 +602,7 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(catchBlock).toContain("removeOptimisticTurn(")
     expect(catchBlock).toContain("setHasSentMessage(false)")
     expect(catchBlock).toContain("saveMessageInputDraft(")
-    expect(catchBlock).toContain(
-      'setAgentConnectError(tWelcome("createConversationFailed"))'
-    )
+    expect(catchBlock).toContain('title: tWelcome("createConversationFailed")')
   })
 })
 
@@ -605,6 +614,26 @@ describe("ConversationDetailPanel session-load failure surface", () => {
   it("escalates the ACP load error to full-page only when nothing is renderable", () => {
     expect(messageListViewSource).toContain(
       "const blockingLoadError = hasRenderableContent ? null : (acpLoadError ?? null)"
+    )
+  })
+
+  it("reloads the runtime key for both the menu and the error banner", () => {
+    // A persisted draft tab can still subscribe under its virtual key.
+    const start = source.indexOf("const reloadRuntimeDetail = useCallback")
+    expect(start).toBeGreaterThan(-1)
+    const reload = source.slice(start, source.indexOf("const pending =", start))
+    expect(reload).toContain(
+      "setDbConversationId(effectiveConversationId, dbConversationId)"
+    )
+    expect(reload).toContain("refetchDetail(effectiveConversationId, {")
+    expect(reload).toContain(
+      "sessionHoldsOnlyLiveReply(getRuntimeSession(effectiveConversationId))"
+    )
+    expect(reload).not.toContain("refetchDetail(dbConversationId")
+    expect(reload).toContain("reloadRuntimeDetail()")
+    const retry = source.slice(source.indexOf("const handleReloadDetail ="))
+    expect(retry.slice(0, retry.indexOf("}, ["))).toContain(
+      "reloadRuntimeDetail()"
     )
   })
 

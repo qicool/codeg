@@ -6,12 +6,17 @@ import { StatusBarAlerts } from "@/components/layout/status-bar-alerts"
 import { StatusBarMcp } from "@/components/layout/status-bar-mcp"
 import { StatusBarComputer } from "@/components/layout/status-bar-computer"
 import { StatusBarUpdate } from "@/components/layout/status-bar-update"
-import { StatusBarWebService } from "@/components/layout/status-bar-web-service"
+import { StatusBarRemoteAccess } from "@/components/layout/status-bar-remote-access"
 import { CommandDropdown } from "@/components/layout/command-dropdown"
 import { StatusBarSrn } from "@/components/layout/status-bar-srn"
 import { StatusBarExtensions } from "@/components/extensions/status-bar-items"
+import {
+  STATUS_BAR_ROOT,
+  watchStatusBarFit,
+} from "@/components/layout/status-bar-layout"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { StatusBarAgentReconnect } from "@/components/chat/composer-connection-status"
+import { cn } from "@/lib/utils"
 
 export function StatusBar() {
   const isMobile = useIsMobile()
@@ -25,7 +30,13 @@ export function StatusBar() {
     // clusters. The SRN entry is its ring or avatar alone here: a name would
     // crowd the stats out.
     return (
-      <div className="h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between text-xs text-muted-foreground">
+      <div
+        ref={watchStatusBarFit}
+        className={cn(
+          STATUS_BAR_ROOT,
+          "h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between text-xs text-muted-foreground"
+        )}
+      >
         <div className="flex min-w-0 items-center gap-3">
           <StatusBarSrn compact />
           <StatusBarStats />
@@ -34,13 +45,14 @@ export function StatusBar() {
           {/* Extensions' items lead the right cluster, so the built-in ones
               keep the edge. Nothing while extensions are off. */}
           <StatusBarExtensions compact />
-          <StatusBarUpdate />
+          <StatusBarUpdate autoOpen />
           <CommandDropdown />
           {/* Narrow is a viewport width, not a browser: a desktop window
-              shrunk below the breakpoint must still say the web service is
-              listening. Renders nothing outside the local desktop. */}
+              shrunk below the breakpoint must still say whether remote
+              access is up. Renders nothing where remote access is not this
+              window's to manage (remote-desktop, inside the relay Shell). */}
           <StatusBarMcp />
-          <StatusBarWebService />
+          <StatusBarRemoteAccess />
           <StatusBarAlerts />
           <StatusBarAgentReconnect />
         </div>
@@ -49,14 +61,23 @@ export function StatusBar() {
   }
 
   return (
-    <div className="h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted ps-2 pe-4 flex items-center justify-between text-xs text-muted-foreground">
+    // On the canvas under the islands: no fill and no top border of its own.
+    <div
+      // Short of room, the entries keep their icons and drop the words
+      // after them (`STATUS_BAR_LABEL`).
+      ref={watchStatusBarFit}
+      className={cn(
+        STATUS_BAR_ROOT,
+        "h-8 shrink-0 ps-[calc(0.5rem+var(--island-gap))] pe-4 flex items-center justify-between text-xs text-muted-foreground"
+      )}
+    >
       {/* The branch selector, context-window circle and agent connection status
           moved to the below-composer folder/branch row; the left side now
           carries the SRN account entry (the window's bottom-left corner) —
           one menu for the account and the quick actions — then the
           workspace stats.
 
-          Leading padding is `ps-2`, not the symmetric `px-4` the trailing edge
+          Leading padding is `ps-2` (+ the canvas margin), not the symmetric `px-4` the trailing edge
           keeps (`pe-4`): it drops the SRN entry's glyph — the ring, or the
           avatar once signed in — onto the same vertical rail as the expanded
           sidebar's nav icons (New chat / Search / Automations / To-dos) and
@@ -66,7 +87,9 @@ export function StatusBar() {
           container `px-1.5`) + 0.4375rem (row `pl-[0.4375rem]`) + half of its
           0.875rem icon = 1.25rem; the entry's glyph is centered in a 1.5rem
           (`h-6 w-6`) box, so its axis is 0.75rem in from the box's leading
-          edge — hence 1.25 − 0.75 = 0.5rem here. Matching the EDGES too (not
+          edge — hence 1.25 − 0.75 = 0.5rem here, plus the canvas margin
+          (`--island-gap`) the workspace shell keeps at the window's edge
+          before the sidebar starts. Matching the EDGES too (not
           just the axis) additionally requires the glyph to be the sidebar's
           0.875rem: the ring and the avatar are both `size-3.5`. Measured
           against the built stylesheet, the glyph occupies exactly 13–27px.
@@ -84,7 +107,7 @@ export function StatusBar() {
         {/* Extensions' items (plan deltas D53): left of the built-in right
             items, which keep the edge. Nothing while extensions are off. */}
         <StatusBarExtensions />
-        <StatusBarUpdate />
+        <StatusBarUpdate autoOpen />
         <StatusBarTasks />
         {/* Command launcher (moved from the aux "session details" tab), taking
             the slot the old static branch label (StatusBarSessionInfo) held. */}
@@ -95,9 +118,10 @@ export function StatusBar() {
         {/* codeg-mcp service health. Opens a top-anchored popover from this
             corner. */}
         <StatusBarMcp />
-        {/* Web service (remote access): whether the desktop is reachable over
-            HTTP right now, and how far. Local desktop only. */}
-        <StatusBarWebService />
+        {/* Remote access: whether other devices can reach this Codeg right
+            now (direct access, relays) and how many are using it. The
+            desktop's own windows and codeg-server's direct-access browsers. */}
+        <StatusBarRemoteAccess />
         <StatusBarAlerts />
         <StatusBarAgentReconnect />
       </div>

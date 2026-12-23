@@ -624,6 +624,13 @@ export interface DbConversationSummary {
    *  Drives the sidebar's "Pinned" section (sorted by this descending); a pinned
    *  conversation is shown there instead of in its folder group. */
   pinned_at: string | null
+  /** When the latest turn ended (Unix ms, server clock), or null before any
+   *  turn ended. Reported back once seen (`markConversationRead`). Always on
+   *  the wire; optional only for rows built locally (drafts, fixtures). */
+  turn_ended_at?: number | null
+  /** The read watermark: the `turn_ended_at` of the latest turn the user has
+   *  seen. See `isUnread` (`@/lib/conversation-read`). */
+  read_through_at?: number | null
   parent_id?: number | null
   parent_tool_use_id?: string | null
   delegation_call_id?: string | null
@@ -662,6 +669,8 @@ export type ConversationChange =
   | { kind: "upsert"; summary: DbConversationSummary }
   | { kind: "deleted"; id: number }
   | { kind: "status"; id: number; status: string }
+  /** The read watermark moved forward (on this client or another). */
+  | { kind: "read"; id: number; read_through_at: number }
 
 export const CONVERSATION_CHANGED_EVENT = "conversation://changed"
 
@@ -1138,6 +1147,56 @@ export type ConversationKind =
   | "personal"
   | "ask"
   | "check"
+
+// ─── The phone UI's inbox (`get_inbox_summary`, `inbox://changed`) ─────
+
+/** Where an inbox row goes, in order of priority. */
+export type InboxBucket = "needs_you" | "running" | "cancelled" | "done"
+
+/** What a needs-you row waits on. */
+export interface InboxBlocking {
+  kind: "permission" | "question" | "plan" | (string & {})
+  /** The command a permission would run, the question, the plan's first
+   *  line. */
+  preview: string
+  since: string
+  /** The delegation sub-session that waits, when not the row's own. */
+  child_conversation_id?: number
+}
+
+export interface InboxItem {
+  conversation_id: number
+  folder_id: number
+  agent_type: AgentType
+  kind: ConversationKind
+  title: string | null
+  bucket: InboxBucket
+  blocking: InboxBlocking | null
+  running_since: string | null
+  /** Further waits behind the one in `blocking`. */
+  pending_count: number
+  /** Delegation sub-sessions running or waiting right now. */
+  child_count: number
+  unread: boolean
+  /** Why the ended turn failed, while its connection can still say. */
+  last_error: string | null
+  turn_ended_at: number | null
+  updated_at: string
+}
+
+export interface InboxCounts {
+  needs_you: number
+  running: number
+  cancelled: number
+  done: number
+  /** The tab's badge: needs_you + cancelled. */
+  badge: number
+}
+
+export interface InboxSummary {
+  items: InboxItem[]
+  counts: InboxCounts
+}
 
 /** Mirrors Rust `FolderKind` (src-tauri/crates/codeg-db-schema/src/db/entities/folder.rs).
  *  `personal` is the personal agent's working directory: hidden everywhere,
@@ -2418,7 +2477,8 @@ export interface AcceptanceInfo {
 export interface AcceptanceCardData {
   notice: "acceptance"
   /** open = the owner's call; changed = checked again on a click; stale =
-   *  no longer applies; acted = concluded. */
+   *  no longer applies (as a void or changed round once its task moved
+   *  on); acted = concluded. */
   state: "open" | "acted" | "changed" | "stale"
   /** A later round replaced this one (the work was checked again). */
   superseded?: boolean
@@ -6215,6 +6275,9 @@ export type AcpEvent =
       // only the counters below — and the banner renders its own localized line
       // in that case. All three counters are absent for codex, which reports
       // none of them.
+      //
+      // Antigravity sends the attempt but no limit or delay for a model call
+      // agy makes again itself, which the backend reads off its trajectory.
       type: "turn_retrying"
       message: string
       error_status?: number
@@ -6225,6 +6288,8 @@ export type AcpEvent =
       // the live message (Antigravity, before codeg asks it to continue past
       // a transient failure — same rule as `SessionFailureRecord.echoed_in_reply`).
       echoed_in_reply?: boolean
+      /** The words that streamed, when they are not `message`'s. */
+      echoed_text?: string
     }
   | {
       // JetBrains AIR typed session failure upsert
@@ -6277,8 +6342,13 @@ export type AcpEvent =
       message: string
       /**
        * Stable backend identifier: `"resource_not_found"`,
-       * `"session_unavailable"`, `"session_archived"`, `"session_busy"`, or
-       * `"provider_mismatch"`.
+       * `"session_unavailable"`, `"session_archived"`, `"session_busy"`,
+       * `"provider_mismatch"`, or `"permissions_mismatch"`.
+       *
+       * `"permissions_mismatch"` keeps the session too: codex-acp (2.16+)
+       * reopens a thread with the permissions codex stored for it and refuses
+       * one that none of the modes it offers now can represent; a sandbox mode
+       * set in Codex's settings is named up front and opens it.
        *
        * `"provider_mismatch"` does not mean gone either: codex (0.166+) keeps a
        * conversation on the model provider it started with and refuses it under
@@ -6871,11 +6941,14 @@ export interface SessionFailureRecord {
    *  silenced, not fixed — saying otherwise would be a lie whenever the
    *  connection is still down. */
   dismissed?: boolean
-  /** codeg's own, never an adapter's: this terminal record's `title` also
-   *  streamed as one whole reply chunk of the turn it ended (Antigravity tells
-   *  a dead executor that way), so the failure line takes those words' place
+  /** codeg's own, never an adapter's: this terminal record was also told as
+   *  one whole reply chunk of the turn it ended (Antigravity tells a dead
+   *  executor that way), so the failure line takes those words' place
    *  (`dropEchoedFailureText`). */
   echoed_in_reply?: boolean
+  /** With `echoed_in_reply`: the words that streamed, when they are not
+   *  `title`'s (`agy acp` streams the raw executor error). */
+  echoed_text?: string
 }
 
 /**
@@ -7634,10 +7707,6 @@ export interface ScienceMetadata {
   category: string
   icon: string | null
   sort_order: number
-  /** Surface as a card in the new-session "Scientific Research" tab. */
-  featured: boolean
-  /** Color key indexing the ACCENTS map in quick-actions.tsx (featured only). */
-  accent: string | null
   /** Primary workflow requires an external API key. */
   needs_key: boolean
   /** Ships scripts that may need a Python/uv environment. */

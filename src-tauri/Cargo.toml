@@ -14,7 +14,7 @@ resolver = "2"
 [workspace.package]
 # The product version: a release bumps this line (and `tauri.conf.json`,
 # `package.json`); every member inherits it.
-version = "0.55.0"
+version = "0.58.2"
 edition = "2021"
 authors = ["feitao"]
 
@@ -32,6 +32,8 @@ codeg-harness = { path = "crates/codeg-harness" }
 codeg-personal-agent = { path = "crates/codeg-personal-agent" }
 codeg-computer-helper = { path = "apps/codeg-computer-helper", default-features = false }
 codeg-mcp = { path = "apps/codeg-mcp" }
+codeg-relay-proto = { path = "crates/codeg-relay-proto" }
+codeg-relay-client = { path = "crates/codeg-relay-client" }
 # Third-party, for the members: the versions and features the root package
 # declares (its own entries below carry the reasons), listed only where a
 # member uses them. Members take these with `workspace = true`.
@@ -105,6 +107,12 @@ http = { version = "1" }
 hyper = { version = "1" }
 ignore = { version = "0.4" }
 include_dir = { version = "0.7" }
+# The relay protocol (`codeg-relay-proto`): Noise sessions, Ed25519 host
+# identity and SRN relay-token signatures, the subtle constant-time compares.
+data-encoding = { version = "2" }
+ed25519-dalek = { version = "2" }
+snow = { version = "0.10", default-features = false, features = ["std", "default-resolver", "use-aes-gcm", "use-sha2", "use-curve25519", "use-getrandom"] }
+subtle = { version = "2" }
 junction = { version = "1" }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 kill_tree = { version = "0.2.4", path = "vendor/kill_tree", features = ["tokio"] }
@@ -276,6 +284,7 @@ codeg-acp = { workspace = true }
 codeg-work = { workspace = true }
 codeg-harness = { workspace = true }
 codeg-personal-agent = { workspace = true }
+codeg-relay-proto = { workspace = true }
 # `devtools` is what makes the web inspector exist in a RELEASE build — in a
 # debug one `debug_assertions` already does. It reaches wry through
 # tauri-runtime-wry, which is where a browser tab's child webview is built, and
@@ -337,7 +346,7 @@ agent-client-protocol = { version = "3.4.0", features = ["unstable_session_fork"
 # `signal`: codeg-server's shutdown path hears SIGTERM / SIGINT (Ctrl+C and
 # the console's close events on Windows), so the extension processes it
 # started are stopped before it exits.
-tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt", "net", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt", "net", "rt-multi-thread", "signal", "time"] }
 uuid = { version = "1", features = ["v4"] }
 # Version-5 UUIDs (browser profile data-store identifiers) by hand: uuid's
 # own `v5` feature would pull a second SHA-1 crate next to this one.
@@ -346,7 +355,8 @@ futures = "0.3"
 futures-lite = "2"
 # gzip/brotli: send Accept-Encoding and transparently decompress on the
 # remote-workspace proxy path, matching the server's CompressionLayer.
-reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli"] }
+# socks: a SOCKS5 system proxy also carries the relay probes (`relay::link::probe`).
+reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli", "socks"] }
 flate2 = "1"
 bzip2 = "0.5"
 # DeepSeek Harness session logs (`~/.dsh/sessions/**/session.jsonl.zstd`) are a
@@ -400,12 +410,16 @@ tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 # Direct deps (already in the graph via reqwest) so a remote workspace's
 # WebSockets dial through the TCP connector its HTTP requests use, Happy
 # Eyeballs included — see `remote_proxy::connect_remote_ws`.
-hyper-util = { version = "0.1", features = ["client-legacy", "tokio"] }
+# `server`/`service`/`http1`: the relay tunnel serves the app router over an
+# in-memory pipe to bridge WebSocket upgrades (`relay::tunnel::ws`).
+# `client-proxy-system`: the relay link dials through the system proxy with
+# the same matcher reqwest uses (`relay::link::proxy`).
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy-system", "tokio", "server", "service", "http1"] }
 # Already in the graph via reqwest; named so the Harness catalog client can
 # tell a pooled connection the server closed under a request
 # (`hyper::Error::is_incomplete_message`) from any other failure, and send
 # that idempotent request once more — see `harness::client::connection_dropped`.
-hyper = "1"
+hyper = { version = "1", features = ["server", "http1"] }
 tower-service = "0.3"
 futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
@@ -475,11 +489,13 @@ junction = "1"
 # snapshots, find, history, the sign-in identity, the subframe fence, and the
 # workspace window's own resize hook — see `shim::windows::hold_resize_hook`,
 # which is why `Win32_UI_Shell` carries window subclassing here as well as the
-# stream helper).
+# stream helper), and a tab's rounded corners — a window region and the DPI it
+# is scaled by, see `shim::windows::round_corners` (`Win32_Graphics_Gdi`,
+# `Win32_UI_HiDpi`; wry turns both on already).
 # Versions track the ones wry 0.57 uses so the types line up with the handles
 # wry hands out — a second copy of either crate would make them distinct types.
 webview2-com = { version = "0.39", optional = true }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Built-in browser Linux shim (isolated world, world-scoped eval, snapshots,
@@ -506,6 +522,25 @@ javascriptcore-rs = { version = "=1.1.2", optional = true }
 libc = "0.2"
 
 [dev-dependencies]
+# The relay end-to-end tests (`tests/relay_e2e.rs`) run a real relay in-process
+# and mint SpaceRing relay tokens.
+codeg-relay = { path = "apps/codeg-relay" }
+codeg-relay-proto = { workspace = true, features = ["test-utils"] }
+# SpaceRing's signing keys in the pairing ticket tests (`relay::srn_tickets`).
+ed25519-dalek = { workspace = true }
+# The Device side the mobile app uses, paired against the real host runtime
+# in `tests/relay_e2e.rs`.
+codeg-relay-client = { workspace = true }
+# The native push end-to-end tests (`tests/push_e2e.rs`) run the push gateway
+# in-process, register and subscribe with the phone's own push code, and open
+# what the fake APNs and FCM get with the phone's stored key (P-256 ECDH, which
+# ring does only with throwaway keys). Their fake APNs speaks HTTP/2. Test
+# builds only: `scripts/check-crate-boundaries.sh` keeps the gateway and the
+# phone's core out of the desktop and server builds.
+codeg-push = { path = "apps/codeg-push" }
+codeg-mobile-core = { path = "crates/codeg-mobile-core" }
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }
+hyper = { version = "1", features = ["server", "http2"] }
 # `tests/it/delegation_e2e_uds.rs` drives the companion in-process, and the
 # lib's own tests read its tool schema.
 codeg-mcp = { workspace = true }

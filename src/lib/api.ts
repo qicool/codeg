@@ -12,9 +12,14 @@ import {
   getCodegToken,
   unauthorizedSource,
 } from "./transport/web-auth"
+import type { CallOptions } from "./transport/types"
 import { notifyWebUnauthorized } from "./transport/web-connection-store"
+import { isRelayEmbedded } from "./relay/embedded"
+import { shellUpload, type ShellUploadRequest } from "./relay/shell-upload"
+import { openAppPath, opensAppPagesInPlace } from "./relay/open-app-path"
 import { randomUUID } from "./utils"
 import { getCurrentEffectiveAppLocale } from "./i18n"
+import { openInMobileSettings } from "./mobile-settings-opener"
 import {
   DEFAULT_FORGE_COMMENT_PAGE_SIZE,
   DEFAULT_FORGE_FILES_PAGE_SIZE,
@@ -33,6 +38,12 @@ import {
 } from "./extensions/acp-compat"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
+import type {
+  SrnAccountState,
+  SrnAccountSummary,
+  SrnCheckTrigger,
+  SrnSignOutResult,
+} from "./srn-account/types"
 import type {
   CardClick,
   MessageCheck,
@@ -200,6 +211,7 @@ import type {
   WorktreeResolution,
   GitWorktreeRemoval,
   DbConversationSummary,
+  InboxSummary,
   MoveConversationsResult,
   ImportResult,
   ImportSelectedResult,
@@ -3990,6 +4002,13 @@ async function openAppWindow(
   name: string,
   resolvePath: () => Promise<{ path: string }>
 ): Promise<void> {
+  // Inside the relay Shell the page replaces the app in the Shell's frame:
+  // nothing to reserve, and no popup to be blocked.
+  if (opensAppPagesInPlace()) {
+    const { path } = await resolvePath()
+    openAppPath(path, name)
+    return
+  }
   const win = window.open("", name)
   if (!win) {
     throw new Error(
@@ -4698,8 +4717,7 @@ export type SettingsSection =
   | "version-control"
   | "shortcuts"
   | "system"
-  // Desktop only: the web nav has no Web service page.
-  | "web-service"
+  | "remote-access"
 
 interface OpenSettingsWindowOptions {
   agentType?: AgentType | null
@@ -4718,6 +4736,9 @@ export async function openSettingsWindow(
       remoteConnectionId: getActiveRemoteConnectionId(),
     })
   }
+  // The phone UI has no Settings window: its Settings tab opens the page.
+  const agentType = options?.agentType ?? null
+  if (openInMobileSettings({ section: section ?? null, agentType })) return
   // Web mode: open in new window
   return openAppWindow(`settings-${section ?? "general"}`, () =>
     getTransport().call<{ path: string }>("open_settings_window", {
@@ -4761,7 +4782,7 @@ export async function openProjectBootWindow(source?: string): Promise<void> {
     })
   }
   if (typeof window !== "undefined") {
-    window.open("/project-boot", "project-boot")
+    openAppPath("/project-boot", "project-boot")
   }
 }
 
@@ -4979,6 +5000,24 @@ export async function updateConversationPinned(
   return getTransport().call("update_conversation_pinned", {
     conversationId,
     pinned,
+  })
+}
+
+/** The phone UI's inbox, as `inbox://changed` publishes it. */
+export async function getInboxSummary(): Promise<InboxSummary> {
+  return getTransport().call("get_inbox_summary")
+}
+
+/** The user saw the turn that ended at `seenTurnEndedAt` (the summary's
+ *  `turn_ended_at` as shown): move the read watermark up to it. A late or
+ *  repeated report is a no-op; a move is broadcast as a `read` change. */
+export async function markConversationRead(
+  conversationId: number,
+  seenTurnEndedAt: number
+): Promise<void> {
+  return getTransport().call("mark_conversation_read", {
+    conversationId,
+    seenTurnEndedAt,
   })
 }
 
@@ -5221,10 +5260,16 @@ export async function automationCancelRun(runId: number): Promise<void> {
 
 // Work tasks
 
+/** With `ids`, only those tasks: one asked for and not returned is gone from
+ *  the list. A server from before `ids` returns the whole list. */
 export async function workTaskList(
-  folderId?: number | null
+  folderId?: number | null,
+  ids?: readonly number[]
 ): Promise<WorkTask[]> {
-  return getTransport().call("work_task_list", { folderId: folderId ?? null })
+  return getTransport().call("work_task_list", {
+    folderId: folderId ?? null,
+    ...(ids ? { ids } : {}),
+  })
 }
 
 export async function workTaskGet(id: number): Promise<WorkTask> {
@@ -5830,6 +5875,29 @@ export function isEmptyAttachmentError(err: unknown): boolean {
   )
 }
 
+// An upload handed to the relay Shell (see `shellUpload`), its answer read the
+// way the direct upload reads its own: a 401 raises the same dialog, another
+// failure throws the backend's error body, success parses as JSON.
+async function relayUploadJson<T>(request: ShellUploadRequest): Promise<T> {
+  const res = await shellUpload(request)
+  if (res.status === 401) {
+    notifyWebUnauthorized(
+      unauthorizedSource(res.headers.get("www-authenticate"))
+    )
+    throw new Error("Unauthorized")
+  }
+  if (res.status < 200 || res.status >= 300) {
+    let err: unknown
+    try {
+      err = JSON.parse(res.body) as unknown
+    } catch {
+      err = { code: "network_error", message: `HTTP ${res.status}` }
+    }
+    throw err
+  }
+  return JSON.parse(res.body) as T
+}
+
 // Upload a single attachment to the server.
 //
 // Web mode: streams the file via multipart/form-data to the same origin the
@@ -5881,6 +5949,16 @@ export async function uploadAttachment(
         dataBase64: arrayBufferToBase64(buf),
       }
     )
+  }
+
+  if (isRelayEmbedded()) {
+    // Inside the relay Shell: the Shell streams the file through its tunnel.
+    // The backend takes `session_id` before or after the file.
+    return relayUploadJson<UploadAttachmentResult>({
+      path: "/api/upload_attachment",
+      fields: sessionId ? [["session_id", sessionId]] : [],
+      files: [{ field: "file", file }],
+    })
   }
 
   const token = getCodegToken()
@@ -6050,6 +6128,23 @@ export async function uploadWorkspaceFile(
     throw new Error(
       "uploadWorkspaceFile requires browser File input; use uploadWorkspaceLocalPathsToRemote in remote desktop mode"
     )
+  }
+
+  if (isRelayEmbedded()) {
+    // Inside the relay Shell: the Shell streams the file through its tunnel,
+    // text fields first as the backend needs them.
+    const fields: [string, string][] = [
+      ["root_path", args.rootPath],
+      ["target_path", args.targetPath],
+    ]
+    if (args.relativePath) fields.push(["relative_path", args.relativePath])
+    return relayUploadJson<UploadWorkspaceFileResult>({
+      path: "/api/upload_workspace_file",
+      fields,
+      files: [{ field: "file", file: args.file }],
+      onProgress: args.onProgress,
+      signal: args.signal,
+    })
   }
 
   return new Promise<UploadWorkspaceFileResult>((resolve, reject) => {
@@ -6738,10 +6833,14 @@ export async function getWebServerStatus(): Promise<WebServerInfo | null> {
   return getTransport().call("get_web_server_status")
 }
 
+/** Direct access's saved settings. */
 export interface WebServiceConfig {
   token: string | null
   port: number | null
-  autoStart: boolean
+  /** Read only: direct access was left on, so it reopens when Codeg
+   *  starts. The backend records it on every start and stop and ignores it
+   *  on update (see {@link WebServiceConfigUpdate}). */
+  readonly autoStart: boolean
   /** Saved bind host; `null`/absent means never chosen (the default). */
   host?: WebServiceHost | null
 }
@@ -6757,9 +6856,10 @@ export async function getCliAccessStatus(): Promise<CliAccessStatus> {
 
 /** Turn command-line access on or off; applied at once. */
 export async function setCliAccessEnabled(
-  enabled: boolean
+  enabled: boolean,
+  options?: CallOptions
 ): Promise<CliAccessStatus> {
-  return getTransport().call("cli_access_set_enabled", { enabled })
+  return getTransport().call("cli_access_set_enabled", { enabled }, options)
 }
 
 /** Desktop only: whether this app's `codeg-cli` is on the user's PATH. Asked
@@ -6774,8 +6874,11 @@ export async function installCliTool(): Promise<CliToolStatus> {
   return getShellTransport().call("cli_tool_install")
 }
 
+/** What an update sends: the settings without whether it is on. */
+export type WebServiceConfigUpdate = Omit<WebServiceConfig, "autoStart">
+
 export async function updateWebServiceConfig(
-  config: WebServiceConfig
+  config: WebServiceConfigUpdate
 ): Promise<WebServiceConfig> {
   return getTransport().call("update_web_service_config", { config })
 }
@@ -7012,6 +7115,98 @@ export async function listProviderModels(
   params: ProviderModelsRequest
 ): Promise<ProviderModelList> {
   return getTransport().call("list_provider_models", { params })
+}
+
+// ─── SpaceRing account (this Codeg's own) ───────────────────────────────
+// The account of the Codeg this window talks to — the desktop app's, or a
+// codeg-server's — which SpaceRing's hosted relay uses. Not Codeg Web's
+// per-browser sign-in (`lib/srn-account/web-source.ts`). The same commands
+// answer as Tauri commands and as `POST /api/<name>`; a relay refuses them.
+
+/** The account as it is (`loading` until the token store has been read). */
+export async function getSrnInstanceAccount(): Promise<SrnAccountState> {
+  return getTransport().call("srn_account")
+}
+
+/** Checks the account with SpaceRing; `user` is the person's "check
+ *  again", which is not throttled. */
+export async function checkSrnInstanceOnline(
+  trigger: SrnCheckTrigger = "user"
+): Promise<SrnAccountState> {
+  return getTransport().call("srn_check_online", { trigger })
+}
+
+/** Who is signed in, and where this page may manage the account
+ *  (`manage`) — the one account route a relay lets through. No
+ *  authorization page, no scopes, no problem: the phone UI's account card
+ *  reads it. */
+export async function srnAccountSummary(): Promise<SrnAccountSummary> {
+  return getTransport().call("srn_account_summary")
+}
+
+/** Ends the sign-in waiting for the browser, if any. `options`: a typed
+ *  access token confirming it (a device token is refused). */
+export async function cancelSrnInstanceSignIn(
+  options?: CallOptions
+): Promise<SrnAccountState> {
+  return getTransport().call("srn_cancel_sign_in", undefined, options)
+}
+
+/** Signs out. `expectedSrn`: the account shown — nothing happens if another
+ *  one is signed in by then. `options`: a typed access token confirming it
+ *  (a device token is refused). */
+export async function signOutSrnInstance(
+  expectedSrn?: number,
+  options?: CallOptions
+): Promise<SrnSignOutResult> {
+  return getTransport().call(
+    "srn_sign_out",
+    {
+      expectedSrn,
+      locale: getCurrentEffectiveAppLocale(),
+    },
+    options
+  )
+}
+
+/** Desktop: starts a sign-in in the system browser (loopback return). */
+export async function signInSrnInstanceOnDesktop(): Promise<SrnAccountState> {
+  return getTransport().call("srn_sign_in", {
+    locale: getCurrentEffectiveAppLocale(),
+  })
+}
+
+/** Desktop: opens the waiting sign-in's page in the system browser again. */
+export async function reopenSrnInstanceSignIn(): Promise<SrnAccountState> {
+  return getTransport().call("srn_reopen_sign_in")
+}
+
+export interface SrnInstanceLogin {
+  /** SpaceRing's authorization page, for this page to open. */
+  authorizeUrl: string
+}
+
+/** codeg-server: starts a sign-in that returns to `<origin>/srn-callback/`.
+ *  `origin` is this page's `window.location.origin`. */
+export async function beginSrnInstanceLogin(
+  origin: string,
+  options?: CallOptions
+): Promise<SrnInstanceLogin> {
+  return getTransport().call(
+    "srn_instance_begin_login",
+    { origin, locale: getCurrentEffectiveAppLocale() },
+    options
+  )
+}
+
+/** codeg-server: hands over the code and state SpaceRing sent the browser
+ *  back with (`/srn-callback/`'s fragment). */
+export async function completeSrnInstanceLogin(
+  code: string,
+  state: string,
+  options?: CallOptions
+): Promise<SrnAccountState> {
+  return getTransport().call("srn_instance_complete", { code, state }, options)
 }
 
 // ─── Delegation settings ───────────────────────────────────────────────
@@ -7549,6 +7744,16 @@ export async function uploadBackupWeb(
   file: File,
   onProgress?: (loaded: number, total: number) => void
 ): Promise<string> {
+  if (isRelayEmbedded()) {
+    // Inside the relay Shell: the Shell streams the archive through its
+    // tunnel (an archive over its per-file limit is refused up front).
+    const res = await relayUploadJson<{ uploadId: string }>({
+      path: "/api/backup_upload",
+      files: [{ field: "file", file }],
+      onProgress,
+    })
+    return res.uploadId
+  }
   return new Promise<string>((resolve, reject) => {
     const token = getCodegToken()
     const xhr = new XMLHttpRequest()
