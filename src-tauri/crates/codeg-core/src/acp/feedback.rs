@@ -33,6 +33,9 @@ use tokio::sync::RwLock;
 pub enum NativeSteering {
     SessionSteering,
     MidTurnPrompt(MidTurnAdapter),
+    /// Grok/Atlas native ACP extension `_x.ai/interject` (interjection buffer
+    /// drained at the next tool/model safe gap of the running turn).
+    AtlasInterject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +47,8 @@ pub enum MidTurnAdapter {
 impl NativeSteering {
     /// Whether the adapter confirms admission before `submit_feedback` returns.
     ///
-    /// `_session/steering` (`SessionSteering`) and Devin's echoed mid-turn
+    /// `_session/steering` (`SessionSteering`), Atlas's `_x.ai/interject`
+    /// (`AtlasInterject`) and Devin's echoed mid-turn
     /// prompt (`MidTurnAdapter::Devin`) resolve `submit_feedback` as
     /// `FeedbackStatus::Delivered` only after the adapter confirms it took the
     /// message. The Antigravity CLI gives no early receipt: `submit_feedback`
@@ -488,6 +492,7 @@ mod tests {
     #[test]
     fn confirms_on_send_distinguishes_early_receipt_from_deferred_settlement() {
         assert!(NativeSteering::SessionSteering.confirms_on_send());
+        assert!(NativeSteering::AtlasInterject.confirms_on_send());
         assert!(NativeSteering::MidTurnPrompt(MidTurnAdapter::Devin).confirms_on_send());
         assert!(!NativeSteering::MidTurnPrompt(MidTurnAdapter::AntigravityCli).confirms_on_send());
     }

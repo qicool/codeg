@@ -5,8 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[path = "atlas_interject.rs"]
+mod atlas_interject;
 #[path = "mid_turn_prompts.rs"]
 mod mid_turn_prompts;
+
+use atlas_interject::{
+    atlas_session_actor_barrier, parse_dispatch as parse_atlas_dispatch,
+    send_atlas_interject_request, synthesize_atlas_interject, AtlasHoldBarrierFuture,
+    AtlasSteerTurnHold, BarrierOutcome, ATLAS_FALLBACK_PROMPT_PREFIX,
+};
 
 use agent_client_protocol::schema::v1::{
     AuthMethod, AuthenticateRequest, CancelNotification,
@@ -11928,6 +11936,8 @@ async fn run_connection(
                 init_resp.agent_info.as_ref(),
             ) {
                 Some(NativeSteering::SessionSteering)
+            } else if synthesize_atlas_interject(agent_type, init_resp.meta.as_ref()) {
+                Some(NativeSteering::AtlasInterject)
             } else {
                 mid_turn_prompts::adapter(
                     init_resp.agent_capabilities.meta.as_ref(),
@@ -19309,6 +19319,9 @@ async fn run_conversation_loop(
                 // of a confusing `PendingReview` on a blank conversation — and
                 // the probe's other fields say *why* it looked empty.
                 let mut probe = TurnOutputProbe::new(stderr_mark);
+                let mut atlas_hold =
+                    AtlasSteerTurnHold::new_with_ended(&cb_state.grok_ended_prompt_ids);
+                let mut atlas_hold_barrier: Option<AtlasHoldBarrierFuture> = None;
                 let mut zcode_turn = crate::acp::zcode_turn::TurnTracker::default();
                 // A CodeBuddy native sub-agent's full lifecycle (Agent tool call
                 // open → completed) happens within one turn, so reset the
@@ -19381,6 +19394,15 @@ async fn run_conversation_loop(
                 // We must also listen for commands (e.g. RespondPermission)
                 // to avoid deadlocking when the agent awaits a permission response.
                 loop {
+                    if atlas_hold.needs_barrier() && atlas_hold_barrier.is_none() {
+                        let barrier_cx = cx.clone();
+                        let barrier_sid = sid.clone();
+                        atlas_hold_barrier = Some(Box::pin(async move {
+                            atlas_session_actor_barrier(&barrier_cx, &barrier_sid).await
+                        }));
+                    }
+                    let hold_timer_at = atlas_hold.timer_deadline();
+                    let gate_closed = atlas_hold.is_holding();
                     tokio::select! {
                         // Updates before the response: an agent that writes
                         // its last update right before the response (as
@@ -19404,6 +19426,16 @@ async fn run_conversation_loop(
                                 Ok(dispatch) => fix_usage_update_nulls(dispatch),
                                 Err(e) => return Err(defer_to_connection_report(e).await),
                             };
+                            if matches!(agent_type, AgentType::Custom("atlas")) {
+                                let frame = parse_atlas_dispatch(&dispatch);
+                                atlas_hold.observe(&frame, tokio::time::Instant::now());
+                                if let Some(done_fb) = frame.completed_fallback_id() {
+                                    remember_grok_ended_prompt(
+                                        &mut cb_state.grok_ended_prompt_ids,
+                                        done_fb,
+                                    );
+                                }
+                            }
                             if let Some(id) = mid_turn.echoed_id(&dispatch, &sid) {
                                 mid_turn.acknowledge(id, agent_type, &sid, prompt_ledger).await;
                                 continue;
@@ -19471,7 +19503,7 @@ async fn run_conversation_loop(
                             // Which prompt this turn is, so the frames it
                             // leaves for the idle loop can't open a turn
                             // there (see `grok_agent_turn_opener`).
-                            if agent_type == AgentType::Grok {
+                            if uses_grok_turn_lifecycle(agent_type) {
                                 note_grok_turn_prompt_id(
                                     &dispatch,
                                     &mut cb_state.grok_ended_prompt_ids,
@@ -19603,7 +19635,7 @@ async fn run_conversation_loop(
                         }
                         // A mid-turn prompt can cross the agent's idle boundary and
                         // own a fresh response. Keep pumping its updates and controls.
-                        prompt_result = &mut prompt_response, if mid_turn.is_empty() => {
+                        prompt_result = &mut prompt_response, if mid_turn.is_empty() && !gate_closed => {
                             // A continue that waited out its delay (see
                             // `AntigravityRetry`): its answer is only the
                             // decision. Sent from here, the loop's own branch,
@@ -19670,6 +19702,14 @@ async fn run_conversation_loop(
                             // `/clear` and started a successor transcript;
                             // claude-agent-acp 0.117.1 refuses a typed one
                             // (#1824).
+                            let prompt_result = if matches!(
+                                agent_type,
+                                AgentType::Custom("atlas")
+                            ) {
+                                atlas_hold.override_prompt_result(prompt_result)
+                            } else {
+                                prompt_result
+                            };
                             if prompt_result.is_ok() {
                                 prompt_ledger.arm_clear_request(clear_request);
                             }
@@ -19879,7 +19919,7 @@ async fn run_conversation_loop(
                             };
                             // Grok names the prompt on its response as well:
                             // the id this turn's late frames will carry.
-                            if agent_type == AgentType::Grok {
+                            if uses_grok_turn_lifecycle(agent_type) {
                                 if let Some(prompt_id) = response
                                     .meta
                                     .as_ref()
@@ -20154,6 +20194,33 @@ async fn run_conversation_loop(
                             }
                             break;
                         }
+                        barrier_finished = async {
+                            match atlas_hold_barrier.as_mut() {
+                                Some(fut) => fut.await,
+                                None => std::future::pending::<BarrierOutcome>().await,
+                            }
+                        } => {
+                            atlas_hold_barrier = None;
+                            if barrier_finished != BarrierOutcome::Confirmed {
+                                tracing::warn!(
+                                    target: "codeg_lib::acp::connection",
+                                    ?barrier_finished,
+                                    "Atlas session barrier unconfirmed; waiting for observed fallbacks and quiet before releasing prompt"
+                                );
+                            }
+                            atlas_hold.note_barrier_done(
+                                barrier_finished,
+                                tokio::time::Instant::now(),
+                            );
+                        }
+                        _ = async {
+                            match hold_timer_at {
+                                Some(at) => tokio::time::sleep_until(at).await,
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => {
+                            atlas_hold.release_if_due(tokio::time::Instant::now());
+                        }
                         _ = terminal_poll_interval.tick(), if !tracked_terminal_tool_calls.is_empty() => {
                             poll_tracked_terminal_tool_calls(
                                 terminal_runtime.as_ref(),
@@ -20378,42 +20445,29 @@ async fn run_conversation_loop(
                                         &blocks,
                                         extension_frames,
                                     );
-                                    let outcome = send_steer_request(&cx, &sid, &wire_blocks).await;
-                                    // A steered message still lands in the
-                                    // agent's OWN transcript: as a user record
-                                    // when it runs as a turn of its own, and as
-                                    // a `queued_command` attachment when the
-                                    // CLI folds it into the running turn
-                                    // (`parsers::claude::queued_human_prompt`).
-                                    // Fingerprint it so the background watcher
-                                    // classifies that turn, or the rest of the
-                                    // turn it was folded into, as wire-rendered
-                                    // foreground: the owning prompt stays in
-                                    // flight across the steered work
-                                    // (claude-agent-acp #958), so all of it
-                                    // already streams into the live turn —
-                                    // surfacing it as overlay activity too
-                                    // renders it twice and reorders the
-                                    // transcript as the upserts land.
-                                    //
-                                    // `Injected` ONLY: `PromptRequired` leaves
-                                    // the content unconsumed (the caller
-                                    // resends it as a real prompt, which
-                                    // fingerprints itself, and a stale entry
-                                    // would swallow a same-text out-of-turn
-                                    // refire for the whole ledger TTL), and a
-                                    // `StartedNewTurn` genuinely runs detached
-                                    // — the overlay is the only place its work
-                                    // can surface at all.
+                                    let outcome = if matches!(
+                                        native_steering,
+                                        Some(NativeSteering::AtlasInterject)
+                                    ) {
+                                        let outcome = send_atlas_interject_request(
+                                            &cx,
+                                            &sid,
+                                            &wire_blocks,
+                                        )
+                                        .await;
+                                        if matches!(outcome, Ok(SteerOutcome::Injected)) {
+                                            atlas_hold.note_steer_admitted();
+                                        }
+                                        outcome
+                                    } else {
+                                        send_steer_request(&cx, &sid, &wire_blocks).await
+                                    };
                                     if matches!(outcome, Ok(SteerOutcome::Injected)) {
                                         prompt_ledger.record_prompt_blocks(&blocks);
-                                        // A custom agent's history is codeg's
-                                        // own transcript, and only codeg knows
-                                        // the steer happened (see
-                                        // `record_steer`). Recorded in the
-                                        // encoding it went out in, and before
-                                        // the reply, so every frame this loop
-                                        // takes in from here on lands after it.
+                                        // Recorded before the reply, so every frame this loop
+                                        // takes in from here on lands after it in the transcript.
+                                        // Fallback turns never echo a live user_message_chunk,
+                                        // so the note is not duplicated by fallback output.
                                         record_steer(
                                             agent_type,
                                             &sid.0,
@@ -30976,8 +31030,16 @@ struct GrokTurnCompleted {
     stop_reason: &'static str,
 }
 
+/// Grok's private turn lifecycle signals (`turn_completed` on
+/// `_x.ai/session_notification` and `_meta.promptId` on `session/update`) are
+/// also spoken by the custom Atlas fork. Scoped to the agent-initiated /
+/// fallback turn lifecycle only — not config, auth or tool behavior.
+fn uses_grok_turn_lifecycle(agent_type: AgentType) -> bool {
+    matches!(agent_type, AgentType::Grok | AgentType::Custom("atlas"))
+}
+
 fn grok_turn_completed(dispatch: &Dispatch, agent_type: AgentType) -> Option<GrokTurnCompleted> {
-    if agent_type != AgentType::Grok {
+    if !uses_grok_turn_lifecycle(agent_type) {
         return None;
     }
     let Dispatch::Notification(msg) = dispatch else {
@@ -31049,7 +31111,7 @@ fn grok_agent_turn_opener(
     agent_type: AgentType,
     cb_state: &CodeBuddyLiveState,
 ) -> Option<String> {
-    if agent_type != AgentType::Grok || cb_state.grok_agent_turn.is_some() {
+    if !uses_grok_turn_lifecycle(agent_type) || cb_state.grok_agent_turn.is_some() {
         return None;
     }
     let Dispatch::Notification(msg) = dispatch else {
@@ -31080,10 +31142,16 @@ fn grok_turn_completed_ends(open: Option<&str>, completed: &GrokTurnCompleted) -
 /// turn of their own (see [`grok_agent_turn_opener`]).
 fn note_grok_turn_prompt_id(dispatch: &Dispatch, ended: &mut HashSet<String>) {
     if let Some(prompt_id) = grok_frame_prompt_id(dispatch) {
+        // `interject-fallback-*` frames can arrive BEFORE the parent prompt's
+        // turn completes. Marking one ended here makes `grok_agent_turn_opener`
+        // reject its remaining output later; only its own `turn_completed`
+        // (or `close_grok_agent_turn`) marks a fallback prompt id ended.
+        if prompt_id.starts_with(ATLAS_FALLBACK_PROMPT_PREFIX) {
+            return;
+        }
         remember_grok_ended_prompt(ended, prompt_id);
     }
 }
-
 /// Record that the Grok turn `prompt_id` has ended.
 fn remember_grok_ended_prompt(ended: &mut HashSet<String>, prompt_id: &str) {
     if !ended.contains(prompt_id) {
@@ -39034,6 +39102,46 @@ mod tests {
         assert!(parse_steer_outcome(&serde_json::json!({})).is_err());
         assert!(parse_steer_outcome(&serde_json::json!({"outcome": 1})).is_err());
     }
+
+    #[test]
+    fn note_grok_turn_prompt_id_does_not_mark_early_fallback_chunks_ended() {
+        let mut ended = std::collections::HashSet::new();
+        let fb = grok_chunk(
+            "agent_message_chunk",
+            "FB_PART1",
+            Some("interject-fallback-early"),
+        );
+        let fb_dispatch = Dispatch::Notification(UntypedMessage::new(fb.0, fb.1).unwrap());
+        note_grok_turn_prompt_id(&fb_dispatch, &mut ended);
+        assert!(ended.is_empty(), "early fallback frame is not an ended turn");
+        let mut cb = CodeBuddyLiveState::default();
+        assert_eq!(
+            grok_agent_turn_opener(&fb_dispatch, AgentType::Custom("atlas"), &cb)
+                .as_deref(),
+            Some("interject-fallback-early")
+        );
+        let orig = grok_chunk("agent_message_chunk", "main", Some("p-main"));
+        let orig_dispatch = Dispatch::Notification(UntypedMessage::new(orig.0, orig.1).unwrap());
+        note_grok_turn_prompt_id(&orig_dispatch, &mut ended);
+        assert!(ended.contains("p-main"));
+        assert!(!ended.contains("interject-fallback-early"));
+        cb.grok_ended_prompt_ids = ended;
+        assert!(grok_agent_turn_opener(&fb_dispatch, AgentType::Custom("atlas"), &cb)
+            .is_some());
+    }
+
+    #[test]
+    fn uses_grok_turn_lifecycle_covers_custom_atlas_not_other_custom_agents() {
+        assert!(uses_grok_turn_lifecycle(AgentType::Grok));
+        assert!(uses_grok_turn_lifecycle(AgentType::Custom("atlas")));
+        assert!(!uses_grok_turn_lifecycle(AgentType::Custom("other")));
+        let frame = grok_turn_completed_frame("interject-fallback-1", "end_turn");
+        let dispatch = Dispatch::Notification(UntypedMessage::new(frame.0, frame.1).unwrap());
+        assert!(grok_turn_completed(&dispatch, AgentType::Custom("atlas")).is_some());
+        assert!(grok_turn_completed(&dispatch, AgentType::Custom("other")).is_none());
+    }
+
+    include!("connection_atlas_interject_tests.rs");
 
     #[test]
     fn hoist_request_permission_meta_carries_the_codex_reason_onto_the_card() {
