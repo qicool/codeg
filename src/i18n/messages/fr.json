@@ -184,6 +184,7 @@
       "sectionDescription": "L'espace entre les panneaux de l'espace de travail, comme les conversations, les fichiers et le terminal.",
       "options": {
         "compact": "Compact",
+        "medium": "Moyen",
         "roomy": "Aéré"
       }
     },
@@ -3660,7 +3661,8 @@
           "sessionLoadPermissionsMismatch": "{agent} ne peut pas rouvrir cette conversation : les autorisations avec lesquelles elle a été enregistrée ne correspondent à aucun des modes que {agent} propose maintenant, par exemple parce qu'une stratégie gérée a depuis retiré ce mode. Choisissez un mode de bac à sable dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation.",
           "sessionArchived": "La session précédente a été archivée côté {agent}. Exécutez {command} dans un terminal pour la restaurer et la recharger, ou démarrez une nouvelle conversation.",
           "turnFailedRefusal": "{agent} a refusé de poursuivre ce tour. Cela indique souvent une erreur de backend ou de passerelle. Vérifiez les journaux de l'agent.",
-          "turnFailedMaxTokens": "{agent} a atteint la limite maximale de jetons pour ce tour.",
+          "turnFailedMaxTokens": "{agent} a atteint la limite de jetons de sortie du modèle et sa réponse a été coupée. Envoyez un message pour continuer ou, si cela se reproduit, augmentez le nombre maximal de jetons de sortie du modèle.",
+          "turnFailedContextFull": "{agent} s'est arrêté, car cette conversation ne tient plus dans la fenêtre de contexte du modèle. Démarrez une nouvelle conversation ou passez à un modèle doté d'une fenêtre plus grande.",
           "turnFailedMaxTurnRequests": "{agent} a atteint le nombre maximal de requêtes autorisées pour ce tour.",
           "turnFailedUnknown": "{agent} a terminé le tour avec une raison d'arrêt inconnue.",
           "turnFailedAuthRequired": "{agent} a besoin que vous vous reconnectiez avant de pouvoir exécuter ce tour. Connectez-vous depuis les Paramètres, puis renvoyez le message.",
@@ -3814,7 +3816,8 @@
         "mentionGroupSkill": "Compétences",
         "mentionGroupAssistant": "Assistants",
         "mentionManageAssistants": "Gérer les assistants…",
-        "promptSuggestionHint": "Espace pour utiliser"
+        "promptSuggestionHint": "Espace pour utiliser",
+        "writeWhileOffline": "Écrivez, puis envoyez une fois connecté"
       },
       "messageQueue": {
         "addToQueue": "Mettre en file",
@@ -6209,7 +6212,20 @@
     "versionChangedDescription": "Cette page est encore en version {version}. Rechargez-la pour utiliser la version du serveur.",
     "reloadPage": "Recharger",
     "relayRefusedTitle": "Connexion refusée",
-    "relayRefusedDescription": "Codeg sur l’ordinateur a refusé cet appareil. Rechargez pour vous reconnecter ; s’il refuse toujours, connectez de nouveau cet appareil depuis l’ordinateur."
+    "relayRefusedDescription": "Codeg sur l’ordinateur a refusé cet appareil. Rechargez pour vous reconnecter ; s’il refuse toujours, connectez de nouveau cet appareil depuis l’ordinateur.",
+    "connecting": "Connexion…",
+    "reconnecting": "Reconnexion…",
+    "phoneOffline": "Le téléphone est hors ligne",
+    "deviceOffline": "Cet appareil est hors ligne",
+    "serverUnreachable": "Serveur injoignable",
+    "computerOffline": "{name} est hors ligne",
+    "computerUnreachable": "{name} est injoignable",
+    "theComputer": "Ordinateur",
+    "retry": "Réessayer",
+    "retrying": "Nouvel essai…",
+    "phoneRemovedTitle": "Ce téléphone a été supprimé",
+    "phoneRemovedDescription": "L'ordinateur n'accepte plus ce téléphone. Ajoutez de nouveau l'ordinateur pour continuer à l'utiliser ici.",
+    "addAgain": "Ajouter de nouveau"
   },
   "RelayApp": {
     "uploadTooLarge": "Les fichiers de plus de 512 Mo ne peuvent pas être envoyés via l’accès par relais."
@@ -14720,6 +14736,9 @@
         "autoAnswer": "Répondre automatiquement aux autorisations",
         "autoAnswerHint": "Permet à cette extension de répondre à votre place aux demandes d’autorisation des agents (son hook et permissions/respond comptent tous deux). Désactivé : ses réponses ne s’appliquent jamais et les demandes vous parviennent comme d’habitude. Fourni par Codeg.",
         "autoAnswerFailed": "Impossible de modifier les réponses automatiques aux autorisations",
+        "keepPages": "Garder les pages ouvertes en arrière-plan",
+        "keepPagesHint": "Quand vous passez à une autre page, les pages de cette extension restent telles que vous les avez laissées. Elles continuent de fonctionner et d’utiliser de la mémoire. Désactivé : une page se ferme dès que vous la quittez et se recharge à votre retour.",
+        "keepPagesFailed": "Impossible de modifier le maintien des pages ouvertes",
         "noOtherSettings": "Elle n’a pas d’autres réglages.",
         "fromCodeg": "Fourni par Codeg"
       },

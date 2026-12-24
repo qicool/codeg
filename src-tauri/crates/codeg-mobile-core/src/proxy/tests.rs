@@ -21,6 +21,7 @@ const LAUNCHER: &str = "tauri://localhost/";
 
 /// Everything an app can offer.
 const ALL_FEATURES: &[&str] = &[
+    "reconnect",
     "open-external",
     "share-file",
     "save-file",
@@ -42,6 +43,9 @@ struct Hooks {
     features: Vec<&'static str>,
     share_dir: tempfile::TempDir,
     switcher: AtomicUsize,
+    /// What the last `open_switcher` said of the phone.
+    removed: std::sync::atomic::AtomicBool,
+    reconnects: AtomicUsize,
     /// `page_ready` calls (all for `HOST_ID`).
     ready: AtomicUsize,
     opened: Mutex<Vec<String>>,
@@ -60,6 +64,8 @@ impl Hooks {
             features: features.to_vec(),
             share_dir: tempfile::tempdir().unwrap(),
             switcher: AtomicUsize::new(0),
+            removed: Default::default(),
+            reconnects: AtomicUsize::new(0),
             ready: AtomicUsize::new(0),
             opened: Mutex::default(),
             handed: Mutex::default(),
@@ -72,9 +78,16 @@ impl Hooks {
 }
 
 impl NativeHooks for Hooks {
-    fn open_switcher(&self, host_id: &str) {
+    fn open_switcher(&self, host_id: &str, removed: bool) {
         assert_eq!(host_id, HOST_ID);
         self.switcher.fetch_add(1, Ordering::SeqCst);
+        self.removed.store(removed, Ordering::SeqCst);
+    }
+
+    fn reconnect(&self, host_id: &str) -> HookFuture<()> {
+        assert_eq!(host_id, HOST_ID);
+        self.reconnects.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
     }
 
     fn page_ready(&self, host_id: &str) {
@@ -338,7 +351,7 @@ impl Setup {
         let body = res.text().await.unwrap();
         assert!(body.contains("location.replace(\"/mobile\")"), "{body}");
         // It shows the page's loading state until the page paints.
-        assert!(body.contains("<svg") && body.contains("<span>codeg</span>"), "{body}");
+        assert!(body.contains("<p>Codeg</p>"), "{body}");
         cookie.split(';').next().unwrap().to_string()
     }
 
@@ -611,6 +624,12 @@ async fn answers_the_apps_own_paths() {
         .unwrap();
     assert_eq!(res.status(), 204);
     assert_eq!(s.hooks.switcher.load(Ordering::SeqCst), 1);
+    assert!(!s.hooks.removed.load(Ordering::SeqCst));
+    // The computer no longer knows this phone.
+    let removed = "/__codeg_native/v1/switcher?reason=revoked";
+    let res = s.native_post(&session, removed, serde_json::json!({})).await;
+    assert_eq!(res.status(), 204);
+    assert!(s.hooks.removed.load(Ordering::SeqCst));
     let res = s
         .same_origin(s.client.get(s.url("/__codeg_native/v1/nope")), &session)
         .send()
@@ -666,9 +685,11 @@ async fn a_capability_not_offered_is_not_there() {
         ("/__codeg_native/v1/share?name=a.txt", serde_json::json!({})),
         ("/__codeg_native/v1/save?name=a.txt", serde_json::json!({})),
         ("/__codeg_native/v1/push", serde_json::json!({ "enabled": true })),
+        ("/__codeg_native/v1/reconnect", serde_json::json!({})),
     ] {
         assert_eq!(s.native_post(&session, path, body).await.status(), 404, "{path}");
     }
+    assert_eq!(s.hooks.reconnects.load(Ordering::SeqCst), 0);
     let res = s
         .same_origin(s.client.get(s.url("/__codeg_native/v1/insets")), &session)
         .send()
@@ -872,7 +893,7 @@ async fn a_save_left_open_keeps_its_file() {
     // Both an hour old when the app comes back: only the open one stays.
     age(&earlier);
     age(&held);
-    assert!(s.proxy.revive().await.is_empty());
+    assert!(s.proxy.revive().await.lost.is_empty());
     assert!(!earlier.exists());
     assert!(held.exists());
     s.hooks.release.notify_one();
@@ -1170,6 +1191,44 @@ async fn clears_a_removed_computers_storage_once() {
 }
 
 #[tokio::test]
+async fn a_request_whose_answer_was_lost_is_not_called_unsent() {
+    let s = setup().await;
+    let session = s.enter().await;
+    // Takes the request, then hangs up without a word.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+        }
+    });
+    s.proxy
+        .serve(
+            s.port,
+            Target {
+                host_id: HOST_ID.into(),
+                host_name: "Mac".into(),
+                upstream: Upstream::Direct {
+                    base: Url::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+                    token: TOKEN.into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let res = s
+        .same_origin(s.client.post(s.url("/api/echo")), &session)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    assert!(res.headers().contains_key("x-codeg-native-error"));
+    assert!(!res.headers().contains_key("x-codeg-native-unsent"));
+}
+
+#[tokio::test]
 async fn an_unreachable_computer_is_a_bad_gateway() {
     let s = setup().await;
     let session = s.enter().await;
@@ -1198,6 +1257,8 @@ async fn an_unreachable_computer_is_a_bad_gateway() {
         res.headers().get("x-codeg-native-error").unwrap(),
         "unreachable"
     );
+    // Nothing took the connection: the page may ask again.
+    assert!(res.headers().contains_key("x-codeg-native-unsent"));
     // The page's own document (a reload): back to the launcher, which says
     // why and offers another computer.
     let res = s
@@ -1229,7 +1290,7 @@ async fn revives_a_listener_with_the_same_session() {
         .task
         .abort();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(s.proxy.revive().await.is_empty());
+    assert!(s.proxy.revive().await.lost.is_empty());
     let res = s
         .same_origin(s.client.get(s.url("/mobile")), &session)
         .send()
@@ -1247,4 +1308,258 @@ async fn a_stopped_computer_takes_no_more_requests() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(s.client.get(url).send().await.is_err());
     assert!(s.proxy.ports().is_empty());
+}
+
+#[tokio::test]
+async fn a_page_asks_for_another_way_to_its_computer() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let reconnect = "/__codeg_native/v1/reconnect";
+    // Not beside the search the opening started.
+    let settling = s.proxy.settle(HOST_ID).unwrap();
+    let asked = s.native_post(&session, reconnect, serde_json::json!({}));
+    tokio::pin!(asked);
+    let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut asked).await;
+    assert!(early.is_err());
+    assert_eq!(s.hooks.reconnects.load(Ordering::SeqCst), 0);
+    drop(settling);
+    assert_eq!(asked.await.status(), 204);
+    assert_eq!(s.hooks.reconnects.load(Ordering::SeqCst), 1);
+}
+
+/// A page's request to the app's own port, as the WebView sends it.
+fn to_app(
+    s: &Setup,
+    method: reqwest::Method,
+    app: &str,
+    path: &str,
+    origin_port: u16,
+) -> reqwest::RequestBuilder {
+    s.client
+        .request(method, format!("{app}{path}"))
+        .header("sec-fetch-site", "same-site")
+        .header("sec-fetch-mode", "cors")
+        .header("origin", guard::own_origin(origin_port))
+}
+
+/// Opens the app's own port; its address.
+async fn open_app_port(proxy: &Proxy) -> String {
+    proxy.open_app_port().await.unwrap();
+    guard::own_origin(proxy.app_port().unwrap())
+}
+
+#[tokio::test]
+async fn the_apps_own_port_answers_the_page_about_its_computer() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    let own = guard::own_origin(s.port);
+
+    // The WebView asks first, without the cookie.
+    let asked = to_app(
+        &s,
+        reqwest::Method::OPTIONS,
+        &app,
+        "/__codeg_native/v1/open-external",
+        s.port,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(asked.status(), 204);
+    assert_eq!(asked.headers()["access-control-allow-origin"], own.as_str());
+    assert_eq!(asked.headers()["access-control-allow-credentials"], "true");
+    assert_eq!(asked.headers()["access-control-allow-headers"], "content-type");
+
+    let info = to_app(&s, reqwest::Method::GET, &app, "/__codeg_native/v1/info", s.port)
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(info.status(), 200);
+    assert_eq!(info.headers()["access-control-allow-origin"], own.as_str());
+    let info: serde_json::Value = info.json().await.unwrap();
+    assert_eq!(info["host"]["id"], HOST_ID);
+
+    let switched = to_app(
+        &s,
+        reqwest::Method::POST,
+        &app,
+        "/__codeg_native/v1/switcher",
+        s.port,
+    )
+    .header("cookie", &session)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(switched.status(), 204);
+    assert_eq!(s.hooks.switcher.load(Ordering::SeqCst), 1);
+
+    // Nothing of the computer's is there.
+    let other = to_app(&s, reqwest::Method::GET, &app, "/api/echo", s.port)
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other.status(), 404);
+}
+
+#[tokio::test]
+async fn the_apps_own_port_refuses_strangers() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    let path = "/__codeg_native/v1/switcher";
+    let post = |origin_port| to_app(&s, reqwest::Method::POST, &app, path, origin_port);
+
+    // Without the session, or from an origin that is no computer's page
+    // (which gets no leave to read an answer either).
+    let refused = post(s.port).send().await.unwrap();
+    assert_eq!(refused.status(), 403);
+    let stranger = post(1).header("cookie", &session).send().await.unwrap();
+    assert_eq!(stranger.status(), 403);
+    assert!(!stranger.headers().contains_key("access-control-allow-origin"));
+    // No `Origin` at all, another site, another name for the port.
+    let bare = s
+        .client
+        .post(format!("{app}{path}"))
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status(), 403);
+    let elsewhere = s
+        .client
+        .post(format!("{app}{path}"))
+        .header("cookie", &session)
+        .header("origin", guard::own_origin(s.port))
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.status(), 403);
+    let renamed = post(s.port)
+        .header("cookie", &session)
+        .header("host", "evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renamed.status(), 403);
+    // The computer was removed.
+    s.proxy.stop(HOST_ID);
+    let removed = post(s.port).header("cookie", &session).send().await.unwrap();
+    assert_eq!(removed.status(), 403);
+    assert_eq!(s.hooks.switcher.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_apps_own_port_comes_back_under_its_number() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    lock(&s.proxy.inner.app_port).as_ref().unwrap().task.abort();
+    assert!(!s.proxy.revive().await.renewed);
+    assert_eq!(switch(&s, &app, s.port, &session).await, 204);
+}
+
+/// Asks the app at `app` for the switcher, as the page on `port`.
+async fn switch(s: &Setup, app: &str, port: u16, session: &str) -> u16 {
+    to_app(
+        s,
+        reqwest::Method::POST,
+        app,
+        "/__codeg_native/v1/switcher",
+        port,
+    )
+    .header("cookie", session)
+    .send()
+    .await
+    .unwrap()
+    .status()
+    .as_u16()
+}
+
+/// Something else on the phone, answering on `port`.
+async fn stranger(port: u16) -> tokio::task::JoinHandle<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        loop {
+            let _open = listener.accept().await;
+        }
+    })
+}
+
+/// Takes a listener's socket away without its task noticing, as iOS may.
+fn deafen(task: &mut tokio::task::JoinHandle<()>) {
+    let deaf = tokio::spawn(std::future::pending());
+    let old = std::mem::replace(task, deaf);
+    old.abort();
+}
+
+#[tokio::test]
+async fn a_computers_port_taken_by_something_else_is_lost_and_every_session_new() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    deafen(&mut lock(&s.proxy.inner.listeners).get_mut(HOST_ID).unwrap().task);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let _stranger = stranger(s.port).await;
+
+    // It takes connections; it is not the listener for that.
+    let target = s.proxy.shared(HOST_ID).unwrap().target();
+    let revival = s.proxy.revive().await;
+    // Said right after it, as the app does: not taken for a live listener.
+    let refused = s.proxy.serve(s.port, target.clone()).await.unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::AddrInUse);
+    assert!(revival.renewed);
+    assert_eq!(revival.lost.len(), 1);
+    assert_eq!(revival.lost[0].0, HOST_ID);
+    assert_eq!(revival.lost[0].1.kind(), std::io::ErrorKind::AddrInUse);
+    // The app stays where it was; what the stranger may have read is no
+    // good there any more.
+    assert_eq!(guard::own_origin(s.proxy.app_port().unwrap()), app);
+    assert_eq!(switch(&s, &app, s.port, &session).await, 403);
+
+    // The computer moves to another port.
+    let port = free_port();
+    s.proxy.serve(port, target).await.unwrap();
+    let s = Setup { port, ..s };
+    let renewed = s.enter().await;
+    assert_eq!(switch(&s, &app, port, &renewed).await, 204);
+    let again = s.proxy.revive().await;
+    assert!(again.lost.is_empty() && !again.renewed);
+}
+
+#[tokio::test]
+async fn the_apps_own_port_moves_when_something_else_took_it() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let app = open_app_port(&s.proxy).await;
+    let taken = s.proxy.app_port().unwrap();
+    deafen(&mut lock(&s.proxy.inner.app_port).as_mut().unwrap().task);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let _stranger = stranger(taken).await;
+
+    let revival = s.proxy.revive().await;
+    assert!(revival.renewed && revival.lost.is_empty());
+    let moved = guard::own_origin(s.proxy.app_port().unwrap());
+    assert_ne!(moved, app);
+    // The page on screen has to be entered again, and is told the new port.
+    assert_eq!(switch(&s, &moved, s.port, &session).await, 403);
+    let url = s.proxy.enter_url(HOST_ID, "/mobile?c=7").unwrap();
+    let page = s.client.get(url).send().await.unwrap();
+    let cookie = page.headers()["set-cookie"].to_str().unwrap().to_string();
+    let session = cookie.split(';').next().unwrap();
+    let page = page.text().await.unwrap();
+    let noted = format!(
+        "sessionStorage.setItem(\"{}\",\"{}\")",
+        app_port::STORAGE_KEY,
+        s.proxy.app_port().unwrap()
+    );
+    assert!(page.contains(&noted), "{page}");
+    assert!(page.contains("location.replace(\"/mobile?c=7\")"), "{page}");
+    assert!(PAGE_SCRIPT.contains(&format!("getItem(\"{}\")", app_port::STORAGE_KEY)));
+    assert_eq!(switch(&s, &moved, s.port, session).await, 204);
 }

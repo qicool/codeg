@@ -184,6 +184,7 @@
       "sectionDescription": "El espacio entre los paneles del espacio de trabajo, como las conversaciones, los archivos y el terminal.",
       "options": {
         "compact": "Compacto",
+        "medium": "Medio",
         "roomy": "Amplio"
       }
     },
@@ -3660,7 +3661,8 @@
           "sessionLoadPermissionsMismatch": "{agent} no puede volver a abrir esta conversación: los permisos con los que se guardó no coinciden con ninguno de los modos que {agent} ofrece ahora, por ejemplo porque una directiva administrada quitó ese modo. Elige un modo de sandbox en la configuración de {agent} y recarga, o inicia una conversación nueva.",
           "sessionArchived": "La sesión anterior fue archivada por {agent}. Ejecuta {command} en una terminal para restaurarla y recargarla, o inicia una conversación nueva.",
           "turnFailedRefusal": "{agent} rechazó continuar este turno. Suele indicar un error de backend o pasarela. Revisa los registros del agente.",
-          "turnFailedMaxTokens": "{agent} alcanzó el límite máximo de tokens para este turno.",
+          "turnFailedMaxTokens": "{agent} alcanzó el límite de tokens de salida del modelo y su respuesta quedó cortada. Envía un mensaje para continuar o, si vuelve a ocurrir, aumenta el máximo de tokens de salida del modelo.",
+          "turnFailedContextFull": "{agent} se detuvo porque esta conversación ya no cabe en la ventana de contexto del modelo. Inicia una conversación nueva o cambia a un modelo con una ventana más grande.",
           "turnFailedMaxTurnRequests": "{agent} alcanzó el número máximo de solicitudes permitidas para este turno.",
           "turnFailedUnknown": "{agent} finalizó el turno con un motivo de parada no reconocido.",
           "turnFailedAuthRequired": "{agent} necesita que inicies sesión de nuevo antes de ejecutar este turno. Inicia sesión desde Ajustes y vuelve a enviar el mensaje.",
@@ -3814,7 +3816,8 @@
         "mentionGroupSkill": "Habilidades",
         "mentionGroupAssistant": "Asistentes",
         "mentionManageAssistants": "Gestionar asistentes…",
-        "promptSuggestionHint": "Espacio para usar"
+        "promptSuggestionHint": "Espacio para usar",
+        "writeWhileOffline": "Escribe ahora y envía al conectar"
       },
       "messageQueue": {
         "addToQueue": "Agregar a la cola",
@@ -6209,7 +6212,20 @@
     "versionChangedDescription": "Esta página sigue en la versión {version}. Recárgala para usar la versión del servidor.",
     "reloadPage": "Recargar",
     "relayRefusedTitle": "Conexión rechazada",
-    "relayRefusedDescription": "Codeg en el ordenador rechazó este dispositivo. Recarga para volver a conectar; si lo sigue rechazando, conecta este dispositivo de nuevo desde el ordenador."
+    "relayRefusedDescription": "Codeg en el ordenador rechazó este dispositivo. Recarga para volver a conectar; si lo sigue rechazando, conecta este dispositivo de nuevo desde el ordenador.",
+    "connecting": "Conectando…",
+    "reconnecting": "Reconectando…",
+    "phoneOffline": "El teléfono no tiene conexión",
+    "deviceOffline": "Este dispositivo no tiene conexión",
+    "serverUnreachable": "No se puede acceder al servidor",
+    "computerOffline": "{name} no está en línea",
+    "computerUnreachable": "No se puede acceder a {name}",
+    "theComputer": "el ordenador",
+    "retry": "Reintentar",
+    "retrying": "Reintentando…",
+    "phoneRemovedTitle": "Este teléfono se ha eliminado",
+    "phoneRemovedDescription": "El ordenador ya no acepta este teléfono. Vuelve a añadir el ordenador para seguir usándolo aquí.",
+    "addAgain": "Volver a añadir"
   },
   "RelayApp": {
     "uploadTooLarge": "Con el acceso por relay no se pueden subir archivos de más de 512 MB."
@@ -14720,6 +14736,9 @@
         "autoAnswer": "Responder permisos automáticamente",
         "autoAnswerHint": "Permite que esta extensión responda por ti a las solicitudes de permiso de los agentes (cuentan su hook y permissions/respond). Desactivado: sus respuestas nunca tienen efecto y las solicitudes te llegan como siempre. Lo proporciona Codeg.",
         "autoAnswerFailed": "No se pudo cambiar la respuesta automática de permisos",
+        "keepPages": "Mantener las páginas abiertas en segundo plano",
+        "keepPagesHint": "Cuando vas a otra página, las páginas de esta extensión se quedan como las dejaste. Siguen ejecutándose y usando memoria. Desactivado: una página se cierra en cuanto sales de ella y se vuelve a cargar cuando regresas.",
+        "keepPagesFailed": "No se pudo cambiar si las páginas se mantienen abiertas",
         "noOtherSettings": "No tiene más ajustes.",
         "fromCodeg": "Proporcionado por Codeg"
       },

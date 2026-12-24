@@ -572,6 +572,16 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
                     pending = Some(turn);
                 }
                 flush(&mut pending, &mut turns, &mut seq);
+                // The line the live view closed this turn with.
+                if entry.p.get("stopReason").and_then(|v| v.as_str()) == Some("max_tokens") {
+                    let id = format!("acp-{seq}");
+                    if let Some(line) =
+                        super::truncated_reply_message(id.clone(), None, epoch_ms_to_utc(entry.t))
+                    {
+                        turns.push(super::turn_error_turn(id, line));
+                        seq += 1;
+                    }
+                }
                 prompt_just_recorded = false;
                 turn_start_hint = None;
                 user_prose_open = false;
@@ -720,6 +730,19 @@ fn apply_update(
     }
     match update {
         SessionUpdate::UserMessageChunk(chunk) => {
+            // Honor explicit ACP scrollback-suppression metadata (used by
+            // agents such as Grok for injected reminders) before flushing the
+            // open assistant turn, so hidden chunks neither create fake user
+            // bubbles nor split an ongoing reply.
+            if chunk
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("hideFromScrollback"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                return;
+            }
             // Live path: codeg already recorded the outgoing prompt, so the
             // agent's echo is a duplicate. Replay path: there is no recorded
             // prompt, so this IS the user turn and it also ends the previous
@@ -1454,6 +1477,86 @@ mod tests {
         );
     }
 
+    #[test]
+    fn user_message_chunk_with_hide_from_scrollback_is_skipped_without_splitting_reply() {
+        use serde::Deserialize as _;
+
+        let hidden_payload = serde_json::json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "<system-reminder>bg task done</system-reminder>"},
+            "_meta": {"hideFromScrollback": true}
+        });
+        // Prove the payload deserializes cleanly with `hideFromScrollback: true`
+        // so the test cannot pass spuriously via `SessionUpdate::deserialize`
+        // silently dropping an invalid fixture.
+        match SessionUpdate::deserialize(&hidden_payload).expect("valid user_message_chunk") {
+            SessionUpdate::UserMessageChunk(chunk) => {
+                assert_eq!(
+                    chunk
+                        .meta
+                        .as_ref()
+                        .and_then(|meta| meta.get("hideFromScrollback"))
+                        .and_then(serde_json::Value::as_bool),
+                    Some(true)
+                );
+            }
+            other => panic!("expected UserMessageChunk, got {other:?}"),
+        }
+
+        let entries = [
+            entry(
+                1,
+                EntryKind::Prompt,
+                serde_json::json!([{"type":"text", "text":"run tests"}]),
+            ),
+            update(2, text_chunk("agent_message_chunk", "part one. ")),
+            update(3, hidden_payload),
+            update(4, text_chunk("agent_message_chunk", "part two.")),
+        ];
+        let turns = project_turns(&entries);
+        assert_eq!(
+            turns.len(),
+            2,
+            "hidden chunk must not create a user turn or split assistant"
+        );
+        assert!(matches!(turns[0].role, TurnRole::User));
+        assert!(matches!(turns[1].role, TurnRole::Assistant));
+        assert!(
+            matches!(&turns[1].blocks[0], ContentBlock::Text { text } if text == "part one. part two.")
+        );
+    }
+
+    #[test]
+    fn user_message_chunk_without_boolean_true_hide_flag_stays_visible() {
+        // `false`, missing, string `"true"`, and untagged XML replays must all stay visible.
+        for (meta, text) in [
+            (serde_json::json!({"hideFromScrollback": false}), "flag false"),
+            (serde_json::json!({"hideFromScrollback": "true"}), "flag string"),
+            (
+                serde_json::Value::Null,
+                "<system_notification>unflagged replay</system_notification>",
+            ),
+        ] {
+            let mut payload = serde_json::json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": text}
+            });
+            if !meta.is_null() {
+                payload["_meta"] = meta;
+            }
+            let entries = [
+                update(1, payload),
+                update(2, text_chunk("agent_message_chunk", "reply")),
+            ];
+            let turns = project_turns(&entries);
+            assert_eq!(turns.len(), 2, "must keep visible for {text}");
+            assert!(matches!(turns[0].role, TurnRole::User));
+            assert!(
+                matches!(&turns[0].blocks[0], ContentBlock::Text { text: actual } if actual == text)
+            );
+        }
+    }
+
     /// The live user turn is projected by `acp::types::user_blocks_from_prompt`;
     /// this parser re-derives the same mapping from the recorded wire bytes.
     /// They are two implementations of one contract — a viewer watching live and
@@ -1583,6 +1686,37 @@ mod tests {
         assert_eq!(turns[1].timestamp, epoch_ms_to_utc(1000));
         // The trailing turn is flushed even with no TurnEnd line.
         assert!(matches!(turns[3].role, TurnRole::Assistant));
+    }
+
+    /// A turn that ended on ACP's `max_tokens` closes with the failure line the
+    /// live view drew, also when nothing came before the limit.
+    #[test]
+    fn a_turn_ended_by_the_output_limit_closes_with_a_failure_line() {
+        let end = |t: u64, reason: &str| {
+            entry(
+                t,
+                EntryKind::TurnEnd,
+                serde_json::json!({"stopReason": reason}),
+            )
+        };
+        let turns = project_turns(&[
+            prompt(1000, "do a big task"),
+            update(1010, text_chunk("agent_thought_chunk", "still thinking")),
+            end(1030, "max_tokens"),
+            prompt(2000, "again"),
+            end(2030, "max_tokens"),
+            prompt(3000, "continue"),
+            update(3010, text_chunk("agent_message_chunk", "ok")),
+            end(3030, "end_turn"),
+        ]);
+        let line = "Response was truncated: the model reached its output token limit.".to_string();
+        assert_eq!(
+            crate::parsers::turn_error_lines(&turns),
+            vec![(2, line.clone()), (4, line)]
+        );
+        assert_eq!(turns.len(), 7);
+        let ids: std::collections::HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), turns.len());
     }
 
     #[test]

@@ -162,7 +162,7 @@ type AppearanceContextValue = {
    * 宽度就结束时，手柄用它把已存的宽度放回 <html>。
    */
   getChatContentWidth: () => number | null
-  /** 工作区岛屿间距，默认紧凑；宽松时 <html> 带 data-island-gap="roomy" */
+  /** 工作区岛屿间距，默认适中；紧凑 / 宽松时 <html> 带 data-island-gap */
   islandGap: IslandGap
   setIslandGap: (gap: IslandGap) => void
   /** 界面字体（普通组件，驱动 --font-sans） */
@@ -265,13 +265,13 @@ function persist(key: string, value: string) {
     return
   }
   // 配置同步：外观偏好随配置快照走，用户改动时镜像到后端（见 lib/appearance-sync）。
-  if (isSyncedAppearanceKey(key)) scheduleAppearanceMirror()
+  if (isSyncedAppearanceKey(key)) scheduleAppearanceMirror([key])
 }
 
 /**
  * 只写本地、不镜像：启动时的缓存修正不是用户的改动。浏览器（服务器模式）只在
- * 用户改动时镜像，若这里也镜像，一个全新浏览器打开即会用它几乎为空的外观整份
- * 替换后端镜像，把别处设好的主题、CSS 等从下一次快照里抹掉。
+ * 用户改动时镜像，若这里也镜像，一个全新浏览器打开即会用它按默认字体算出的值
+ * 改掉别处设好的那一项。
  */
 function persistLocalOnly(key: string, value: string) {
   try {
@@ -346,12 +346,12 @@ function readIslandGap(): IslandGap {
   return isIslandGap(raw) ? raw : DEFAULT_ISLAND_GAP
 }
 
-/** 与 inline 脚本同一约定：只有宽松打属性，紧凑即无属性（globals.css 的 :root 默认）。 */
+/** 与 inline 脚本同一约定：只有紧凑 / 宽松打属性，默认的适中即无属性（globals.css 的 :root）。 */
 function applyIslandGap(gap: IslandGap) {
-  if (gap === "roomy") {
-    document.documentElement.setAttribute("data-island-gap", "roomy")
-  } else {
+  if (gap === DEFAULT_ISLAND_GAP) {
     document.documentElement.removeAttribute("data-island-gap")
+  } else {
+    document.documentElement.setAttribute("data-island-gap", gap)
   }
 }
 
@@ -651,7 +651,7 @@ export function AppearanceProvider({
     setChatContentWidthState(px)
     commitChatContentWidth(px)
     // commitChatContentWidth 直接写 localStorage、不经 persist，这里补上镜像。
-    scheduleAppearanceMirror()
+    scheduleAppearanceMirror([STORAGE_KEY_CHAT_CONTENT_WIDTH])
   }, [])
 
   const setUiFont = useCallback((id: string, custom = "") => {
@@ -1159,7 +1159,7 @@ export function AppearanceProvider({
       if (e.key === STORAGE_KEY_CHAT_ANIMATIONS) {
         setChatAnimationsState(readBool(STORAGE_KEY_CHAT_ANIMATIONS, true))
       }
-      // removeItem（newValue 为 null）同样走 readIslandGap，回落到紧凑。
+      // removeItem（newValue 为 null）同样走 readIslandGap，回落到适中。
       if (e.key === STORAGE_KEY_ISLAND_GAP) {
         setIslandGapState(readIslandGap())
       }

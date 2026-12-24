@@ -184,6 +184,7 @@
       "sectionDescription": "工作区里会话、文件、终端等面板之间的间距。",
       "options": {
         "compact": "紧凑",
+        "medium": "适中",
         "roomy": "宽松"
       }
     },
@@ -3660,7 +3661,8 @@
           "sessionLoadPermissionsMismatch": "{agent} 无法重新打开这个会话：它保存时的权限与 {agent} 现在提供的任何模式都对不上（例如管理策略后来移除了该模式）。请在 {agent} 设置里选定一个沙箱模式后重新加载，或者开始新会话。",
           "sessionArchived": "原会话已在 {agent} 侧归档，可在终端运行 {command} 找回历史后重载，或直接开始新会话。",
           "turnFailedRefusal": "{agent} 拒绝继续本轮回复，通常意味着后端或网关出错，请检查代理日志。",
-          "turnFailedMaxTokens": "{agent} 已达到本轮回复的最大 Token 限制。",
+          "turnFailedMaxTokens": "{agent} 的回复达到了模型的输出 Token 上限，被截断了。发送消息即可继续；如果反复出现，请调高该模型的最大输出 Token 数。",
+          "turnFailedContextFull": "{agent} 已停止：当前会话超出了模型的上下文窗口。请新建会话，或换用上下文窗口更大的模型。",
           "turnFailedMaxTurnRequests": "{agent} 已达到本轮回复允许的最大请求次数。",
           "turnFailedUnknown": "{agent} 以未知的停止原因结束了本轮回复。",
           "turnFailedAuthRequired": "{agent} 需要你重新登录后才能执行本轮回复。请在设置中登录，然后重新发送这条消息。",
@@ -3814,7 +3816,8 @@
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
         "mentionManageAssistants": "管理助手…",
-        "promptSuggestionHint": "空格填入"
+        "promptSuggestionHint": "空格填入",
+        "writeWhileOffline": "可以先写，连上后再发"
       },
       "messageQueue": {
         "addToQueue": "加入队列",
@@ -6209,7 +6212,20 @@
     "versionChangedDescription": "此页面仍是 {version}，刷新后即可使用服务器上的版本。",
     "reloadPage": "刷新",
     "relayRefusedTitle": "连接被拒绝",
-    "relayRefusedDescription": "电脑上的 Codeg 拒绝了此设备。请刷新后重新连接；如果仍被拒绝，请在电脑上重新连接此设备。"
+    "relayRefusedDescription": "电脑上的 Codeg 拒绝了此设备。请刷新后重新连接；如果仍被拒绝，请在电脑上重新连接此设备。",
+    "connecting": "正在连接…",
+    "reconnecting": "正在重新连接…",
+    "phoneOffline": "手机没有网络",
+    "deviceOffline": "这台设备没有网络",
+    "serverUnreachable": "连不上服务器",
+    "computerOffline": "{name} 不在线",
+    "computerUnreachable": "连不上 {name}",
+    "theComputer": "电脑",
+    "retry": "重试",
+    "retrying": "正在重试…",
+    "phoneRemovedTitle": "这部手机已被移除",
+    "phoneRemovedDescription": "电脑不再接受这部手机。重新添加这台电脑后，就能继续在这里使用。",
+    "addAgain": "重新添加"
   },
   "RelayApp": {
     "uploadTooLarge": "通过中继访问时单个文件不能超过 512 MB"
@@ -14720,6 +14736,9 @@
         "autoAnswer": "自动应答权限",
         "autoAnswerHint": "允许这个扩展替你应答 agent 的权限请求（钩子和 permissions/respond 都算）。关掉后它的决定一律不生效，请求照常交给你。由 Codeg 提供。",
         "autoAnswerFailed": "更改自动应答权限失败",
+        "keepPages": "允许页面后台挂起",
+        "keepPagesHint": "切换到其他页面后，这个扩展的页面仍保持打开，回来时和离开时一样；它们会继续运行并占用内存。关掉后，离开页面就立即关闭，回来时重新加载。",
+        "keepPagesFailed": "更改页面后台挂起失败",
         "noOtherSettings": "没有其他设置项。",
         "fromCodeg": "由 Codeg 提供"
       },

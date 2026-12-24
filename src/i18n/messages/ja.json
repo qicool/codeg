@@ -184,6 +184,7 @@
       "sectionDescription": "ワークスペース内の会話・ファイル・ターミナルなどのパネル同士の間隔です。",
       "options": {
         "compact": "コンパクト",
+        "medium": "標準",
         "roomy": "ゆったり"
       }
     },
@@ -3660,7 +3661,8 @@
           "sessionLoadPermissionsMismatch": "{agent} はこの会話を再び開けません。保存時の権限が、{agent} が現在提供しているどのモードにも一致しません（管理ポリシーでそのモードが削除された場合など）。{agent} の設定でサンドボックスモードを選んでから再読み込みするか、新しい会話を始めてください。",
           "sessionArchived": "以前のセッションは {agent} 側でアーカイブされています。ターミナルで {command} を実行して復元してから再読み込みするか、新しい会話を開始してください。",
           "turnFailedRefusal": "{agent} がこのターンの続行を拒否しました。バックエンドまたはゲートウェイのエラーが原因の可能性があります。エージェントのログを確認してください。",
-          "turnFailedMaxTokens": "{agent} がこのターンの最大トークン数に達しました。",
+          "turnFailedMaxTokens": "{agent} の返信はモデルの出力トークン上限に達したため、途中で切れました。メッセージを送信すると続行できます。繰り返し発生する場合は、モデルの最大出力トークン数を引き上げてください。",
+          "turnFailedContextFull": "この会話がモデルのコンテキストウィンドウに収まらなくなったため、{agent} は停止しました。新しい会話を始めるか、コンテキストウィンドウの大きいモデルに切り替えてください。",
           "turnFailedMaxTurnRequests": "{agent} がこのターンで許可された最大リクエスト数に達しました。",
           "turnFailedUnknown": "{agent} が不明な停止理由でターンを終了しました。",
           "turnFailedAuthRequired": "{agent} はこのターンを実行する前に再度のサインインを必要としています。設定からサインインしてから、メッセージを送り直してください。",
@@ -3814,7 +3816,8 @@
         "mentionGroupSkill": "スキル",
         "mentionGroupAssistant": "アシスタント",
         "mentionManageAssistants": "アシスタントを管理…",
-        "promptSuggestionHint": "スペースで入力"
+        "promptSuggestionHint": "スペースで入力",
+        "writeWhileOffline": "先に入力できます。接続後に送信してください"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",
@@ -6209,7 +6212,20 @@
     "versionChangedDescription": "このページはまだ {version} です。再読み込みするとサーバーのバージョンを使用します。",
     "reloadPage": "再読み込み",
     "relayRefusedTitle": "接続が拒否されました",
-    "relayRefusedDescription": "コンピューター上の Codeg がこのデバイスを拒否しました。再読み込みして接続し直してください。拒否が続く場合は、コンピューター側でこのデバイスをもう一度接続してください。"
+    "relayRefusedDescription": "コンピューター上の Codeg がこのデバイスを拒否しました。再読み込みして接続し直してください。拒否が続く場合は、コンピューター側でこのデバイスをもう一度接続してください。",
+    "connecting": "接続しています…",
+    "reconnecting": "再接続しています…",
+    "phoneOffline": "スマートフォンがオフラインです",
+    "deviceOffline": "このデバイスはオフラインです",
+    "serverUnreachable": "サーバーに接続できません",
+    "computerOffline": "{name} はオフラインです",
+    "computerUnreachable": "{name} に接続できません",
+    "theComputer": "コンピューター",
+    "retry": "再試行",
+    "retrying": "再試行中…",
+    "phoneRemovedTitle": "このスマートフォンは削除されました",
+    "phoneRemovedDescription": "コンピューターはこのスマートフォンを受け付けなくなりました。引き続き使うには、コンピューターを追加し直してください。",
+    "addAgain": "追加し直す"
   },
   "RelayApp": {
     "uploadTooLarge": "リレー経由のアクセスでは 512 MB を超えるファイルはアップロードできません。"
@@ -14720,6 +14736,9 @@
         "autoAnswer": "権限に自動応答",
         "autoAnswerHint": "この拡張機能が、エージェントの権限リクエストにあなたの代わりに応答できるようにします（フックと permissions/respond の両方）。オフにすると応答は一切反映されず、リクエストはいつも通りあなたに届きます。Codeg が提供します。",
         "autoAnswerFailed": "権限の自動応答を変更できませんでした",
+        "keepPages": "ページをバックグラウンドで開いたままにする",
+        "keepPagesHint": "別のページに移動しても、この拡張機能のページは離れたときの状態のまま残ります。その間も動作し、メモリを使用します。オフにすると、ページは離れた時点で閉じ、戻ったときに読み込み直します。",
+        "keepPagesFailed": "ページを開いたままにする設定を変更できませんでした",
         "noOtherSettings": "ほかの設定はありません。",
         "fromCodeg": "Codeg が提供"
       },

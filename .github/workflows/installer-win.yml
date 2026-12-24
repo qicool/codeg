@@ -103,8 +103,12 @@ jobs:
           cargo test --locked -p codeg-acp --no-default-features --lib acp::lifecycle
           cargo test --locked -p codeg-acp --no-default-features --lib acp::session_state::tests::a_turns_terminal_failure_is_kept_at_turn_complete
           cargo test --locked -p codeg-acp --no-default-features --lib acp::background_watch::tests::a_clear_arms_its_rollover_hunt_only_once_taken
-          cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::atlas_context_
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::atlas_
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::atlas_interject
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::note_grok_turn_prompt_id_does_not_mark_early_fallback_chunks_ended
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::uses_grok_turn_lifecycle_covers_custom_atlas_not_other_custom_agents
           cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::grok_
+          cargo test --locked -p codeg-core --no-default-features --lib acp::feedback
           cargo test --locked -p codeg-protocol --lib
           cargo test --locked -p codeg-mcp --lib
           cargo test --locked -p codeg-core --no-default-features --lib process_tree
@@ -291,6 +295,22 @@ jobs:
           if (Test-Path "$bundle/codeg-cli.exe") { throw 'CLI must not be included in the Windows server bundle' }
           if (-not (Test-Path "$bundle/web/index.html")) { throw 'Web frontend missing' }
           Compress-Archive -Path $bundle -DestinationPath "$bundle.zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead("$bundle.zip")
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+            if ($entries | Where-Object { ($_ -split '/')[-1] -ieq 'codeg-cli.exe' }) {
+              throw 'CLI must not be included in the Windows server archive'
+            }
+            foreach ($required in @('codeg-server.exe', 'codeg-mcp.exe', 'codeg-computer-helper.exe', 'web/index.html')) {
+              if ($entries -notcontains "codeg-server-windows-x64/$required") {
+                throw "Required archive entry missing: $required"
+              }
+            }
+            Write-Host "Verified Windows server archive for $env:GITHUB_SHA : no codeg-cli.exe; all required entries present"
+          } finally {
+            $archive.Dispose()
+          }
           $hash = (Get-FileHash -Algorithm SHA256 "$bundle.zip").Hash.ToLower()
           "$hash  codeg-server-windows-x64.zip" | Set-Content -Encoding ascii "$bundle.zip.sha256"
 

@@ -184,6 +184,7 @@
       "sectionDescription": "工作區裡對話、檔案、終端機等面板之間的間距。",
       "options": {
         "compact": "緊湊",
+        "medium": "適中",
         "roomy": "寬鬆"
       }
     },
@@ -3660,7 +3661,8 @@
           "sessionLoadPermissionsMismatch": "{agent} 無法重新開啟這個工作階段：它儲存時的權限與 {agent} 現在提供的任何模式都對不上（例如管理原則後來移除了該模式）。請在 {agent} 設定裡選定一個沙箱模式後重新載入，或者開始新的工作階段。",
           "sessionArchived": "原會話已在 {agent} 側歸檔，可在終端機執行 {command} 找回歷史後重新載入，或直接開始新會話。",
           "turnFailedRefusal": "{agent} 拒絕繼續此輪回覆，通常代表後端或網關出錯，請檢查代理日誌。",
-          "turnFailedMaxTokens": "{agent} 已達到此輪回覆的最大 Token 限制。",
+          "turnFailedMaxTokens": "{agent} 的回覆達到了模型的輸出 Token 上限，因此被截斷。傳送訊息即可繼續；如果反覆發生，請調高該模型的最大輸出 Token 數。",
+          "turnFailedContextFull": "{agent} 已停止：目前的對話超出了模型的上下文視窗。請新建對話，或改用上下文視窗更大的模型。",
           "turnFailedMaxTurnRequests": "{agent} 已達到此輪回覆允許的最大請求次數。",
           "turnFailedUnknown": "{agent} 以未知的停止原因結束了此輪回覆。",
           "turnFailedAuthRequired": "{agent} 需要你重新登入後才能執行本輪回覆。請在設定中登入，然後重新傳送這則訊息。",
@@ -3814,7 +3816,8 @@
         "mentionGroupSkill": "技能",
         "mentionGroupAssistant": "助手",
         "mentionManageAssistants": "管理助手…",
-        "promptSuggestionHint": "空白鍵填入"
+        "promptSuggestionHint": "空白鍵填入",
+        "writeWhileOffline": "可以先寫，連上後再傳送"
       },
       "messageQueue": {
         "addToQueue": "加入佇列",
@@ -6209,7 +6212,20 @@
     "versionChangedDescription": "此頁面仍是 {version}，重新整理後即可使用伺服器上的版本。",
     "reloadPage": "重新整理",
     "relayRefusedTitle": "連線被拒絕",
-    "relayRefusedDescription": "電腦上的 Codeg 拒絕了此裝置。請重新整理後再連線；如果仍被拒絕，請在電腦上重新連線此裝置。"
+    "relayRefusedDescription": "電腦上的 Codeg 拒絕了此裝置。請重新整理後再連線；如果仍被拒絕，請在電腦上重新連線此裝置。",
+    "connecting": "正在連線…",
+    "reconnecting": "正在重新連線…",
+    "phoneOffline": "手機沒有網路",
+    "deviceOffline": "這台裝置沒有網路",
+    "serverUnreachable": "連不上伺服器",
+    "computerOffline": "{name} 不在線上",
+    "computerUnreachable": "連不上 {name}",
+    "theComputer": "電腦",
+    "retry": "重試",
+    "retrying": "正在重試…",
+    "phoneRemovedTitle": "這支手機已被移除",
+    "phoneRemovedDescription": "電腦不再接受這支手機。重新加入這台電腦後，就能繼續在這裡使用。",
+    "addAgain": "重新加入"
   },
   "RelayApp": {
     "uploadTooLarge": "經中繼存取時單一檔案不能超過 512 MB"
@@ -14720,6 +14736,9 @@
         "autoAnswer": "自動回應權限",
         "autoAnswerHint": "允許這個擴充替你回應智慧體的權限請求（鉤子和 permissions/respond 都算）。關掉後它的決定一律不生效，請求照常交給你。由 Codeg 提供。",
         "autoAnswerFailed": "變更自動回應權限失敗",
+        "keepPages": "允許頁面在背景保留",
+        "keepPagesHint": "切換到其他頁面後，這個擴充的頁面仍保持開啟，回來時和離開時一樣；它們會繼續執行並佔用記憶體。關掉後，離開頁面就立即關閉，回來時重新載入。",
+        "keepPagesFailed": "變更頁面背景保留失敗",
         "noOtherSettings": "沒有其他設定項。",
         "fromCodeg": "由 Codeg 提供"
       },

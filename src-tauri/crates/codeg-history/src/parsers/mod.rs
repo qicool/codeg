@@ -715,6 +715,20 @@ fn take_degraded_frames(text: &mut String, send_id: &mut Option<String>) -> bool
     true
 }
 
+/// Return `raw` with codeg's internal routing/brief/extension frames removed
+/// (the same pass [`RouteSanitized`] applies to user turns), or `None` when
+/// nothing user-visible remains. Parsers that choose titles or count summary
+/// turns before `RouteSanitized` runs use this without mutating the raw blocks
+/// that `RouteSanitized` and turn-timing journals still inspect.
+pub(crate) fn visible_user_text_without_internal_frames(raw: &str) -> Option<String> {
+    let mut text = raw.to_string();
+    let mut send_id = None;
+    sanitize_text(&mut text);
+    take_degraded_frames(&mut text, &mut send_id);
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// Expand a leading `~` in a relocation env var, for the agents whose OWN
 /// resolver does that.
 ///
@@ -1187,6 +1201,62 @@ pub fn turn_error_message(
         completed_at: Some(timestamp),
         agent_message_id: None,
     })
+}
+
+/// [`turn_error_message`] for a reply the model's output token limit cut off, for
+/// an agent that records the cut-off without words of its own.
+///
+/// Reasoning can use the whole limit, so such a reply may hold nothing but a
+/// thought: without the line the thread ends there with no word of why. Only for
+/// a run that ended on it: most agents carry on by themselves first.
+pub fn truncated_reply_message(
+    id: String,
+    output_tokens: Option<u64>,
+    timestamp: DateTime<Utc>,
+) -> Option<crate::models::UnifiedMessage> {
+    let output = output_tokens
+        .filter(|output| *output > 0)
+        .map(|output| format!(" ({output} output tokens)"))
+        .unwrap_or_default();
+    turn_error_message(
+        id,
+        &format!("Response was truncated: the model reached its output token limit{output}."),
+        timestamp,
+    )
+}
+
+/// A failure line ([`turn_error_message`]) as a turn, for a parser that builds
+/// turns directly.
+pub fn turn_error_turn(id: String, line: crate::models::UnifiedMessage) -> MessageTurn {
+    MessageTurn {
+        send_id: None,
+        extension_appended: Vec::new(),
+        id,
+        role: TurnRole::System,
+        blocks: line.content,
+        timestamp: line.timestamp,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: line.completed_at,
+        agent_message_id: None,
+    }
+}
+
+/// Where the failure lines of `turns` are, and what they say.
+#[cfg(test)]
+pub(crate) fn turn_error_lines(turns: &[MessageTurn]) -> Vec<(usize, String)> {
+    turns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, turn)| match turn.blocks.as_slice() {
+            [ContentBlock::TurnError { message }] => {
+                assert!(matches!(turn.role, TurnRole::System));
+                Some((i, message.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// How many of `turns` are somebody's message: all but a failed turn's line

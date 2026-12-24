@@ -184,6 +184,7 @@
       "sectionDescription": "Der Abstand zwischen den Bereichen des Arbeitsbereichs, etwa Unterhaltungen, Dateien und Terminal.",
       "options": {
         "compact": "Kompakt",
+        "medium": "Mittel",
         "roomy": "Großzügig"
       }
     },
@@ -3660,7 +3661,8 @@
           "sessionLoadPermissionsMismatch": "{agent} kann diese Unterhaltung nicht wieder öffnen: Die Berechtigungen, mit denen sie gespeichert wurde, passen zu keinem Modus, den {agent} jetzt anbietet, etwa weil eine verwaltete Richtlinie diesen Modus inzwischen entfernt hat. Lege in den Einstellungen von {agent} einen Sandbox-Modus fest und lade neu, oder beginne eine neue Unterhaltung.",
           "sessionArchived": "Die vorherige Sitzung wurde auf {agent}-Seite archiviert. Führe {command} im Terminal aus, um sie wiederherzustellen und neu zu laden, oder starte eine neue Unterhaltung.",
           "turnFailedRefusal": "{agent} hat die Fortsetzung dieser Runde abgelehnt. Häufig deutet das auf einen Backend- oder Gateway-Fehler hin. Bitte prüfen Sie die Agent-Logs.",
-          "turnFailedMaxTokens": "{agent} hat das Token-Limit für diese Runde erreicht.",
+          "turnFailedMaxTokens": "{agent} hat das Ausgabe-Token-Limit des Modells erreicht, daher wurde die Antwort abgeschnitten. Sende eine Nachricht, um fortzufahren, oder erhöhe die maximalen Ausgabe-Token des Modells, falls das wiederholt passiert.",
+          "turnFailedContextFull": "{agent} wurde angehalten, weil diese Unterhaltung nicht mehr in das Kontextfenster des Modells passt. Starte eine neue Unterhaltung oder wechsle zu einem Modell mit größerem Kontextfenster.",
           "turnFailedMaxTurnRequests": "{agent} hat die maximale Anzahl zulässiger Anfragen für diese Runde erreicht.",
           "turnFailedUnknown": "{agent} hat die Runde mit einem unbekannten Stoppgrund beendet.",
           "turnFailedAuthRequired": "{agent} benötigt eine erneute Anmeldung, bevor diese Runde ausgeführt werden kann. Melde dich in den Einstellungen an und sende die Nachricht erneut.",
@@ -3814,7 +3816,8 @@
         "mentionGroupSkill": "Fähigkeiten",
         "mentionGroupAssistant": "Assistenten",
         "mentionManageAssistants": "Assistenten verwalten…",
-        "promptSuggestionHint": "Leertaste zum Übernehmen"
+        "promptSuggestionHint": "Leertaste zum Übernehmen",
+        "writeWhileOffline": "Jetzt schreiben, nach dem Verbinden senden"
       },
       "messageQueue": {
         "addToQueue": "Zur Warteschlange",
@@ -6209,7 +6212,20 @@
     "versionChangedDescription": "Diese Seite läuft noch mit {version}. Lade sie neu, um die Version des Servers zu verwenden.",
     "reloadPage": "Neu laden",
     "relayRefusedTitle": "Verbindung abgelehnt",
-    "relayRefusedDescription": "Codeg auf dem Computer hat dieses Gerät abgelehnt. Lade neu, um dich erneut zu verbinden; wird es weiter abgelehnt, verbinde dieses Gerät vom Computer aus erneut."
+    "relayRefusedDescription": "Codeg auf dem Computer hat dieses Gerät abgelehnt. Lade neu, um dich erneut zu verbinden; wird es weiter abgelehnt, verbinde dieses Gerät vom Computer aus erneut.",
+    "connecting": "Verbinden…",
+    "reconnecting": "Verbindung wird wiederhergestellt…",
+    "phoneOffline": "Das Telefon ist offline",
+    "deviceOffline": "Dieses Gerät ist offline",
+    "serverUnreachable": "Server nicht erreichbar",
+    "computerOffline": "{name} ist offline",
+    "computerUnreachable": "{name} ist nicht erreichbar",
+    "theComputer": "Computer",
+    "retry": "Erneut versuchen",
+    "retrying": "Wird versucht…",
+    "phoneRemovedTitle": "Dieses Telefon wurde entfernt",
+    "phoneRemovedDescription": "Der Computer akzeptiert dieses Telefon nicht mehr. Füge den Computer erneut hinzu, um ihn hier weiter zu nutzen.",
+    "addAgain": "Erneut hinzufügen"
   },
   "RelayApp": {
     "uploadTooLarge": "Beim Zugriff über Relay können keine Dateien über 512 MB hochgeladen werden."
@@ -14720,6 +14736,9 @@
         "autoAnswer": "Berechtigungen automatisch beantworten",
         "autoAnswerHint": "Lässt diese Erweiterung Berechtigungsanfragen von Agenten für dich beantworten (ihr Hook und permissions/respond zählen beide). Aus: ihre Antworten wirken nie, und Anfragen kommen wie gewohnt zu dir. Von Codeg bereitgestellt.",
         "autoAnswerFailed": "Automatische Berechtigungsantworten konnten nicht geändert werden",
+        "keepPages": "Seiten im Hintergrund geöffnet lassen",
+        "keepPagesHint": "Wenn du zu einer anderen Seite wechselst, bleiben die Seiten dieser Erweiterung so, wie du sie verlassen hast. Sie laufen weiter und belegen Speicher. Aus: Eine Seite wird beim Verlassen sofort geschlossen und bei der Rückkehr neu geladen.",
+        "keepPagesFailed": "Konnte nicht ändern, ob Seiten geöffnet bleiben",
         "noOtherSettings": "Weitere Einstellungen gibt es nicht.",
         "fromCodeg": "Von Codeg bereitgestellt"
       },
