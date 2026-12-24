@@ -45179,6 +45179,17 @@ mod tests {
         record_header_in(root.path(), "atlas", &TranscriptHeader::new("custom:atlas", "s", "/repo", 1)).await.unwrap();
         record_entry_in(root.path(), "atlas", "s", EntryKind::Prompt, serde_json::json!([{"type":"text","text":"hi"}])).await.unwrap();
         record_entry_in(root.path(), "atlas", "s", EntryKind::Update, serde_json::json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}})).await.unwrap();
+        // This fixture tests context-only stats. An explicit zero duration
+        // keeps its absence of timing stats independent of writer scheduling.
+        record_entry_in(
+            root.path(),
+            "atlas",
+            "s",
+            EntryKind::TurnEnd,
+            serde_json::json!({"stopReason": "end_turn", "durationMs": 0}),
+        )
+        .await
+        .unwrap();
         let frame = atlas_usage_frame("session/update", "s", serde_json::json!(3740));
         let (used, size) = grok_live_usage_step(&frame, atlas, Some(1_000_000), None).unwrap();
         queue_context_usage_in(root.path(), atlas, "s", used, size).unwrap().await.unwrap();
