@@ -190,7 +190,7 @@
     },
     "chatAnimations": {
       "sectionTitle": "Animações do chat",
-      "sectionDescription": "Animações de recolher/expandir, chamadas de ferramentas e estado de trabalho na área de conversa, além da rolagem suave. Desative para atualizações instantâneas. Os indicadores de carregamento continuam girando.",
+      "sectionDescription": "Animações de recolher/expandir, chamadas de ferramentas e estado de trabalho na área de conversa, além da rolagem suave. Desative para atualizações instantâneas.",
       "enable": "Ativar as animações do chat"
     },
     "chatWidth": {

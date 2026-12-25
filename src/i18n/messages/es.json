@@ -190,7 +190,7 @@
     },
     "chatAnimations": {
       "sectionTitle": "Animaciones del chat",
-      "sectionDescription": "Animaciones de plegado/desplegado, llamadas a herramientas y estado de trabajo en el área de conversación, además del desplazamiento suave. Desactívalas para actualizaciones inmediatas. Los indicadores de carga siguen girando.",
+      "sectionDescription": "Animaciones de plegado/desplegado, llamadas a herramientas y estado de trabajo en el área de conversación, además del desplazamiento suave. Desactívalas para actualizaciones inmediatas.",
       "enable": "Activar las animaciones del chat"
     },
     "chatWidth": {

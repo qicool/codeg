@@ -190,7 +190,7 @@
     },
     "chatAnimations": {
       "sectionTitle": "聊天区域动画",
-      "sectionDescription": "会话区域内的折叠/展开、工具调用、工作状态等动画，以及平滑滚动。关闭后界面立即更新、不再有过渡动画；加载转圈图标仍会旋转。",
+      "sectionDescription": "会话区域内的折叠/展开、工具调用、工作状态等动画，以及平滑滚动。关闭后界面立即更新、不再有过渡动画。",
       "enable": "启用聊天区域动画"
     },
     "chatWidth": {

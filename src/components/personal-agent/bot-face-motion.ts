@@ -77,6 +77,7 @@ const active = new Set<Face>()
 let frame = 0
 
 function wake(face: Face) {
+  if (!face.visible) return
   active.add(face)
   if (!frame && typeof requestAnimationFrame === "function") {
     frame = requestAnimationFrame(tick)
@@ -96,7 +97,7 @@ const ease = (k: number, dt: number) => 1 - Math.pow(1 - k, dt / (1000 / 60))
 /** One frame of a face; `true` once it is at rest (drawn as it is, or out
  *  of sight). */
 function step(face: Face, now: number): boolean {
-  if (!face.el.isConnected) return true
+  if (!face.el.isConnected || !face.visible) return true
   if (face.since < 0) face.since = now
   const t = (now - face.since) / 1000
   const target = poseAt(face.shape, face.look, t, face.ptr, face.glance)
@@ -126,7 +127,6 @@ function step(face: Face, now: number): boolean {
   face.cur = settled
     ? target
     : { n, gx, gy, open: target.open, star: target.star }
-  if (!face.visible) return settled
   if (!settled && !face.ptr && now - face.drawnAt < DRAW_EVERY_MS) return false
   const key = poseKey(face.cur)
   if (key !== face.drawnKey) {
@@ -163,13 +163,20 @@ function seenBy(el: Element): Element {
 export function startFaceMotion(el: Element, id: string): FaceMotion {
   let face: Face | null = null
   let gone = false
+  let visible = true
   const io =
     typeof IntersectionObserver === "function"
       ? new IntersectionObserver((entries) => {
           const entry = entries[entries.length - 1]
-          if (!face || !entry) return
-          face.visible = entry.isIntersecting
-          if (face.visible) wake(face)
+          if (!entry) return
+          visible = entry.isIntersecting
+          if (!face) return
+          face.visible = visible
+          if (visible) wake(face)
+          else {
+            active.delete(face)
+            face.steppedAt = 0
+          }
         })
       : null
   io?.observe(seenBy(el))
@@ -188,7 +195,7 @@ export function startFaceMotion(el: Element, id: string): FaceMotion {
           drawnKey: poseKey(rest),
           drawnAt: 0,
           steppedAt: 0,
-          visible: true,
+          visible,
         }
         // What the page drew is the look it shows: unless it is another,
         // nothing to do until something moves it.

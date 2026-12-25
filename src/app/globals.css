@@ -2960,8 +2960,8 @@
 /* Muted text with a highlight in the theme's colour sweeping across it, for
    the live label of a running step (`ShimmerText` / `ShimmerLight`).
 
-   Moved by transforms only, so the compositor runs it and nothing in the page
-   is restyled or repainted while a step runs. A gradient swept across
+   Moved by transforms only, with explicit compositing and discrete frames to
+   limit the cost of many simultaneous live labels. A gradient swept across
    `background-clip: text` cannot be composited: it restyled and repainted
    the label every frame (one label, ~85 ms of CPU a second in WKWebView).
 
@@ -3032,7 +3032,8 @@
   /* Where a turn starts, the band off the label: where it rests when the
      chat's animations are off (`[data-chat-animations="off"]`). */
   transform: translateX(-75%);
-  animation: activity-shimmer-light 1.6s linear infinite;
+  animation: activity-shimmer-light 1.6s steps(12, end) infinite;
+  will-change: transform;
 }
 
 .activity-shimmer-light::before {
@@ -3047,7 +3048,8 @@
   text-overflow: inherit;
   color: var(--activity-accent);
   transform: translateX(75%);
-  animation: activity-shimmer-copy 1.6s linear infinite;
+  animation: activity-shimmer-copy 1.6s steps(12, end) infinite;
+  will-change: transform;
 }
 
 @keyframes activity-shimmer-light {
@@ -3073,11 +3075,32 @@
 .activity-shimmer-light[data-still],
 .activity-shimmer-light[data-still]::before {
   animation: none;
+  will-change: auto;
+}
+
+/* Status indicators need only a few distinct poses per turn. Keeping them
+   on their own compositor layers avoids repainting their surrounding text. */
+.status-spin {
+  animation-timing-function: steps(12, end);
+  will-change: transform;
+}
+
+/* Cancel rather than merely pause: Chromium can keep scheduling hidden
+   compositor animations. Release their layers until they are visible again. */
+[data-motion-paused],
+[data-motion-paused]::before {
+  animation: none !important;
+  will-change: auto !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .activity-shimmer-light {
     display: none;
+  }
+
+  .status-spin {
+    animation: none;
+    will-change: auto;
   }
 }
 
@@ -3344,17 +3367,20 @@
 
    Safe for `instant-collapsible`: it reads `animationName` after the close
    commits and, finding `none`, unmounts synchronously — the same path it takes
-   without any exit animation. `.animate-spin` is deliberately kept: a spinner is
-   the only "still working" cue left once the pulse and shimmer are gone, and
-   rotation is not the slow fade this switch is about. A running label's
+   without any exit animation. Running rings stop too; the status text and
+   the static ring still distinguish work in progress. A running label's
    shimmer (`ShimmerText`) stops with the rest and rests with its light off
    the label. JS-driven motion (smooth stick-to-bottom scrolling) reads the
    same setting via `useChatAnimationsEnabled`. */
-[data-chat-animations="off"] .chat-motion-scope *:not(.animate-spin),
-[data-chat-animations="off"] .chat-motion-scope *:not(.animate-spin)::before,
-[data-chat-animations="off"] .chat-motion-scope *:not(.animate-spin)::after {
+[data-chat-animations="off"] .chat-motion-scope *,
+[data-chat-animations="off"] .chat-motion-scope *::before,
+[data-chat-animations="off"] .chat-motion-scope *::after,
+[data-chat-animations="off"] .status-spin,
+[data-chat-animations="off"] .activity-shimmer-light,
+[data-chat-animations="off"] .activity-shimmer-light::before {
   animation: none !important;
   transition: none !important;
+  will-change: auto;
 }
 
 /* Workspace panel show/hide slide. Toggling the left sidebar, right aux panel,

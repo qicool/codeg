@@ -1,5 +1,8 @@
+"use client"
+
 import type { ComponentProps } from "react"
 
+import { useVisibleAnimationRef } from "@/lib/motion/visible-animation"
 import { cn } from "@/lib/utils"
 
 /**
@@ -20,6 +23,7 @@ export function ShimmerLight({
    *  stop when the chat's animations are off. */
   still?: boolean
 }) {
+  const ref = useVisibleAnimationRef(true)
   // A new light for new words. The light and its copy move by percentages of
   // the label's width, which WebKit turns into pixels for the compositor;
   // when the words change, the copy's `content` changes and its animation is
@@ -29,6 +33,7 @@ export function ShimmerLight({
   return (
     <span
       key={text}
+      ref={ref}
       aria-hidden="true"
       className="activity-shimmer-light"
       data-text={text}
@@ -39,7 +44,7 @@ export function ShimmerLight({
 
 /**
  * A label that shimmers while `active`: muted, with a light in the theme's
- * colour sweeping across it, run by the compositor alone. Inactive, it is the
+ * colour sweeping across it while visible. Inactive, it is the
  * span it wraps, as `className` styles it — the same element either way, so
  * the light comes and goes without the label being drawn anew.
  *

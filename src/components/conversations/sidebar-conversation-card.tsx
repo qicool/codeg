@@ -34,6 +34,7 @@ import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
 import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { useVisibleAnimationRef } from "@/lib/motion/visible-animation"
 import { isUnread } from "@/lib/conversation-read"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
@@ -303,6 +304,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
       : "font-normal text-muted-foreground/70"
   )
   const [renameOpen, setRenameOpen] = useState(false)
+  const statusSpinRef = useVisibleAnimationRef()
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [renameValue, setRenameValue] = useState("")
@@ -716,7 +718,8 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                               laying the page out every frame for as long as
                               the conversation runs. */}
                           <span
-                            className="inline-flex animate-spin"
+                            ref={statusSpinRef}
+                            className="inline-flex animate-spin status-spin"
                             aria-hidden
                           >
                             <Loader2 className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />

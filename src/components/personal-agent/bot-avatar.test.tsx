@@ -680,6 +680,30 @@ describe("what a face is drawn as", () => {
 })
 
 describe("a face nobody can see", () => {
+  it("takes a working face out of the frame loop until it returns", () => {
+    const io = watching()
+    const { container, rerender } = render(
+      <BotAvatar avatar={face} name="Dev" size={28} look="working" />
+    )
+    const drawing = art(root(container))
+    const svg = drawing.ownerSVGElement!
+    frames(3)
+    expect(__activeFacesForTests()).toBe(1)
+    act(() => io.seen(svg, false))
+    frames(3)
+    expect(__activeFacesForTests()).toBe(0)
+    const paused = drawing.innerHTML
+    rerender(<BotAvatar avatar={face} name="Dev" size={28} look="thinking" />)
+    act(() => vi.advanceTimersByTime(120))
+    frames(5)
+    expect(__activeFacesForTests()).toBe(0)
+    expect(drawing.innerHTML).toBe(paused)
+    act(() => io.seen(svg, true))
+    frames(5)
+    expect(__activeFacesForTests()).toBe(1)
+    expect(drawing.innerHTML).not.toBe(paused)
+  })
+
   it("holds its motion still out of sight, and goes on once it is back", () => {
     const io = watching()
     const { container } = render(

@@ -12,6 +12,7 @@ import { CalendarClockIcon, FilePenLineIcon, ListTodoIcon } from "lucide-react"
 
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import type { StepStatus } from "@/lib/activity/types"
+import { observeAnimationVisibility } from "@/lib/motion/visible-animation"
 import { cn } from "@/lib/utils"
 
 export type ActivityIcon = ComponentType<SVGProps<SVGSVGElement>>
@@ -80,6 +81,7 @@ function useTurnInStep(periodMs: number) {
     (element: HTMLElement | null) => {
       elRef.current = element
       stampTurnDelay(element, periodMs)
+      if (element) return observeAnimationVisibility(element)
     },
     [periodMs]
   )
@@ -101,11 +103,7 @@ function PendingRestRing() {
       className={cn(
         "absolute inset-0 rounded-full border-[0.5px] transition-[border-color] duration-500",
         RING_CLASS.pending,
-        // `animate-spin` survives the "chat animations off" switch on
-        // purpose (see globals.css): a turning ring is the one cue left
-        // that a step is still running. Reduced motion stops it; the row
-        // then says "running" in words instead.
-        "animate-spin [animation-duration:2.4s] motion-reduce:animate-none"
+        "animate-spin status-spin [animation-duration:2.4s] motion-reduce:animate-none"
       )}
     />
   )
@@ -117,7 +115,7 @@ function RunningArc() {
     <span
       aria-hidden="true"
       ref={ref}
-      className="absolute inset-0 animate-spin rounded-full border-[1.25px] border-transparent border-t-activity-ring-live [animation-duration:1.5s] motion-reduce:animate-none"
+      className="absolute inset-0 animate-spin status-spin rounded-full border-[1.25px] border-transparent border-t-activity-ring-live [animation-duration:1.5s] motion-reduce:animate-none"
     />
   )
 }
@@ -244,8 +242,8 @@ export function RailIcon({
  * The turning mark of an agent at work: a ring like a step's with a quarter of
  * it turning in the theme's colour — at the foot of a live list's rail, or
  * under a reply whose list is not in view. Sized and placed by `className`.
- * Like a running ring it keeps turning with chat animations off and stops
- * under reduced motion; the header says "Working" in words either way. Two
+ * Like a running ring it stops with chat animations off or under reduced
+ * motion; the header says "Working" in words either way. Two
  * plain elements, the turning one childless: a turning element is restyled
  * every frame, its children with it, and an SVG's turn also lays the page
  * out every frame — for as long as the reply streams.
@@ -257,7 +255,7 @@ export function TurningRing({ className }: { className?: string }) {
       <span className="absolute inset-0 rounded-full border-[0.5px] border-activity-ring" />
       <span
         ref={ref}
-        className="absolute inset-0 animate-spin rounded-full border-[1.25px] border-transparent border-t-activity-ring-live motion-reduce:animate-none"
+        className="absolute inset-0 animate-spin status-spin rounded-full border-[1.25px] border-transparent border-t-activity-ring-live motion-reduce:animate-none"
       />
     </span>
   )

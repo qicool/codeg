@@ -190,7 +190,7 @@
     },
     "chatAnimations": {
       "sectionTitle": "Chat animations",
-      "sectionDescription": "Entrance, expand/collapse, tool-call and working-status animations in the conversation area, plus smooth scrolling. Turn off for instant, motion-free updates. Spinners keep rotating.",
+      "sectionDescription": "Entrance, expand/collapse, tool-call and working-status animations in the conversation area, plus smooth scrolling. Turn off for instant, motion-free updates.",
       "enable": "Enable chat animations"
     },
     "chatWidth": {
