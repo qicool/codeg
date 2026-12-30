@@ -17,6 +17,13 @@ vi.mock("@/lib/extensions/experimental", () => ({
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => h.mobile }))
+// These panels contain text and buttons, so loading the chat link's entire
+// workspace dependency tree is unrelated to the behavior under test.
+vi.mock("@/components/ai-elements/markdown-link", () => ({
+  MarkdownLink: ({ children }: { children?: ReactNode }) => (
+    <span>{children}</span>
+  ),
+}))
 // The built-in items, as the status bar's own test stands them in.
 vi.mock("@/components/chat/composer-connection-status", () => ({
   StatusBarAgentReconnect: () => <button data-testid="agent-reconnect" />,
@@ -54,6 +61,10 @@ vi.mock("@/components/layout/status-bar-remote-access", () => ({
 
 import { StatusBar } from "@/components/layout/status-bar"
 import fragment from "@/i18n/extensions/U3.json"
+import panelFragment from "@/i18n/extensions/U5.json"
+// Transform the real renderer during collection, outside individual test
+// deadlines. The popover still loads and renders the real panel on click.
+import "@/components/extensions/declarative-panel/renderer"
 import {
   createMockTransport,
   type MockTransport,
@@ -130,7 +141,10 @@ function show(list: ExtensionContributions[], enabled = true) {
 
 function Intl({ children }: { children: ReactNode }) {
   return (
-    <NextIntlClientProvider locale="en" messages={{ extensions: { U3: m } }}>
+    <NextIntlClientProvider
+      locale="en"
+      messages={{ extensions: { U3: m, U5: panelFragment.en } }}
+    >
       {children}
     </NextIntlClientProvider>
   )
@@ -285,9 +299,6 @@ describe("StatusBarExtensions", () => {
   })
 
   it("opens an anchored popover panel on click when popover is declared", async () => {
-    // Loaded first: the panel draws itself with a module it loads on opening,
-    // which can take longer than `waitFor` waits.
-    await import("@/components/extensions/declarative-panel/renderer")
     const user = userEvent.setup()
     const ext: ExtensionContributions = {
       ...extension("acme.gpu", "GPU", [
