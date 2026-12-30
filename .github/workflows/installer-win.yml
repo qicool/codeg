@@ -1,6 +1,7 @@
 name: Installer (Windows x64)
 
-# Builds a Windows x64 NSIS installer from a branch of this fork, so a
+# Runs delegation regressions and builds Windows x64 Server bundles or an
+# NSIS installer from a branch of this fork, so a
 # modified build can be installed and tried without the release pipeline's
 # signing secrets. It is NOT the release path: no updater artifacts are
 # produced and nothing is published — the installer is a workflow artifact.
@@ -11,21 +12,13 @@ on:
   workflow_dispatch:
     inputs:
       regression_only:
-        description: Run delegation regression tests without rebuilding the installer
+        description: Run delegation regression tests without building any packages
         type: boolean
         default: false
       server_only:
-        description: Build server bundles without the desktop installer
+        description: Run regressions and build the Windows x64 Server bundle
         type: boolean
         default: false
-      server_platform:
-        description: Server platform; both runs regression tests before both builds
-        type: choice
-        options:
-          - windows-x64
-          - linux-x64
-          - both
-        default: windows-x64
 
 env:
   RUST_BACKTRACE: short
@@ -38,7 +31,6 @@ concurrency:
 jobs:
   test-delegation:
     name: Delegation regression tests
-    if: github.event_name != 'workflow_dispatch' || !inputs.server_only || inputs.server_platform == 'both'
     runs-on: ubuntu-22.04
     env:
       CARGO_BUILD_JOBS: "1"
@@ -102,7 +94,7 @@ jobs:
           cargo test --locked -p codeg-acp --no-default-features --lib acp::manager::tests::retained_sweep_
           cargo test --locked -p codeg-acp --no-default-features --lib acp::lifecycle
           cargo test --locked -p codeg-acp --no-default-features --lib acp::session_state::tests::a_turns_terminal_failure_is_kept_at_turn_complete
-          cargo test --locked -p codeg-acp --no-default-features --lib acp::background_watch::tests::a_clear_arms_its_rollover_hunt_only_once_taken
+          cargo test --locked -p codeg-acp --no-default-features --lib drivers::claude::tests::clear_is_refused_and_mcp_is_answered_here
           cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::atlas_
           cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::atlas_interject
           cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::note_grok_turn_prompt_id_does_not_mark_early_fallback_chunks_ended
@@ -188,10 +180,9 @@ jobs:
     needs: test-delegation
     if: >-
       !cancelled() &&
-      github.event_name == 'workflow_dispatch' && inputs.server_only &&
-      (inputs.server_platform == 'windows-x64' || inputs.server_platform == 'both') &&
-      (needs.test-delegation.result == 'success' ||
-        (needs.test-delegation.result == 'skipped' && inputs.server_platform != 'both'))
+      github.event_name == 'workflow_dispatch' &&
+      inputs.server_only && !inputs.regression_only &&
+      needs.test-delegation.result == 'success'
     runs-on: windows-2022
     permissions:
       contents: read
@@ -324,89 +315,5 @@ jobs:
           path: |
             dist/codeg-server-windows-x64.zip
             dist/codeg-server-windows-x64.zip.sha256
-          if-no-files-found: error
-          retention-days: 30
-
-  build-server-linux:
-    name: Linux x64 server bundle
-    needs: test-delegation
-    if: >-
-      !cancelled() &&
-      github.event_name == 'workflow_dispatch' && inputs.server_only &&
-      (inputs.server_platform == 'linux-x64' || inputs.server_platform == 'both') &&
-      (needs.test-delegation.result == 'success' ||
-        (needs.test-delegation.result == 'skipped' && inputs.server_platform != 'both'))
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-    env:
-      NODE_OPTIONS: --max-old-space-size=4096
-      CARGO_BUILD_JOBS: "1"
-      CARGO_INCREMENTAL: "0"
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          run_install: false
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-gnu
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: "./src-tauri -> target"
-          shared-key: server-x86_64-unknown-linux-gnu
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build frontend
-        run: pnpm build
-
-      - name: Build server and companions
-        working-directory: src-tauri
-        run: |
-          set -euo pipefail
-          cargo build --locked --release -p codeg --bin codeg-server --no-default-features --features server-bin --target x86_64-unknown-linux-gnu
-          for bin in codeg-mcp codeg-computer-helper codeg-cli; do
-            cargo build --locked --release -p "$bin" --target x86_64-unknown-linux-gnu
-          done
-
-      - name: Package and smoke test
-        run: |
-          set -euo pipefail
-          bundle=dist/codeg-server-linux-x64
-          mkdir -p "$bundle"
-          for bin in codeg-server codeg-mcp codeg-computer-helper codeg-cli; do
-            install -m 755 "src-tauri/target/x86_64-unknown-linux-gnu/release/$bin" "$bundle/$bin"
-          done
-          cp -r out "$bundle/web"
-          "$bundle/codeg-server" --version
-          "$bundle/codeg-mcp" --help > dist/mcp-help.txt
-          grep -F 'codeg-mcp --parent-connection-id' dist/mcp-help.txt
-          "$bundle/codeg-cli" --version
-          "$bundle/codeg-cli" --help > dist/cli-help.txt
-          grep -F 'Usage: codeg-cli' dist/cli-help.txt
-          test -f "$bundle/web/index.html"
-          tar -C dist -czf "$bundle.tar.gz" codeg-server-linux-x64
-          (cd dist && sha256sum codeg-server-linux-x64.tar.gz > codeg-server-linux-x64.tar.gz.sha256)
-
-      - name: Upload server bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: codeg-server-linux-x64
-          path: |
-            dist/codeg-server-linux-x64.tar.gz
-            dist/codeg-server-linux-x64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 30
