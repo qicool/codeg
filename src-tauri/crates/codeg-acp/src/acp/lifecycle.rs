@@ -5304,6 +5304,7 @@ mod tests {
                 parent_tool_use_id: "tu-current".into(),
                 delegation_call_id: "pending".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         ).await.unwrap();
         let (broker, driver) = stage_pending_delegation("current-child", child.id).await;

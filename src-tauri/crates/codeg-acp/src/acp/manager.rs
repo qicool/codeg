@@ -11063,6 +11063,7 @@ mod tests {
                 parent_tool_use_id: "tool-1".into(),
                 delegation_call_id: "task-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -13804,6 +13805,7 @@ mod tests {
             AgentType::custom("atlas").unwrap(),
         ] {
             let mgr = ConnectionManager::new();
+            let instance = AgentInstanceId::default_for(agent);
             let cwd = PathBuf::from("/retained-project");
             insert_fake_connection(
                 &mgr,
@@ -13819,26 +13821,30 @@ mod tests {
             assert!(!mgr.release_passive("retained").await.unwrap());
             assert_eq!(mgr.sweep_retained(Duration::from_secs(180)).await, 0);
             assert_eq!(
-                mgr.find_connection_for_reuse(agent, Some(&cwd), Some("session-1"))
+                mgr.find_connection_for_reuse(&instance, Some(&cwd), Some("session-1"))
                     .await
                     .as_deref(),
                 Some("retained")
             );
             assert!(mgr
-                .find_connection_for_reuse(agent, Some(&cwd), None)
+                .find_connection_for_reuse(&instance, Some(&cwd), None)
                 .await
                 .is_none());
             let other_cwd = PathBuf::from("/other-project");
             assert!(mgr
-                .find_connection_for_reuse(agent, Some(&other_cwd), Some("session-1"))
+                .find_connection_for_reuse(&instance, Some(&other_cwd), Some("session-1"))
                 .await
                 .is_none());
             assert!(mgr
-                .find_connection_for_reuse(agent, Some(&cwd), Some("session-2"))
+                .find_connection_for_reuse(&instance, Some(&cwd), Some("session-2"))
                 .await
                 .is_none());
             assert!(mgr
-                .find_connection_for_reuse(AgentType::ClaudeCode, Some(&cwd), Some("session-1"))
+                .find_connection_for_reuse(
+                    &AgentInstanceId::default_for(AgentType::ClaudeCode),
+                    Some(&cwd),
+                    Some("session-1"),
+                )
                 .await
                 .is_none());
             // Manual restart bypasses both the retention deadline and idle gate.

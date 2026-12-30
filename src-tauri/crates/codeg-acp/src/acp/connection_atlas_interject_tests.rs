@@ -664,6 +664,7 @@ async fn run_atlas_delegation_case(
                 parent_tool_use_id: format!("tu-{child_conn}"),
                 delegation_call_id: "pending".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
