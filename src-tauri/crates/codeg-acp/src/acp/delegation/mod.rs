@@ -25,7 +25,8 @@
 //!   parent LLM ◄── MCP tool_result ◄── DelegationOutcome ◄───┘
 //! ```
 //!
-//! Each turn disconnects its owned child after completion.
+//! Each task disconnects its owned child after completion, including the end
+//! of any background work it left running (see [`held`]).
 //! `continue_with_session` reopens its saved context under the same task id,
 //! or borrows an existing child connection after checking ownership and
 //! idleness. `close_session` releases resources while keeping that context.
@@ -40,6 +41,8 @@ pub mod assistants;
 pub mod broker;
 pub mod depth;
 pub mod event_emitter;
+pub mod held;
+pub mod instances;
 pub use codeg_core::acp::delegation::link;
 pub mod listener;
 pub mod live_reply;

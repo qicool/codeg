@@ -146,8 +146,9 @@ impl AtlasSteerLoop {
         initial_state.native_steering = Some(NativeSteering::AtlasInterject);
         initial_state.conversation_id = conversation_id;
         let state = Arc::new(RwLock::new(initial_state));
-        let events = state.read().await.event_stream().subscribe();
-        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let events = state.read().await.in_process_stream().subscribe();
+        let (cmd_tx, cmd_rx) = mpsc::channel(16);
+        let shell = ConnectionShell::new(conn_id, cmd_rx);
         let loop_state = Arc::clone(&state);
         let loop_conn_id = conn_id.to_string();
         let perms = PendingPermissions::default();
@@ -187,7 +188,6 @@ impl AtlasSteerLoop {
                         .map_err(agent_client_protocol::Error::into_internal_error)?;
                     let mut session = AgentSession::attach(&cx, response)?;
                     let perms = loop_perms;
-                    let ledger = background_watch::PromptLedger::shared();
                     let stderr_tail = Arc::new(StderrTail::new());
                     run_conversation_loop(
                         &mut session,
@@ -196,12 +196,11 @@ impl AtlasSteerLoop {
                         &loop_state,
                         agent_type,
                         &perms,
-                        &mut cmd_rx,
+                        &shell,
                         Arc::new(TerminalRuntime::with_base_env(BTreeMap::new())),
                         "/tmp",
                         false,
                         &[],
-                        &ledger,
                         None,
                         &stderr_tail,
                     )
@@ -275,6 +274,7 @@ impl AtlasSteerLoop {
         let admitted = self.state.read().await.turns_completed;
         self.cmd_tx
             .send(ConnectionCommand::Steer {
+                note_id: "atlas-test-steer".into(),
                 admitted_turns_completed: admitted,
                 recorded: oneshot::channel().1,
                 blocks: vec![PromptInputBlock::Text { text: text.into() }],
@@ -403,7 +403,13 @@ async fn atlas_fallback_head_then_prompt_end_then_tail_emits_one_complete_turn()
             })
             .await;
         assert_eq!(turn_completes(&lp.seen).len(), 1, "{:#?}", lp.seen);
-        assert_eq!(turn_origins(&lp.seen), [TurnCompletionOrigin::Prompt]);
+        assert_eq!(
+            lp.seen.iter().filter_map(|event| match event {
+                AcpEvent::TurnComplete { origin, .. } => Some(*origin),
+                _ => None,
+            }).collect::<Vec<_>>(),
+            [TurnCompletionOrigin::Prompt]
+        );
         let part2_at = lp
             .seen
             .iter()
@@ -682,6 +688,7 @@ async fn run_atlas_delegation_case(
             parent_conversation_id: parent.id,
             parent_tool_use_id: format!("tu-{child_conn}"),
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             task: "do x".into(),
             working_dir: None,
             requested_working_dir: None,
@@ -717,6 +724,7 @@ async fn run_atlas_delegation_case(
             AgentConnection {
                 id: child_conn.to_string(),
                 agent_type: AgentType::Custom("atlas"),
+                instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Custom("atlas")),
                 owner_window_label: "win".to_string(),
                 cmd_tx: lp.cmd_tx.clone(),
                 handshake: tokio_util::sync::CancellationToken::new(),
@@ -729,7 +737,7 @@ async fn run_atlas_delegation_case(
             },
         );
 
-        let mut lifecycle_rx = lp.state.read().await.event_stream().subscribe();
+        let mut lifecycle_rx = lp.state.read().await.in_process_stream().subscribe();
         let lifecycle_db = db.conn.clone();
         let lifecycle_broker = broker.clone();
         let lifecycle_task = tokio::spawn(async move {
@@ -867,4 +875,3 @@ async fn atlas_delegation_failure_survives_earlier_prompt_complete() {
         run_atlas_delegation_case(reason, false, reason, Some("end_turn")).await;
     }
 }
-

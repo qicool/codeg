@@ -22,7 +22,10 @@ vi.mock("@/components/layout/status-bar-computer", () => ({
   StatusBarComputer: () => null,
 }))
 vi.mock("@/components/layout/status-bar-update", () => ({
-  StatusBarUpdate: () => null,
+  StatusBarUpdate: () => <span data-testid="app-update" />,
+}))
+vi.mock("@/components/layout/status-bar-agent-updates", () => ({
+  StatusBarAgentUpdates: () => <span data-testid="agent-updates" />,
 }))
 vi.mock("@/components/layout/command-dropdown", () => ({
   CommandDropdown: () => null,
@@ -79,5 +82,16 @@ describe("StatusBar", () => {
     expect(leading?.firstElementChild).toBe(srn)
     expect(srn.nextElementSibling).toBe(screen.getByTestId("stats"))
     expect(srn).toHaveAttribute("data-compact", mobile ? "true" : "false")
+  })
+
+  it.each([
+    ["wide", false],
+    ["narrow", true],
+  ])("has the agents' updates beside the app's, %s", (_label, mobile) => {
+    viewport.mobile = mobile
+    render(<StatusBar />)
+    expect(screen.getByTestId("app-update").nextElementSibling).toBe(
+      screen.getByTestId("agent-updates")
+    )
   })
 })

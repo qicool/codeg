@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
+use codeg_protocol::agent::AgentInstanceId;
 
 use crate::models::agent::AgentType;
 
@@ -123,6 +124,29 @@ pub trait ConnectionSpawner: Send + Sync {
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<String, SpawnerError>;
 
+    /// [`Self::spawn`] on an agent instance — what the broker calls. The
+    /// launch is not instance-aware yet (the launch resolver and the native
+    /// drivers take that over): by default the child is launched as
+    /// `instance`'s kind, which is exactly right for a default instance. An
+    /// implementation that can launch an added instance overrides this.
+    async fn spawn_instance(
+        &self,
+        parent_connection_id: &str,
+        instance: &AgentInstanceId,
+        working_dir: Option<String>,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+    ) -> Result<String, SpawnerError> {
+        self.spawn(
+            parent_connection_id,
+            instance.kind(),
+            working_dir,
+            preferred_mode_id,
+            preferred_config_values,
+        )
+        .await
+    }
+
     /// Send the delegation task as the child's first prompt. The
     /// `DelegationLink` is persisted onto the new conversation row so the
     /// lifecycle subscriber can later notify the broker on `TurnComplete`.
@@ -157,6 +181,29 @@ pub trait ConnectionSpawner: Send + Sync {
         preferred_mode_id: Option<String>,
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<ResumedSpawn, SpawnerError>;
+
+    /// [`Self::spawn_for_resume`] on the instance the child ran on — the
+    /// conversation stays bound to it. Same default as
+    /// [`Self::spawn_instance`].
+    async fn spawn_for_resume_instance(
+        &self,
+        parent_connection_id: &str,
+        instance: &AgentInstanceId,
+        working_dir: Option<String>,
+        external_session_id: &str,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+    ) -> Result<ResumedSpawn, SpawnerError> {
+        self.spawn_for_resume(
+            parent_connection_id,
+            instance.kind(),
+            working_dir,
+            external_session_id,
+            preferred_mode_id,
+            preferred_config_values,
+        )
+        .await
+    }
 
     /// Send the resume continuation prompt into the child's EXISTING
     /// conversation row (`child_conversation_id`, in `folder_id`). Unlike
@@ -242,8 +289,9 @@ pub mod mock {
         /// Conversation ids for which the mock returns a live connection.
         pub live_conversations: Mutex<Vec<i32>>,
         pub idle_conversations: Mutex<Vec<i32>>,
-        /// When set, `send_prompt_linked_for_delegation` awaits this receiver
-        /// before returning — lets a test hold `handle_request` in the window
+        /// When set, `send_prompt_linked_for_delegation` and
+        /// `send_resume_prompt` await this receiver before returning — lets a
+        /// test hold `handle_request` in the window
         /// AFTER it has reserved the child (post-spawn) but BEFORE it parks the
         /// pending entry, so a racing terminal event can be exercised
         /// deterministically. `None` (default) = no gate, return immediately.
@@ -260,6 +308,9 @@ pub mod mock {
     pub struct SpawnCallArgs {
         pub parent_connection_id: String,
         pub agent_type: AgentType,
+        /// The instance asked for (`spawn_instance`), or `agent_type`'s
+        /// default for a plain `spawn`.
+        pub agent_instance: AgentInstanceId,
         pub working_dir: Option<String>,
         pub preferred_mode_id: Option<String>,
         pub preferred_config_values: BTreeMap<String, String>,
@@ -277,6 +328,8 @@ pub mod mock {
     pub struct ResumeSpawnCallArgs {
         pub parent_connection_id: String,
         pub agent_type: AgentType,
+        /// Same as [`SpawnCallArgs::agent_instance`].
+        pub agent_instance: AgentInstanceId,
         pub working_dir: Option<String>,
         pub external_session_id: String,
         pub preferred_mode_id: Option<String>,
@@ -305,8 +358,8 @@ pub mod mock {
             self.send_results.lock().await.push_back(r);
         }
 
-        /// Install a one-shot gate that holds the next
-        /// `send_prompt_linked_for_delegation` until the returned sender fires.
+        /// Install a one-shot gate that holds the next prompt, a first or a
+        /// resumed one, until the returned sender fires.
         /// Used to deterministically pin `handle_request` in the
         /// reserve→park window. See [`MockSpawner::send_gate`].
         pub async fn install_send_gate(&self) -> tokio::sync::oneshot::Sender<()> {
@@ -337,25 +390,10 @@ pub mod mock {
             *self.spawn_gate.lock().await = Some(rx);
             tx
         }
-    }
 
-    #[async_trait]
-    impl ConnectionSpawner for MockSpawner {
-        async fn spawn(
-            &self,
-            parent_connection_id: &str,
-            agent_type: AgentType,
-            working_dir: Option<String>,
-            preferred_mode_id: Option<String>,
-            preferred_config_values: BTreeMap<String, String>,
-        ) -> Result<String, SpawnerError> {
-            self.spawn_args.lock().await.push(SpawnCallArgs {
-                parent_connection_id: parent_connection_id.to_string(),
-                agent_type,
-                working_dir,
-                preferred_mode_id,
-                preferred_config_values,
-            });
+        /// One fresh spawn, plain or on an instance: recorded, gated, answered.
+        async fn record_spawn(&self, args: SpawnCallArgs) -> Result<String, SpawnerError> {
+            self.spawn_args.lock().await.push(args);
             // Honor a test-installed gate: block here (after recording the call,
             // before returning the child id) so a test can pin `handle_request`
             // in the spawn window — before it reserves the child or sends.
@@ -368,6 +406,62 @@ pub mod mock {
                 .await
                 .pop_front()
                 .unwrap_or_else(|| Err(SpawnerError::Spawn("no queued spawn result".into())))
+        }
+
+        /// One resume spawn, plain or on an instance: recorded and answered.
+        async fn record_resume_spawn(
+            &self,
+            args: ResumeSpawnCallArgs,
+        ) -> Result<ResumedSpawn, SpawnerError> {
+            self.resume_spawn_args.lock().await.push(args);
+            self.resume_spawn_results
+                .lock()
+                .await
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(SpawnerError::Spawn("no queued resume spawn result".into()))
+                })
+        }
+    }
+
+    #[async_trait]
+    impl ConnectionSpawner for MockSpawner {
+        async fn spawn(
+            &self,
+            parent_connection_id: &str,
+            agent_type: AgentType,
+            working_dir: Option<String>,
+            preferred_mode_id: Option<String>,
+            preferred_config_values: BTreeMap<String, String>,
+        ) -> Result<String, SpawnerError> {
+            self.record_spawn(SpawnCallArgs {
+                parent_connection_id: parent_connection_id.to_string(),
+                agent_type,
+                agent_instance: AgentInstanceId::default_for(agent_type),
+                working_dir,
+                preferred_mode_id,
+                preferred_config_values,
+            })
+            .await
+        }
+
+        async fn spawn_instance(
+            &self,
+            parent_connection_id: &str,
+            instance: &AgentInstanceId,
+            working_dir: Option<String>,
+            preferred_mode_id: Option<String>,
+            preferred_config_values: BTreeMap<String, String>,
+        ) -> Result<String, SpawnerError> {
+            self.record_spawn(SpawnCallArgs {
+                parent_connection_id: parent_connection_id.to_string(),
+                agent_type: instance.kind(),
+                agent_instance: instance.clone(),
+                working_dir,
+                preferred_mode_id,
+                preferred_config_values,
+            })
+            .await
         }
 
         async fn send_prompt_linked_for_delegation(
@@ -406,21 +500,37 @@ pub mod mock {
             preferred_mode_id: Option<String>,
             preferred_config_values: BTreeMap<String, String>,
         ) -> Result<ResumedSpawn, SpawnerError> {
-            self.resume_spawn_args.lock().await.push(ResumeSpawnCallArgs {
+            self.record_resume_spawn(ResumeSpawnCallArgs {
                 parent_connection_id: parent_connection_id.to_string(),
                 agent_type,
+                agent_instance: AgentInstanceId::default_for(agent_type),
                 working_dir,
                 external_session_id: external_session_id.to_string(),
                 preferred_mode_id,
                 preferred_config_values,
-            });
-            self.resume_spawn_results
-                .lock()
-                .await
-                .pop_front()
-                .unwrap_or_else(|| {
-                    Err(SpawnerError::Spawn("no queued resume spawn result".into()))
-                })
+            })
+            .await
+        }
+
+        async fn spawn_for_resume_instance(
+            &self,
+            parent_connection_id: &str,
+            instance: &AgentInstanceId,
+            working_dir: Option<String>,
+            external_session_id: &str,
+            preferred_mode_id: Option<String>,
+            preferred_config_values: BTreeMap<String, String>,
+        ) -> Result<ResumedSpawn, SpawnerError> {
+            self.record_resume_spawn(ResumeSpawnCallArgs {
+                parent_connection_id: parent_connection_id.to_string(),
+                agent_type: instance.kind(),
+                agent_instance: instance.clone(),
+                working_dir,
+                external_session_id: external_session_id.to_string(),
+                preferred_mode_id,
+                preferred_config_values,
+            })
+            .await
         }
 
         async fn send_resume_prompt(
@@ -444,6 +554,10 @@ pub mod mock {
                 child_conversation_id,
                 brief,
             });
+            let gate = self.send_gate.lock().await.take();
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             self.resume_send_results
                 .lock()
                 .await
@@ -554,6 +668,136 @@ pub mod mock {
             assert_eq!(args[0].agent_type, AgentType::ClaudeCode);
             assert_eq!(args[0].preferred_mode_id.as_deref(), Some("auto"));
             assert_eq!(args[0].preferred_config_values, cfg);
+        }
+
+        #[tokio::test]
+        async fn mock_records_the_instance_a_spawn_runs_on() {
+            let m = MockSpawner::new();
+            m.queue_spawn(Ok("c1".into())).await;
+            m.queue_spawn(Ok("c2".into())).await;
+            let work: AgentInstanceId = "codex@work".parse().unwrap();
+            m.spawn_instance("p1", &work, None, None, BTreeMap::new())
+                .await
+                .unwrap();
+            m.spawn("p1", AgentType::Codex, None, None, BTreeMap::new())
+                .await
+                .unwrap();
+            let args = m.spawn_args.lock().await;
+            assert_eq!(args[0].agent_type, AgentType::Codex);
+            assert_eq!(args[0].agent_instance, work);
+            assert!(args[1].agent_instance.is_default());
+        }
+
+        /// A spawner that implements only the required methods: the
+        /// instance-aware ones fall back to the default bodies.
+        struct KindOnly(MockSpawner);
+
+        #[async_trait]
+        impl ConnectionSpawner for KindOnly {
+            async fn spawn(
+                &self,
+                parent_connection_id: &str,
+                agent_type: AgentType,
+                working_dir: Option<String>,
+                preferred_mode_id: Option<String>,
+                preferred_config_values: BTreeMap<String, String>,
+            ) -> Result<String, SpawnerError> {
+                self.0
+                    .spawn(
+                        parent_connection_id,
+                        agent_type,
+                        working_dir,
+                        preferred_mode_id,
+                        preferred_config_values,
+                    )
+                    .await
+            }
+
+            async fn send_prompt_linked_for_delegation(
+                &self,
+                conn_id: &str,
+                task: String,
+                link: DelegationLink,
+                brief: Option<String>,
+            ) -> Result<i32, SpawnerError> {
+                self.0
+                    .send_prompt_linked_for_delegation(conn_id, task, link, brief)
+                    .await
+            }
+
+            async fn spawn_for_resume(
+                &self,
+                parent_connection_id: &str,
+                agent_type: AgentType,
+                working_dir: Option<String>,
+                external_session_id: &str,
+                preferred_mode_id: Option<String>,
+                preferred_config_values: BTreeMap<String, String>,
+            ) -> Result<ResumedSpawn, SpawnerError> {
+                self.0
+                    .spawn_for_resume(
+                        parent_connection_id,
+                        agent_type,
+                        working_dir,
+                        external_session_id,
+                        preferred_mode_id,
+                        preferred_config_values,
+                    )
+                    .await
+            }
+
+            async fn send_resume_prompt(
+                &self,
+                conn_id: &str,
+                prompt: String,
+                folder_id: i32,
+                child_conversation_id: i32,
+                brief: Option<String>,
+                live: Option<LiveContinuation<'_>>,
+            ) -> Result<(), SpawnerError> {
+                self.0
+                    .send_resume_prompt(conn_id, prompt, folder_id, child_conversation_id, brief, live)
+                    .await
+            }
+
+            async fn live_connection_for_continuation(&self, conversation_id: i32) -> Option<String> {
+                self.0
+                    .live_connection_for_continuation(conversation_id)
+                    .await
+            }
+
+            async fn cancel(&self, conn_id: &str) -> Result<(), SpawnerError> {
+                self.0.cancel(conn_id).await
+            }
+
+            async fn cancel_borrowed(&self, conn_id: &str, turn: &Arc<BorrowedTurn>) -> Result<(), SpawnerError> {
+                self.0.cancel_borrowed(conn_id, turn).await
+            }
+
+            async fn disconnect(&self, conn_id: &str) -> Result<(), SpawnerError> {
+                self.0.disconnect(conn_id).await
+            }
+        }
+
+        /// Until the launch is instance-aware, an instance runs as its kind.
+        #[tokio::test]
+        async fn the_default_instance_spawns_launch_the_kind() {
+            let k = KindOnly(MockSpawner::new());
+            k.0.queue_spawn(Ok("c1".into())).await;
+            k.0.queue_resume_spawn(Ok(ResumedSpawn::fresh("c2"))).await;
+            let work: AgentInstanceId = "codex@work".parse().unwrap();
+            k.spawn_instance("p1", &work, None, None, BTreeMap::new())
+                .await
+                .unwrap();
+            k.spawn_for_resume_instance("p1", &work, None, "s1", None, BTreeMap::new())
+                .await
+                .unwrap();
+            let spawned = k.0.spawn_args.lock().await[0].clone();
+            assert_eq!(spawned.agent_type, AgentType::Codex);
+            assert!(spawned.agent_instance.is_default());
+            let resumed = k.0.resume_spawn_args.lock().await[0].clone();
+            assert_eq!(resumed.agent_type, AgentType::Codex);
+            assert_eq!(resumed.external_session_id, "s1");
         }
     }
 }

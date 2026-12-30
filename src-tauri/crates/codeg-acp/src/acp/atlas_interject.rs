@@ -15,9 +15,15 @@ use agent_client_protocol::{Agent, ConnectionTo, Dispatch, UntypedMessage};
 use tokio::time::Instant;
 
 use super::{
-    grok_frame_prompt_id, map_prompt_blocks, version_at_least, SteerOutcome,
-    GROK_EXT_UPDATE_METHODS,
+    map_prompt_blocks, version_at_least, SteerOutcome,
+    raw_frame,
 };
+use crate::acp::dialect::grok::GROK_EXT_UPDATE_METHODS;
+
+fn grok_frame_prompt_id(dispatch: &Dispatch) -> Option<&str> {
+    raw_frame(dispatch).as_ref().and_then(crate::acp::dialect::grok::turns::grok_frame_prompt_id)
+}
+
 use crate::acp::error::AcpError;
 use crate::acp::types::PromptInputBlock;
 use crate::models::AgentType;

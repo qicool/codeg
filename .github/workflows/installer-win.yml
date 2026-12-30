@@ -107,7 +107,10 @@ jobs:
           cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::atlas_interject
           cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::note_grok_turn_prompt_id_does_not_mark_early_fallback_chunks_ended
           cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::uses_grok_turn_lifecycle_covers_custom_atlas_not_other_custom_agents
-          cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::grok_
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::connection::tests::grok
+          cargo test --locked -p codeg-acp --no-default-features --lib acp::dialect::atlas
+          cargo test --locked -p codeg-acp --no-default-features --lib driver::shell::feed::tests::borrowed_native_turn
+          cargo test --locked -p codeg-acp --no-default-features --lib driver::shell::host::tests::stop::stale_targeted_stop
           cargo test --locked -p codeg-core --no-default-features --lib acp::feedback
           cargo test --locked -p codeg-protocol --lib
           cargo test --locked -p codeg-mcp --lib

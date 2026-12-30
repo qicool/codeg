@@ -1,6 +1,6 @@
 //! Protocol decoding and hold-state regressions; no connection-loop or database fixture.
 
-use super::super::{remember_grok_ended_prompt, synthesize_native_steering};
+use super::super::synthesize_native_steering;
 use super::*;
 
 type GrokFrame = (&'static str, serde_json::Value);
@@ -370,7 +370,7 @@ fn atlas_hold_previous_turn_ended_fallback_is_filtered_across_turns() {
     let mut conn_ended = std::collections::HashSet::new();
     let turn1_done = atlas_test_turn_completed_dispatch(old_fb, "end_turn");
     if let Some(id) = completed_fallback_id(&turn1_done) {
-        remember_grok_ended_prompt(&mut conn_ended, id);
+        conn_ended.insert(id.to_string());
     }
     assert!(conn_ended.contains(old_fb));
 
