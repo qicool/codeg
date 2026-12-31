@@ -1000,9 +1000,9 @@ pub async fn acp_set_config_option(
     config_id: String,
     value_id: String,
     manager: State<'_, ConnectionManager>,
-) -> Result<(), AcpError> {
+) -> Result<bool, AcpError> {
     manager
-        .set_config_option(&connection_id, config_id, value_id)
+        .set_config_option_once(None, &connection_id, config_id, value_id)
         .await
 }
 
@@ -1542,6 +1542,7 @@ done
                 source: Default::default(),
                 version_probe: None,
                 supports_mcp: true,
+                client_capabilities: Default::default(),
             };
             assert!(hydrate(std::slice::from_ref(&def)).is_empty());
             Self {

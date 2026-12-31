@@ -16,18 +16,20 @@ use super::codex::pool::CodexPool;
 use super::runtime::{self, NativeClis};
 use crate::acp::account_moves;
 use crate::acp::manager::ConnectionManager;
+use crate::acp::registry::{self, AgentDistribution};
 use crate::agent_auth::hooks::{
     install_credentials_changed, install_executable_locator, install_readiness_refresh,
     CredentialsChanged, ExecutableLocator, ReadinessRefresh,
 };
 use crate::agent_auth::SignInService;
+use crate::agents::catalog;
 use crate::agents::manifest::ManifestStore;
 use crate::agents::shadow_home;
 use crate::commands::sources::{self, shadow_layout_of, shadow_pair, source_repair_sharing_core};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::readiness::{
-    install_shared_folders, register_auth_probe, ReadinessService, SharedFolders,
+    detected_path, install_shared_folders, register_auth_probe, ReadinessService, SharedFolders,
 };
 use crate::runtime_store::{Cli, RuntimeStore};
 use crate::sources::own::CopilotAuthProbe;
@@ -171,19 +173,35 @@ impl ReadinessRefresh for Refresh {
     }
 }
 
-/// The CLI a sign-in runs is the one a launch would.
+/// The CLI a sign-in runs is the one a launch would: the located copy of a
+/// native driver's kind, and for the others what the ACP launch finds. That one
+/// need not be on `PATH`: Codeg's own download (Antigravity, Cursor) never is.
 struct Locator(Arc<NativeClis>);
 
 #[async_trait]
 impl ExecutableLocator for Locator {
     async fn locate(&self, instance: &AgentInstanceId) -> Option<PathBuf> {
-        runtime::for_kind(instance.kind())?;
+        let kind = instance.kind();
+        if runtime::for_kind(kind).is_none() {
+            return acp_program(kind).await;
+        }
         self.0
             .locate(instance)
             .await
             .ok()
             .map(|located| located.program)
     }
+}
+
+/// Where the ACP launch of a built-in `kind` finds its CLI.
+async fn acp_program(kind: AgentType) -> Option<PathBuf> {
+    catalog::record(kind)?;
+    let distribution = registry::get_agent_meta(kind).distribution;
+    // `uvx` runs the agent; it isn't the agent's CLI.
+    if matches!(distribution, AgentDistribution::Uvx { .. }) {
+        return None;
+    }
+    detected_path(kind, &distribution, &runtime::saved_env(kind).await).await
 }
 
 /// The live connections, restarted on a new credential once idle.
@@ -234,5 +252,38 @@ impl SharedFolders for CodexShadows {
         source_repair_sharing_core(&self.db, &self.emitter, &self.data_dir, instance.clone())
             .await
             .map_err(|error| error.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::binary_cache;
+
+    /// Codeg's own download is on nobody's `PATH`: signing in by the command's
+    /// name found nothing, or Antigravity's IDE.
+    #[tokio::test]
+    async fn a_sign_in_runs_the_copy_that_codeg_downloaded() {
+        let home = tempfile::tempdir().unwrap();
+        let vars = ["CODEG_HOME", "HOME"].map(|name| (name, Some(home.path())));
+        temp_env::async_with_vars(vars, async {
+            let kind = AgentType::Antigravity;
+            let key = binary_cache::agent_cache_key(kind);
+            // Newer than one in this computer's own cache, which is read, too.
+            let dir = binary_cache::binary_dir(&key, "9999.0.0").unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let program = dir.join(binary_cache::executable_file_name("antigravity"));
+            // What a program of this system begins with.
+            let header: &[u8] = if cfg!(target_os = "macos") {
+                &[0xCF, 0xFA, 0xED, 0xFE]
+            } else if cfg!(windows) {
+                b"MZ\0\0"
+            } else {
+                b"\x7FELF"
+            };
+            std::fs::write(&program, header).unwrap();
+            assert_eq!(acp_program(kind).await, Some(program));
+        })
+        .await;
     }
 }

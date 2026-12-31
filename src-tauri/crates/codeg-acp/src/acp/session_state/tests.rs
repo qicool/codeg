@@ -1878,6 +1878,39 @@ async fn session_started_signal_is_single_shot_safe_against_replay() {
     assert!(matches!(result, Ok(Ok(()))));
 }
 
+/// An agent that needs a model is checked for one once its session is open:
+/// a connect hears why it failed (#1629).
+#[tokio::test]
+async fn session_started_signal_waits_for_the_model_of_an_agent_that_needs_one() {
+    let opened = || {
+        let mut s = fresh_state();
+        s.agent_type = AgentType::Antigravity;
+        let rx = s.install_session_started_signal();
+        s.apply_event(&AcpEvent::SessionStarted {
+            session_id: "ext-1".into(),
+        });
+        assert!(s.session_started_tx.is_some(), "not checked yet");
+        (s, rx)
+    };
+    let (mut s, rx) = opened();
+    s.apply_event(&AcpEvent::SelectorsReady);
+    assert!(matches!(rx.await, Ok(())));
+
+    let (mut s, rx) = opened();
+    let told = Arc::clone(&s.start_failure);
+    s.apply_event(&AcpEvent::Error {
+        message: "Google Antigravity listed no models for this session.".into(),
+        agent_type: "Google Antigravity".into(),
+        code: Some("no_model_listed".into()),
+        details: None,
+        terminal: true,
+    });
+    drop(s);
+    assert!(rx.await.is_err());
+    let failure = told.lock().unwrap().take().expect("why it failed");
+    assert_eq!(failure.code.as_deref(), Some("no_model_listed"));
+}
+
 /// A launch that may use one provider only is checked against it once its
 /// session is open: a connect goes on after that, or hears why it failed.
 #[tokio::test]
@@ -3448,6 +3481,28 @@ fn tool_call_ref_push_is_idempotent() {
         .filter(|(kind, id)| *kind == "tool_call_ref" && id == "tc-1")
         .count();
     assert_eq!(ref_count, 1, "duplicate ToolCall must not duplicate ref");
+}
+
+/// A command left in the background that ends in a later turn, in the middle
+/// of its reply or between turns, is no call of that turn's: the reply stays
+/// whole.
+#[test]
+fn the_late_end_of_an_earlier_call_leaves_the_reply_whole() {
+    let mut s = fresh_state();
+    s.apply_event(&settle("0:call_1", "completed"));
+    assert!(s.live_message.is_none(), "nothing starts between turns");
+    assert!(s.active_tool_calls.is_empty());
+
+    let says = |text: &str| AcpEvent::ContentDelta {
+        text: text.into(),
+        parent_tool_use_id: None,
+        message_id: None,
+    };
+    s.apply_event(&says("Both parts "));
+    s.apply_event(&settle("0:call_1", "failed"));
+    s.apply_event(&says("arrive."));
+    assert_eq!(live_block_summary(&s).len(), 1, "one run of text");
+    assert!(s.active_tool_calls.is_empty());
 }
 
 #[test]

@@ -48,6 +48,9 @@ pub struct Detected {
     pub rolled_back: Option<(String, String)>,
     /// The copyable "update mine" command.
     pub update_command: Option<String>,
+    /// The version of npm's install, where `used` is an older program that is
+    /// found before it (npm agents only).
+    pub unused_install: Option<String>,
     /// Every candidate looked at, in detection order (the diagnostics panel).
     pub candidates: Vec<CliCandidate>,
 }
@@ -309,7 +312,8 @@ impl SharedFolders for NoSharedFolders {
     }
 }
 
-/// Onboarding's one-time agent pass (`onboarding_service::settle_agents`).
+/// Onboarding's agent pass, once for each agent
+/// (`onboarding_service::settle_agents`).
 #[async_trait]
 pub trait AgentSettler: Send + Sync {
     async fn settle(&self, facts: &[AgentFact]) -> Result<Option<AgentPlan>, DbError>;

@@ -1,3 +1,4 @@
+import type { PickTaken } from "@/contexts/acp/actions-context"
 import { useEffect } from "react"
 import { act, cleanup, render } from "@testing-library/react"
 import { useTranslations } from "next-intl"
@@ -32,6 +33,7 @@ import { saveConfigPreference } from "@/lib/selector-prefs-storage"
 import type { AttachHandlers } from "@/lib/transport/types"
 import type { AgentRequest } from "@/lib/agent-contract"
 import { acpGoalControl, acpPromptOutcome, acpSetConfigOption } from "@/lib/api"
+import { TurnBusyError } from "@/lib/turn-busy"
 import { getConversationSource } from "@/lib/api/conversation-source"
 import { getTranscriptSnapshot } from "@/lib/api/transcript"
 import { notifyRequestOpened } from "@/lib/request-notify"
@@ -3403,6 +3405,45 @@ describe("AcpConnectionsProvider boolean config option (cline auto-approve)", ()
     expect(h.store!.getConnection(TAB)!.status).not.toBe("disconnected")
   })
 
+  it("puts a pick back that came while a turn runs, and says it is for later", async () => {
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    vi.mocked(acpSetConfigOption).mockResolvedValueOnce(false)
+    let taken: unknown
+    await act(async () => {
+      taken = await h.actions!.setConfigOption(TAB, "auto_approve", "true")
+    })
+    expect(taken).toBe("later")
+    expect(autoApproveValue()).toBe(false)
+  })
+
+  it("holds a message back that waited for a pick which wasn't taken", async () => {
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    vi.mocked(acpPromptOutcome).mockClear()
+    let answer: (taken: boolean) => void = () => {}
+    vi.mocked(acpSetConfigOption).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve))
+    )
+    await act(async () => {
+      void h.actions!.setConfigOption(TAB, "auto_approve", "true")
+      const sent = h.actions!.sendPrompt(TAB, [{ type: "text", text: "go" }])
+      answer(false)
+      await expect(sent).rejects.toBeInstanceOf(TurnBusyError)
+    })
+    expect(vi.mocked(acpPromptOutcome)).not.toHaveBeenCalled()
+  })
+
   it("sends a message after the pick that took the place of the one it waited for", async () => {
     const handlers = await connectClineOwner()
     emitAcpEvent(handlers, {
@@ -3420,7 +3461,7 @@ describe("AcpConnectionsProvider boolean config option (cline auto-approve)", ()
     vi.mocked(acpSetConfigOption).mockImplementation(
       (_connection, _option, _value, ask) =>
         new Promise((resolve, reject) => {
-          answers.push(resolve)
+          answers.push(() => resolve(true))
           ask?.signal?.addEventListener("abort", () => reject(new Error("off")))
         })
     )
@@ -3452,7 +3493,7 @@ describe("AcpConnectionsProvider boolean config option (cline auto-approve)", ()
     vi.mocked(acpSetConfigOption).mockRejectedValueOnce(
       new Error("connection not found: spawned-conn")
     )
-    let taken: boolean | undefined
+    let taken: PickTaken | undefined
     await act(async () => {
       taken = await h.actions!.setConfigOption(TAB, "auto_approve", "true")
     })
@@ -3928,6 +3969,24 @@ describe("session_load_failed archived-session recovery", () => {
       })
       expect(h.store!.getConnection(TAB)!.loadErrorCommand).toBeNull()
     })
+  })
+
+  it("says why a session of another folder does not open here", async () => {
+    const handlers = await connectOwner("kimi_code")
+
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_load_failed",
+      session_id: "session_1",
+      message: "Session session_1 belongs to /work/app, not /work/new.",
+      code: "session_other_folder",
+    })
+
+    expect(h.store!.getConnection(TAB)!.loadError).toBe(
+      "backendErrors.sessionLoadOtherFolder"
+    )
+    expect(h.store!.getConnection(TAB)!.loadErrorCommand).toBeNull()
   })
 
   it("drops the command when the load error is cleared", async () => {
@@ -7249,6 +7308,40 @@ describe("AIR session failures are told as notifications", () => {
     expect(
       alert.actions.map((action: { label: string }) => action.label)
     ).toEqual(["action.login"])
+  })
+
+  // #1610: the settings have no sign-in of a custom agent.
+  it("sends nobody to the settings to sign a custom agent in", async () => {
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "custom:factory-droid", "/tmp/x", "sess-1")
+    })
+    const handlers = latestAttachHandlers()
+    startTurn(handlers)
+    emit(handlers, {
+      type: "error",
+      message: "raw",
+      agent_type: "Factory Droid",
+      code: "turn_failed_auth_required",
+      details: null,
+    })
+    expect(h.toastError.mock.calls[0][0]).toBe(
+      "backendErrors.turnFailedAuthRequiredCustom"
+    )
+    expect(toastOptions(h.toastError.mock.calls[0]).action?.label).toBe(
+      "actions.openAgentsSettings"
+    )
+
+    emit(handlers, {
+      type: "error",
+      message: "raw",
+      agent_type: "Factory Droid",
+      code: "agent_auth_required",
+      details: null,
+    })
+    expect(h.store!.getConnection(TAB)!.error).toBe(
+      "backendErrors.agentAuthRequiredCustom"
+    )
   })
 
   it("gives no Sign in button to a verdict that is not about credentials", async () => {

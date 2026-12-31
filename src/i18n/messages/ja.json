@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "保存すると、ほかの設定が書き込んだ内容も含めて、ファイル全体がこの内容に置き換わります。",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "次のメッセージを提案",
+    "promptSuggestionsHint": "ターンが終わるたびに、次に送りそうなメッセージを空の入力欄に表示します。毎回モデルへのリクエストが 1 回増えます。",
     "claude": {
       "mainModel": "メインモデル",
       "reasoningModel": "推論モデル（thinking）",
@@ -1424,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "{name} のファイルは実行中のセッションが使用中のため、Windows では置き換えられません。{name} のセッションをすべて終了してから再試行してください。",
+      "otherCopyStarted": "新しいバージョンはインストールされましたが、Codeg はこのコンピューターにある古い {name} を先に見つけ、引き続きそちらを起動します。場所はエージェントの設定で確認できます。",
       "nativeJsonMustBeObject": "ネイティブJSON設定はオブジェクトである必要があります",
       "nativeJsonInvalid": "ネイティブJSON設定の形式エラー: {message}",
       "openCodeConfigUnreadable": "OpenCode の設定ファイルに構文エラーがあります。先にネイティブ JSON エディターで修正してください。",
@@ -1588,6 +1591,25 @@
     "customAgentSkillsDirHint": "このエージェント独自のスキルディレクトリの絶対パス。共有ストアと併用も置き換えも可。~ はホーム、リンクしたスキルはまずここに置かれます。",
     "customAgentMcpLabel": "MCP サポート",
     "customAgentMcpHint": "セッション開始時に codeg-mcp コンパニオンを渡します（委任・リアルタイムフィードバック・タスクツール用）。MCP サーバーを拒否して接続に失敗するならオフに。",
+    "clientCapabilitiesTitle": "ACP クライアント機能",
+    "clientCapabilitiesHint": "codeg が対応している機能をこのエージェントに伝えます。伝えていない機能は使われないことがあります。「自動」は codeg が把握しているエージェントに基づいて決まります。変更は次回の接続から有効です。",
+    "clientCapabilityFormLabel": "フォームでの質問",
+    "clientCapabilityFormHint": "エージェントの質問がフォームとして会話に表示され、そこで回答できます。質問が表示される前にキャンセルされる場合はオンにしてください。",
+    "clientCapabilityNoticesLabel": "お知らせ",
+    "clientCapabilityNoticesHint": "警告や再試行を、返信の本文ではなく通知として表示します。",
+    "clientCapabilityCompactionLabel": "コンテキスト圧縮の進行状況",
+    "clientCapabilityCompactionHint": "エージェントがコンテキストを圧縮したことと、残された要約を表示します。",
+    "clientCapabilityBooleanLabel": "オン/オフのオプション",
+    "clientCapabilityBooleanHint": "セッションオプションに、リストだけでなくスイッチも含められるようにします。",
+    "clientCapabilityTokensLabel": "トークン使用量",
+    "clientCapabilityTokensHint": "エージェントの作業中、モデル呼び出しごとにトークン数が報告されます。",
+    "clientCapabilitySuggestionsLabel": "次のメッセージの提案",
+    "clientCapabilitySuggestionsHint": "ターンが終わるたびに、エージェントが次のメッセージを提案します。ターンごとにモデルへのリクエストが 1 回増えることがあります。",
+    "clientCapabilityAuto": "自動",
+    "clientCapabilityAutoOn": "自動（オン）",
+    "clientCapabilityAutoOff": "自動（オフ）",
+    "clientCapabilityOn": "オン",
+    "clientCapabilityOff": "オフ",
     "customAgentIconNotAnImage": "画像ファイルを選んでください。",
     "customAgentIconTooLarge": "アイコンは {limit} KB 未満にしてください。",
     "customAgentIconReadFailed": "その画像を読み込めませんでした。",
@@ -2367,16 +2389,15 @@
       "cancel": "キャンセル",
       "converted": "通常の会話に変換しました",
       "convertFailed": "通常の会話に変換できませんでした",
-      "drawerTitle": "質問の会話",
-      "drawerDescription": "この会話について質問する会話",
+      "collapse": "パネルを折りたたむ",
+      "resize": "ドラッグして会話パネルのサイズを変更",
       "pendingFirstMessage": "質問はエージェントの準備ができ次第送信されます。もう一度操作すると破棄されます。",
       "askThis": "このセッションについて質問…",
       "askThisPlaceholder": "このセッションについて質問…"
     },
     "checkConversations": {
       "title": "確認会話",
-      "untitled": "確認",
-      "drawerDescription": "この会話のメッセージをパーソナルエージェントが確認した過程"
+      "untitled": "確認"
     },
     "conversationCard": {
       "untitledConversation": "無題の会話",
@@ -3461,6 +3482,7 @@
           "sessionLoadBusy": "このセッションは別の場所で開かれています。別の {agent} クライアント（デスクトップアプリ、CLI、IDE 拡張機能）で開いている場合は、そちらで閉じるかそのクライアントを終了してから再読み込みしてください。ここから分岐した直後なら、1 分ほどしてから再読み込みしてください。",
           "sessionLoadProviderMismatch": "この会話は別のモデルプロバイダーを使っていたため、{agent} は今の接続では開き直せません。入力欄の下のメニューで元の接続を選んで再読み込みするか、新しい会話を始めてください。（{detail}）",
           "sessionLoadPermissionsMismatch": "{agent} はこの会話を再び開けません。保存時の権限が、{agent} が現在提供しているどのモードにも一致しません（管理ポリシーでそのモードが削除された場合など）。{agent} の設定でサンドボックスモードを選んでから再読み込みするか、新しい会話を始めてください。",
+          "sessionLoadOtherFolder": "{agent} はこの会話を開始時のフォルダーに結び付けていて、別のフォルダーからは開けません。元のフォルダーで開くか、ここで新しい会話を始めてください。（{detail}）",
           "sessionArchived": "以前のセッションは {agent} 側でアーカイブされています。ターミナルで {command} を実行して復元してから再読み込みするか、新しい会話を開始してください。",
           "turnFailedRefusal": "{agent} がこのターンの続行を拒否しました。バックエンドまたはゲートウェイのエラーが原因の可能性があります。エージェントのログを確認してください。",
           "turnFailedMaxTokens": "{agent} の返信はモデルの出力トークン上限に達したため、途中で切れました。メッセージを送信すると続行できます。繰り返し発生する場合は、モデルの最大出力トークン数を引き上げてください。",
@@ -3468,7 +3490,9 @@
           "turnFailedMaxTurnRequests": "{agent} がこのターンで許可された最大リクエスト数に達しました。",
           "turnFailedUnknown": "{agent} が不明な停止理由でターンを終了しました。",
           "turnFailedAuthRequired": "{agent} はこのターンを実行する前に再度のサインインを必要としています。設定からサインインしてから、メッセージを送り直してください。",
+          "turnFailedAuthRequiredCustom": "{agent} はこのターンを実行する前に再度のサインインを必要としています。Codeg からはサインインできないため、Codeg を実行しているコンピューターで {agent} 自身のコマンドを使ってサインインしてください。API キーに対応している場合は、設定 → エージェント → {agent} → 詳細 → 環境変数 に追加することもできます。その後、メッセージを送り直してください。",
           "agentAuthRequired": "{agent} はセッションを開始できませんでした。使用可能な認証情報がありません。設定 → エージェント → {agent} で再度サインインしてから、この会話を開き直してください。",
+          "agentAuthRequiredCustom": "{agent} はセッションを開始できませんでした。使用可能な認証情報がありません。Codeg からはサインインできないため、Codeg を実行しているコンピューターで {agent} 自身のコマンドを使ってサインインしてください。API キーに対応している場合は、設定 → エージェント → {agent} → 詳細 → 環境変数 に追加することもできます。その後、この会話を開き直してください。",
           "agentRuntimeOutdated": "{agent} はこのバージョンの Codeg には古すぎます。更新してから、この会話を開き直してください。",
           "workspaceTrustDeclined": "{agent} は起動しませんでした。このフォルダーを信頼しないことを選んだためです（{path}）。",
           "cursorWorkspaceTrustRequired": "{agent} は信頼されていないフォルダーを開きません。先に信頼してください: {path}",
@@ -3482,7 +3506,8 @@
           "turnFailedEmpty": "{agent} は応答を生成せずにターンを終了しました。",
           "turnFailedEmptyProtocol": "{agent} の出力を codeg が解析できませんでした。エージェントのバージョンがプロトコルと一致していない可能性があります。",
           "turnFailedEmptyMetadata": "{agent} はこのターンでステータス更新（計画 / モード / 使用量）のみを送信し、応答はありませんでした。",
-          "sourceNotInEffect": "{agent} がこの会話の接続とは別の接続で動いているため、何も送信していません。"
+          "sourceNotInEffect": "{agent} がこの会話の接続とは別の接続で動いているため、何も送信していません。",
+          "noModelListed": "{agent} がモデル一覧を取得できなかったため、メッセージは送信されていません。ネットワークを確認し、しばらくしてからもう一度お試しください。"
         },
         "cursorTrust": {
           "trusted": "{agent} は {path} を信頼しました",
@@ -3627,8 +3652,8 @@
         "setUp": "セットアップ",
         "trustAskAgain": "もう一度確認する",
         "signInForModels": "サインインするとモデルが表示されます",
+        "changesAfterTurn": "このターンの後に反映されます",
         "lock": {
-          "afterTurn": "このターンが終わると変更できます",
           "modelsLoading": "モデルを読み込み中…",
           "sessionStart": "会話の開始時に決まります",
           "other": "今は変更できません"
@@ -11885,7 +11910,10 @@
       "notes": "補足",
       "handoffPending": "要件が更新されました · 送信待ち",
       "staleResult": "以前の要件で完了",
-      "followupText": "フォローアップ内容"
+      "followupText": "フォローアップ内容",
+      "handoff": "引き継ぎカード",
+      "handoffFull": "全文を表示",
+      "handoffBrief": "要約に戻す"
     },
     "event": {
       "acceptanceEvidence": "検収の根拠",
@@ -11931,6 +11959,8 @@
       "pendingSwitch": "次のメッセージから新しいセッション（{reason}）",
       "reconnected": "同じセッションに再接続しました",
       "optionsChanged": "オプションが変わりました",
+      "optionsChangedAfterTurn": "オプションが変わりました（次のターンから反映）",
+      "optionsRefused": "オプションを変更できませんでした：{error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": "（自動）",
@@ -12304,6 +12334,7 @@
       "execute": "コマンドをいくつか実行中",
       "test": "テストを実行中",
       "wait": "結果を待機中",
+      "background": "バックグラウンドタスクを待機中",
       "commit": "コミット中",
       "plan": "計画を作成中",
       "compact": "コンテキストを整理中",
@@ -15213,6 +15244,7 @@
       "updateAvailable": "更新があります：{version}",
       "heldBack": "{version} への更新を保留中",
       "rolledBack": "{from} から {to} に戻しました",
+      "unusedInstall": "バージョン {version} もインストールされていますが、Codeg は先に見つかる {path} を起動します。それを削除するか名前を変えるまで、ここで更新しても反映されません。",
       "credentialExpiring": "サインインの有効期限：{at}"
     },
     "retry": "再試行",
@@ -15279,6 +15311,10 @@
       "cantTell": "Codeg はこのエージェントのサインインを確認できません。手順が完了していれば、このウィンドウを閉じてかまいません。",
       "checkFailed": "サインインを確認できませんでした：{error}"
     },
+    "ownCommand": {
+      "title": "{agent} 自身のコマンドでサインイン",
+      "body": "Codeg からは {agent} にサインインできません。Codeg を実行しているコンピューターのターミナルでサインインしてください。{agent} が API キーに対応している場合は、設定 → エージェント → {agent} → 詳細 → 環境変数 に追加することもできます。"
+    },
     "unknown": {
       "title": "このサインイン方法はここでは表示できません",
       "body": "このバージョンの Codeg は、このサインイン方法に対応していません。このウィンドウを閉じ、エージェント付属のツールでサインインしてください。"
@@ -15294,7 +15330,8 @@
       "still_signed_out": "{agent} はまだサインインしていない状態です。もう一度お試しください。",
       "command_failed": "サインインのコマンドがエラーで終了しました。もう一度お試しください。",
       "no_sign_in": "Codeg からは {agent} にサインインできません。{agent} のツールでサインインしてください。",
-      "needs_local_browser": "このサインインには、Codeg が動いているコンピューターのブラウザーが必要です。そのコンピューターで {agent} にサインインしてください。"
+      "needs_local_browser": "このサインインには、Codeg が動いているコンピューターのブラウザーが必要です。そのコンピューターで {agent} にサインインしてください。",
+      "not_installed": "Codeg で実行できる {agent} が見つかりませんでした。エージェント設定でインストールまたは更新してから、もう一度お試しください。"
     },
     "cancelled": {
       "title": "サインインをキャンセルしました",

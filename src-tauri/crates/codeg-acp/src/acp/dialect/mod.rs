@@ -6,7 +6,8 @@
 //! [`dialect_for`] answers once per connection: a built-in agent gets its own
 //! kind's dialect, a custom agent the dialect of the CLI its launch recipe runs
 //! ([`crate::acp::agent_family::builtin_family`]; a custom recipe running `agy
-//! acp` gets [`antigravity::Antigravity`]). Claude Code, Codex, Pi and ZCode no
+//! acp` gets [`antigravity::Antigravity`]; one running `droid`, which is no
+//! built-in, gets [`droid::Droid`]). Claude Code, Codex, Pi and ZCode no
 //! longer speak ACP, so their kinds — and a custom recipe still running one of
 //! their retired adapters, which the family table leaves `Custom` — get
 //! [`Generic`], as does every agent codeg cannot identify. `run_connection` and
@@ -89,6 +90,7 @@ pub mod command_code;
 pub mod copilot;
 pub mod cursor;
 pub mod deepseek;
+pub mod droid;
 pub mod gemini;
 pub mod grok;
 pub mod hermes;
@@ -851,6 +853,12 @@ pub trait AcpDialect: Send + Sync {
         Vec::new()
     }
 
+    /// Whether no turn can run on a session of `agent` that lists no model, so
+    /// that one still without any (after `models_to_ask_for`) is closed.
+    fn needs_a_model(&self, agent: AgentType) -> bool {
+        false
+    }
+
     /// Why a session doesn't run on what its launch says it does, as a message
     /// for the user: `opened` is what it settled on, or why it didn't open.
     /// `Some`: no message is sent on it.
@@ -1278,6 +1286,10 @@ pub fn dialect_for(agent_type: AgentType) -> &'static dyn AcpDialect {
     if agent_type == AgentType::Custom("atlas") {
         return &atlas::Atlas;
     }
+    // A CLI codeg has no built-in for, so no family names it.
+    if crate::acp::agent_family::custom_agent_runs(agent_type, droid::COMMAND) {
+        return &droid::Droid;
+    }
     dialect_for_family(crate::acp::agent_family::builtin_family(agent_type))
 }
 
@@ -1413,6 +1425,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         }
     }
 
@@ -1427,6 +1440,8 @@ mod tests {
             npx_def("my-deepseek", "deepseek-acp@0.15.0", "deepseek-acp", &[]),
             npx_def("my-kiro", "kiro@1.0.0", "kiro-cli", &["acp"]),
             npx_def("my-copilot", "@github/copilot@1.0.129", "copilot", &["--acp"]),
+            // No built-in of its own.
+            npx_def("factory-droid", "droid@1.42.0", "droid", &["exec"]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");
         for (id, dialect) in [
@@ -1436,6 +1451,7 @@ mod tests {
             ("my-deepseek", type_name::<deepseek::DeepSeek>()),
             ("my-kiro", type_name::<kiro::Kiro>()),
             ("my-copilot", type_name::<copilot::Copilot>()),
+            ("factory-droid", type_name::<droid::Droid>()),
         ] {
             let agent = AgentType::custom(id).unwrap();
             assert_eq!(dialect_for(agent).name(), dialect, "{id}");
@@ -1691,6 +1707,8 @@ mod tests {
             initial_config_options: &[],
         };
         assert!(d.preferences(&state, &prefs, &[]).is_none());
+        assert!(d.models_to_ask_for(&state, &prefs, &[]).is_empty());
+        assert!(!d.needs_a_model(launch.agent));
         assert!(d.source_refusal(&state, Ok(&[])).is_none());
         let refused = agent_client_protocol::Error::internal_error();
         assert!(d.source_refusal(&state, Err(&refused)).is_none());

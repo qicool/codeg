@@ -1,7 +1,9 @@
 //! Selectors: modes, models and config options, `SetterOutcome`, preference replay.
 
 use super::*;
-use crate::acp::dialect::selectors::{session_model_ids, update_option, MODEL_OPTION_ID};
+use crate::acp::dialect::selectors::{
+    model_selector, session_model_ids, update_option, MODEL_OPTION_ID,
+};
 use crate::acp::dialect::{dialect_for, SelectorFlag, SelectorSource};
 
 /// What a `SetMode` / `SetConfigOption` sent with a reply learned from the
@@ -28,6 +30,9 @@ pub enum SetterOutcome {
     /// Nothing was sent: Grok's effort with no model known yet, an option the
     /// agent's channel routes nowhere, or Kiro's `default` thinking value.
     NotExecuted,
+    /// Nothing was sent: the agent takes this option between turns only, and
+    /// one runs. Asked again after it, it is set.
+    TurnRuns,
     /// The agent refused, and the connection has already surfaced that as a
     /// recoverable error (Grok's model switch across agent types).
     Refused { message: String },
@@ -500,7 +505,8 @@ pub(super) async fn set_config_option_for_agent(
 /// [`session_model_list_offers`].
 ///
 /// `Err`: the session doesn't run on the source it was started for
-/// ([`source_not_in_effect`]), and nothing may be sent on it.
+/// ([`source_not_in_effect`]) or has no model to run on ([`no_model_listed`]),
+/// and nothing may be sent on it.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn apply_and_emit_session_config_options(
     cx: &ConnectionTo<Agent>,
@@ -606,6 +612,9 @@ pub(super) async fn apply_and_emit_session_config_options(
             model_and_offers(&settled),
         );
         return Err(source_not_in_effect(agent_type, &message));
+    }
+    if dialect.needs_a_model(agent_type) && model_selector(&settled).is_none() {
+        return Err(no_model_listed(agent_type));
     }
     emit_session_config_options_values(state, emitter, updated).await;
     Ok(())
@@ -806,6 +815,36 @@ pub(super) fn config_option_rejection(
     })
 }
 
+/// What an on/off option's opaque value says: `"true"`/`"false"` for a boolean,
+/// the agent's own `"on"`/`"Off"` for a select.
+fn switch_state(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "on" => Some(true),
+        "false" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// A saved on/off `value` written as `option` offers it. An agent offers the
+/// same option as a boolean or as a select, depending on whether it was told
+/// that codeg takes booleans (`ClientCapability::BooleanOptions`), and a saved
+/// choice outlives a change of that. A value the select lists, one that is no
+/// switch's, and one of an option the agent doesn't list are left as they are.
+pub(super) fn respell_switch_value(option: Option<&SessionConfigOption>, value: &str) -> String {
+    let respelled = option.zip(switch_state(value)).and_then(|(option, on)| {
+        match &option.kind {
+            SessionConfigKind::Boolean(_) => Some(on.to_string()),
+            SessionConfigKind::Select(_) if !select_offers_value(option, value) => {
+                select_value_ids(option)
+                    .into_iter()
+                    .find(|offered| switch_state(offered) == Some(on))
+            }
+            _ => None,
+        }
+    });
+    respelled.unwrap_or_else(|| value.to_string())
+}
+
 /// Encode a selector value for `session/set_config_option`.
 ///
 /// codeg keeps config values as opaque `String`s end to end (Tauri command, web
@@ -816,7 +855,7 @@ pub(super) fn config_option_rejection(
 /// traffic is unchanged.
 pub(super) fn encode_config_option_value(is_boolean: bool, value: &str) -> SessionConfigOptionValue {
     if is_boolean {
-        SessionConfigOptionValue::boolean(value == "true")
+        SessionConfigOptionValue::boolean(switch_state(value) == Some(true))
     } else {
         SessionConfigOptionValue::value_id(value.to_string())
     }
@@ -830,7 +869,7 @@ pub(super) fn encode_config_option_value(is_boolean: bool, value: &str) -> Sessi
 pub(super) fn config_option_already_holds(option: &SessionConfigOption, value: &str) -> bool {
     match &option.kind {
         SessionConfigKind::Select(s) => s.current_value.to_string() == value,
-        SessionConfigKind::Boolean(b) => b.current_value == (value == "true"),
+        SessionConfigKind::Boolean(b) => b.current_value == (switch_state(value) == Some(true)),
         _ => false,
     }
 }
@@ -872,26 +911,27 @@ pub(super) fn config_option_already_holds(option: &SessionConfigOption, value: &
 ///   does not advertise (see the call site in
 ///   [`apply_preferred_session_options`]).
 pub(super) fn config_option_rejects_value(option: &SessionConfigOption, value: &str) -> bool {
+    let advertised = select_value_ids(option);
+    !advertised.is_empty() && !advertised.iter().any(|offered| offered == value)
+}
+
+/// Every value a `select` option lists; none for another kind. Grouped and
+/// ungrouped are one flat namespace here, the same way
+/// `config_option_rejection` reads them.
+fn select_value_ids(option: &SessionConfigOption) -> Vec<String> {
     let SessionConfigKind::Select(select) = &option.kind else {
-        return false;
+        return Vec::new();
     };
-    // Grouped and ungrouped are one flat namespace here, the same way
-    // `config_option_rejection` reads them.
-    let mut advertised = match &select.options {
+    match &select.options {
         SessionConfigSelectOptions::Ungrouped(options) => {
-            options.iter().map(|o| o.value.to_string()).collect::<Vec<_>>()
+            options.iter().map(|o| o.value.to_string()).collect()
         }
         SessionConfigSelectOptions::Grouped(groups) => groups
             .iter()
             .flat_map(|group| group.options.iter().map(|o| o.value.to_string()))
-            .collect::<Vec<_>>(),
+            .collect(),
         _ => Vec::new(),
-    };
-    if advertised.is_empty() {
-        return false;
     }
-    advertised.sort_unstable();
-    advertised.binary_search(&value.to_string()).is_err()
 }
 
 /// Whether a saved model pick the model selector no longer lists is one the
@@ -982,18 +1022,7 @@ pub(super) fn is_mode_config_option(option: &SessionConfigOption) -> bool {
 /// Whether a `select` option lists `value` as one of its rows. Unlike
 /// [`config_option_rejects_value`], an empty or undecodable list says no.
 pub(super) fn select_offers_value(option: &SessionConfigOption, value: &str) -> bool {
-    let SessionConfigKind::Select(select) = &option.kind else {
-        return false;
-    };
-    match &select.options {
-        SessionConfigSelectOptions::Ungrouped(options) => {
-            options.iter().any(|o| o.value.to_string() == value)
-        }
-        SessionConfigSelectOptions::Grouped(groups) => groups
-            .iter()
-            .any(|group| group.options.iter().any(|o| o.value.to_string() == value)),
-        _ => false,
-    }
+    select_value_ids(option).iter().any(|offered| offered == value)
 }
 
 /// Point every mode selector in `options` that lists `mode_id` at it.
@@ -1205,6 +1234,9 @@ pub(super) async fn apply_preferred_session_options(
         // with no advertised-list check (verified in the 1.7.0 bundle). So let
         // the agent decide.
         let advertised = options.iter().find(|o| o.id.to_string() == *config_id);
+        // Against the list as it is now: a model set before this one can
+        // change how the option is offered.
+        let value_id = &respell_switch_value(advertised, value_id);
         let already_matches =
             advertised.is_some_and(|o| config_option_already_holds(o, value_id.as_str()));
         let set_anyway = always_sets_model
@@ -1280,10 +1312,12 @@ pub(super) async fn apply_preferred_session_options(
     // refused once.
     state.write().await.asserted_config_values = preferred_config_values
         .iter()
-        .filter(|(config_id, value_id)| {
-            settled.get(*config_id) == Some(*value_id) && model_not_set != Some(*config_id)
+        .filter_map(|(config_id, value_id)| {
+            let option = options.iter().find(|o| o.id.to_string() == *config_id);
+            let value_id = respell_switch_value(option, value_id);
+            (settled.get(config_id) == Some(&value_id) && model_not_set != Some(config_id))
+                .then(|| (config_id.clone(), value_id))
         })
-        .map(|(config_id, value_id)| (config_id.clone(), value_id.clone()))
         .collect();
 
     options

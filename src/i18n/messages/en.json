@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "Saving replaces the whole file with this text, what the other settings wrote into it included.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "Suggest the next message",
+    "promptSuggestionsHint": "After each turn, shows in the empty input box what you might say next. Takes one extra model request each time.",
     "claude": {
       "mainModel": "Main Model",
       "reasoningModel": "Reasoning Model (thinking)",
@@ -1424,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "{name}'s files are in use by a running session, so Windows can't replace them. Close all {name} sessions and try again.",
+      "otherCopyStarted": "The new version is installed, but Codeg finds an older {name} on this computer first and still starts that one. The agent's settings show where it is.",
       "nativeJsonMustBeObject": "Native JSON config must be an object",
       "nativeJsonInvalid": "Native JSON config format error: {message}",
       "openCodeConfigUnreadable": "OpenCode's config file has a syntax error. Fix it in the native JSON editor first.",
@@ -1588,6 +1591,25 @@
     "customAgentSkillsDirHint": "Absolute path of this agent's own skills directory, alongside or instead of the shared store. ~ = home; linked skills go here first.",
     "customAgentMcpLabel": "MCP support",
     "customAgentMcpHint": "Injects codeg's MCP companion (delegation, live feedback, task tools) at session start. Turn off if the agent rejects MCP servers and fails to connect.",
+    "clientCapabilitiesTitle": "ACP client capabilities",
+    "clientCapabilitiesHint": "What codeg tells this agent it can do. An agent may hold back what it isn't told. Automatic goes by the agents codeg knows. Changes apply from the next connection.",
+    "clientCapabilityFormLabel": "Form questions",
+    "clientCapabilityFormHint": "The agent's questions come as a form you answer in the chat. Turn on if questions are cancelled before you see them.",
+    "clientCapabilityNoticesLabel": "Notices",
+    "clientCapabilityNoticesHint": "Warnings and retries come as notifications instead of as text in the reply.",
+    "clientCapabilityCompactionLabel": "Compaction progress",
+    "clientCapabilityCompactionHint": "Shows when the agent compacts its context, and the summary it kept.",
+    "clientCapabilityBooleanLabel": "On/off options",
+    "clientCapabilityBooleanHint": "The agent's session options may include switches, not only lists.",
+    "clientCapabilityTokensLabel": "Token usage",
+    "clientCapabilityTokensHint": "Tokens are reported for each model call while the agent works.",
+    "clientCapabilitySuggestionsLabel": "Suggested next message",
+    "clientCapabilitySuggestionsHint": "The agent suggests your next message after each turn. This may cost an extra model request per turn.",
+    "clientCapabilityAuto": "Automatic",
+    "clientCapabilityAutoOn": "Automatic (on)",
+    "clientCapabilityAutoOff": "Automatic (off)",
+    "clientCapabilityOn": "On",
+    "clientCapabilityOff": "Off",
     "customAgentIconNotAnImage": "Pick an image file.",
     "customAgentIconTooLarge": "The icon must be smaller than {limit} KB.",
     "customAgentIconReadFailed": "Could not read that image.",
@@ -2367,16 +2389,15 @@
       "cancel": "Cancel",
       "converted": "Converted to a normal conversation",
       "convertFailed": "Couldn't convert the conversation",
-      "drawerTitle": "Ask conversation",
-      "drawerDescription": "A side conversation asking about this conversation",
+      "collapse": "Collapse panel",
+      "resize": "Drag to resize the conversation panel",
       "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it.",
       "askThis": "Ask about this session…",
       "askThisPlaceholder": "Ask about this session…"
     },
     "checkConversations": {
       "title": "Check conversations",
-      "untitled": "Check",
-      "drawerDescription": "The personal agent's checks of messages in this conversation"
+      "untitled": "Check"
     },
     "conversationCard": {
       "untitledConversation": "Untitled conversation",
@@ -3461,6 +3482,7 @@
           "sessionLoadBusy": "This session is open elsewhere. If another {agent} client (the app, the CLI or an IDE extension) has it, close it there or quit that client, then reload. If you just forked it, reload in about a minute.",
           "sessionLoadProviderMismatch": "{agent} can’t reopen this conversation with the connection in use now, because it ran on another model provider. Pick the connection it ran on in the menu below the text box and reload, or start a new conversation. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} can't reopen this conversation: the permissions it was saved with match none of the modes {agent} offers now, for example because a managed policy has since removed that mode. Set a sandbox mode in {agent}'s settings and reload, or start a new conversation.",
+          "sessionLoadOtherFolder": "{agent} keeps this conversation with the folder it was started in and won’t open it from another one. Open it in that folder, or start a new conversation here. ({detail})",
           "sessionArchived": "The previous session was archived on the {agent} side. Run {command} in a terminal to restore it and reload, or start a new conversation.",
           "turnFailedRefusal": "{agent} refused to continue this turn. This often indicates a backend or gateway error — check the agent's logs.",
           "turnFailedMaxTokens": "{agent} hit the model's output token limit, so its reply was cut off. Send a message to continue, or raise the model's maximum output tokens if this keeps happening.",
@@ -3468,7 +3490,9 @@
           "turnFailedMaxTurnRequests": "{agent} reached the maximum number of allowed requests for this turn.",
           "turnFailedUnknown": "{agent} ended the turn with an unrecognized stop reason.",
           "turnFailedAuthRequired": "{agent} needs you to sign in again before it can run this turn. Sign in from Settings, then send the message again.",
+          "turnFailedAuthRequiredCustom": "{agent} needs you to sign in again before it can run this turn. Codeg can't sign it in for you. On the computer that runs Codeg, sign in with {agent}'s own command or, if it takes an API key, add the key under Settings → Agents → {agent} → Advanced → Environment Variables. Then send the message again.",
           "agentAuthRequired": "{agent} could not start a session: it has no usable credential. Sign in again from Settings → Agents → {agent}, then reopen this conversation.",
+          "agentAuthRequiredCustom": "{agent} could not start a session: it has no usable credential. Codeg can't sign it in for you. On the computer that runs Codeg, sign in with {agent}'s own command or, if it takes an API key, add the key under Settings → Agents → {agent} → Advanced → Environment Variables. Then reopen this conversation.",
           "agentRuntimeOutdated": "{agent} is too old for this version of Codeg. Update it, then reopen this conversation.",
           "workspaceTrustDeclined": "{agent} didn't start: you chose not to trust this folder ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} won't open this folder until you trust it: {path}",
@@ -3482,7 +3506,8 @@
           "turnFailedEmpty": "{agent} ended the turn without producing any response.",
           "turnFailedEmptyProtocol": "{agent} produced output that codeg could not parse — the agent version may not match the protocol.",
           "turnFailedEmptyMetadata": "{agent} sent only status updates this turn (plan / mode / usage) and no reply.",
-          "sourceNotInEffect": "{agent} isn't running on the connection this conversation uses, so nothing was sent."
+          "sourceNotInEffect": "{agent} isn't running on the connection this conversation uses, so nothing was sent.",
+          "noModelListed": "{agent} couldn't load its list of models, so nothing was sent. Check your network and try again in a moment."
         },
         "cursorTrust": {
           "trusted": "{agent} now trusts {path}",
@@ -3627,8 +3652,8 @@
         "setUp": "Set up",
         "trustAskAgain": "Ask again",
         "signInForModels": "Sign in to see the models",
+        "changesAfterTurn": "Changes apply after this turn",
         "lock": {
-          "afterTurn": "Can be changed once this turn ends",
           "modelsLoading": "Loading models…",
           "sessionStart": "Set when the conversation starts",
           "other": "Can't be changed right now"
@@ -11885,7 +11910,10 @@
       "notes": "Notes",
       "handoffPending": "Requirement updated · on its way",
       "staleResult": "Finished on an earlier version of the requirement",
-      "followupText": "Follow-up"
+      "followupText": "Follow-up",
+      "handoff": "Handoff card",
+      "handoffFull": "Full text",
+      "handoffBrief": "Summary"
     },
     "event": {
       "acceptanceEvidence": "Acceptance evidence",
@@ -11931,6 +11959,8 @@
       "pendingSwitch": "A new session starts with the next message ({reason})",
       "reconnected": "Reconnected to the same session",
       "optionsChanged": "Its options changed",
+      "optionsChangedAfterTurn": "Its options changed, from its next turn on",
+      "optionsRefused": "An option could not be changed: {error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": "automatically",
@@ -12304,6 +12334,7 @@
       "execute": "Running a few commands",
       "test": "Running the tests",
       "wait": "Waiting for the result",
+      "background": "Waiting for background tasks",
       "commit": "Committing",
       "plan": "Drafting a plan",
       "compact": "Tidying up the context",
@@ -15213,6 +15244,7 @@
       "updateAvailable": "Update available: {version}",
       "heldBack": "Update to {version} held back",
       "rolledBack": "Rolled back from {from} to {to}",
+      "unusedInstall": "Version {version} is installed too, but Codeg starts {path}, which it finds first. Upgrading here has no effect until you remove or rename that program.",
       "credentialExpiring": "Sign-in expires {at}"
     },
     "retry": "Retry",
@@ -15279,6 +15311,10 @@
       "cantTell": "Codeg can't check this agent's sign-in. If you finished the steps, you can close this window.",
       "checkFailed": "Couldn't check the sign-in: {error}"
     },
+    "ownCommand": {
+      "title": "Sign in with {agent}'s own command",
+      "body": "Codeg can't sign {agent} in for you. Do it in a terminal on the computer that runs Codeg. If {agent} takes an API key, you can add the key under Settings → Agents → {agent} → Advanced → Environment Variables instead."
+    },
     "unknown": {
       "title": "This sign-in can't be shown here",
       "body": "This version of Codeg doesn't know this sign-in method. You can close this window and sign in with the agent's own tools."
@@ -15294,7 +15330,8 @@
       "still_signed_out": "{agent} still says it isn't signed in. Try again.",
       "command_failed": "The sign-in command ended with an error. Try again.",
       "no_sign_in": "Codeg can't sign {agent} in. Sign in with its own tools instead.",
-      "needs_local_browser": "This sign-in needs a browser on the computer Codeg runs on. Sign in to {agent} there."
+      "needs_local_browser": "This sign-in needs a browser on the computer Codeg runs on. Sign in to {agent} there.",
+      "not_installed": "Codeg found no {agent} it can run. Install or update it in the agent settings, then try again."
     },
     "cancelled": {
       "title": "Sign-in cancelled",

@@ -45,6 +45,9 @@ use super::compaction::{self, PreDelivery, Streaks};
 use super::dispatch::{work_words, DispatchConn};
 use super::workdir;
 use super::{DISPATCH_OWNER_LABEL, OWNER_LABEL};
+use crate::acp::connection::is_setter_failure;
+use crate::acp::delegation::types::AgentDelegationDefaults;
+use crate::acp::error::AcpError;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::reply_turn::{ReplySnapshot, ReplyStep};
 use crate::acp::types::TurnCompletionOrigin;
@@ -81,6 +84,10 @@ const RECONCILE_TICK: Duration = Duration::from_secs(30);
 /// How long a turn may look idle before the tick settles it: a prompt sent
 /// into a connection still shaking hands sits in a channel for a moment.
 const IDLE_GRACE: chrono::Duration = chrono::Duration::seconds(3);
+/// How long the agent may take to say whether it took an option.
+const OPTION_ANSWER_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// When a delivery held back by options that wait is tried again.
+const OPTIONS_RETRY: Duration = Duration::from_secs(2);
 /// Recent timeline rows a handoff card quotes.
 const HANDOFF_RECENT_ROWS: u64 = 24;
 /// Open matters a card lists.
@@ -92,6 +99,36 @@ const REPLY_PUSH_GAP: Duration = Duration::from_millis(100);
 const REPLY_CHECKPOINT_EVERY: Duration = Duration::from_secs(2);
 /// How much of a quoted row a delivery repeats.
 const QUOTE_EXCERPT_CHARS: usize = 200;
+
+/// Why the agent refused the note `note_id` steered into its turn, if it did
+/// within the time a refusal takes
+/// ([`crate::acp::feedback::STEER_REFUSAL_WAIT`]).
+async fn steer_refusal(
+    state: &tokio::sync::RwLock<crate::acp::session_state::SessionState>,
+    note_id: &str,
+) -> Option<String> {
+    use crate::acp::feedback::{FeedbackStatus, STEER_REFUSAL_WAIT};
+    const POLL: Duration = Duration::from_millis(25);
+    let deadline = tokio::time::Instant::now() + STEER_REFUSAL_WAIT;
+    loop {
+        {
+            let s = state.read().await;
+            // Gone: the next turn cleared the notes of this one.
+            let note = s.feedback.iter().find(|n| n.id == note_id)?;
+            match note.status {
+                FeedbackStatus::Failed => {
+                    return Some(note.delivery_error.clone().unwrap_or_default())
+                }
+                FeedbackStatus::Delivered => return None,
+                FeedbackStatus::Pending | FeedbackStatus::Sent => {}
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
 
 /// The primary assistant's engine, when this process runs the assistants (it
 /// holds the work-task engine). `None` everywhere else: the page is then
@@ -203,6 +240,42 @@ struct Carried {
     persona: bool,
 }
 
+/// The owner's messages handed to a turn whose agent gives no receipt for them
+/// (Antigravity).
+#[derive(Debug, Clone, Default)]
+struct Steers {
+    /// Those sent, by the note each went as: a refusal can still come.
+    sent: Vec<(String, i32)>,
+    /// Those the agent refused, once for each time.
+    refused: Vec<i32>,
+    /// Those not tried again (too long, refused by an extension, or by the
+    /// agent [`Steers::TRIES`] times): they wait for the turn's end.
+    held: Vec<i32>,
+}
+
+impl Steers {
+    /// How often a message is handed to an agent that refuses it: a permission
+    /// that was up passes, an attachment it cannot read does not.
+    const TRIES: usize = 3;
+
+    fn refuse(&mut self, row: i32) {
+        self.sent.retain(|(_, id)| *id != row);
+        self.refused.push(row);
+        if self.refused.iter().filter(|id| **id == row).count() >= Self::TRIES {
+            self.held.push(row);
+        }
+    }
+}
+
+/// The turn in flight a message of the owner's is handed to.
+struct SteerInto {
+    batch_id: i32,
+    segment_id: i32,
+    conn_id: String,
+    /// Which of its connection's turns it is.
+    turns_completed: u64,
+}
+
 /// The prompt in flight on the personal agent's connection.
 #[derive(Debug, Clone)]
 struct ActiveTurn {
@@ -255,6 +328,8 @@ struct ActiveTurn {
     /// wrote while it ran (folded into it, or left waiting for it to end) —
     /// a `dispatch_wait` under way stops for them.
     owner_writes: u32,
+    /// For a delivery: what was handed to it with no receipt.
+    steers: Steers,
     /// For a delivery: the batches whose ledger entries count as its own —
     /// itself, and those it re-delivers what they carried of.
     ledger_scope: Vec<i32>,
@@ -505,6 +580,10 @@ pub(super) struct EngineState {
     /// The personal agent's live connection, and the segment it belongs to.
     pub(super) connection_id: Option<String>,
     pub(super) connection_segment: Option<i32>,
+    /// The options that connection was opened with or asked for since, by its
+    /// id: where the brain's differ, they are yet to be set on it
+    /// (`set_options`).
+    pub(super) connection_options: Option<(String, AgentDelegationDefaults)>,
     turn: Option<ActiveTurn>,
     /// `connection_id -> seq`: completions at or below are a settled turn's.
     fence: HashMap<String, u64>,
@@ -557,6 +636,11 @@ pub struct PersonalAgentEngine {
     pub(super) state: Mutex<EngineState>,
     /// Serializes deliveries.
     pump_lock: Mutex<()>,
+    /// Serializes setting the brain's options on its connection.
+    options_lock: Mutex<()>,
+    /// Serializes handing the owner's messages to a turn whose agent gives no
+    /// receipt: in the order they were written.
+    steer_lock: Mutex<()>,
     /// Serializes starting queued dispatches.
     pub(super) dispatch_lock: Mutex<()>,
     /// Serializes writing the ask cards (7.3.1): raised once, settled once.
@@ -649,6 +733,7 @@ impl PersonalAgentEngine {
             data_dir,
             state: Mutex::new(EngineState::default()),
             pump_lock: Mutex::new(()),
+            steer_lock: Mutex::new(()),
             dispatch_lock: Mutex::new(()),
             asks_lock: Mutex::new(()),
             card_lock: Mutex::new(()),
@@ -656,6 +741,7 @@ impl PersonalAgentEngine {
             accept_lock: Mutex::new(()),
             handoff_lock: Mutex::new(()),
             check_lock: Mutex::new(()),
+            options_lock: Mutex::new(()),
             watch_lock: Mutex::new(()),
             task_sync_lock: Mutex::new(()),
             task_sync_pending: std::sync::Mutex::new(std::collections::BTreeMap::new()),
@@ -826,6 +912,7 @@ impl PersonalAgentEngine {
             covers_from: Covers::default(),
             waited: Vec::new(),
             owner_writes: 0,
+            steers: Steers::default(),
             ledger_scope: vec![batch_id],
             preempted: false,
             moved: false,
@@ -877,6 +964,7 @@ impl PersonalAgentEngine {
             covers_from: Covers::default(),
             waited: Vec::new(),
             owner_writes: 0,
+            steers: Steers::default(),
             ledger_scope: vec![batch_id],
             preempted: false,
             moved: false,
@@ -1014,6 +1102,9 @@ impl PersonalAgentEngine {
                     // Off the loop: a send can wait on a session resuming.
                     let e = self.clone();
                     tokio::spawn(async move { e.handoff_tick().await });
+                    // As is this: a refusal is waited for.
+                    let e = self.clone();
+                    tokio::spawn(async move { e.steer_tick().await });
                     self.acceptance_tick().await;
                 }
                 _ = reconcile.tick() => {
@@ -1525,6 +1616,25 @@ impl PersonalAgentEngine {
                 terminal,
                 ..
             } => {
+                // A change of its options the agent refused, not the turn that
+                // may run by now. The next delivery clears `last_error`, so the
+                // run log keeps it.
+                if !*terminal && is_setter_failure(code.as_deref()) {
+                    let segment = {
+                        let mut st = self.state.lock().await;
+                        st.last_error = Some(message.clone());
+                        st.connection_segment
+                    };
+                    self.marker(
+                        segment,
+                        "options_refused",
+                        message.clone(),
+                        serde_json::json!({ "error": message }),
+                    )
+                    .await;
+                    self.emit(PersonalAgentChange::Status);
+                    return;
+                }
                 let overflow = compaction::looks_like_context_overflow(message, code.as_deref());
                 {
                     let mut st = self.state.lock().await;
@@ -2676,6 +2786,18 @@ impl PersonalAgentEngine {
             return Ok(());
         }
         let session = self.ensure_session(&row).await?;
+        if session.options_wait {
+            // The agent runs a turn of its own, and takes the options the
+            // owner chose only after it: the messages go out on those.
+            let engine = Arc::downgrade(self);
+            tokio::spawn(async move {
+                tokio::time::sleep(OPTIONS_RETRY).await;
+                if let Some(engine) = engine.upgrade() {
+                    engine.nudge();
+                }
+            });
+            return Ok(());
+        }
 
         if !session.fresh {
             let seg_state = SegmentState::parse(&session.segment.state);
@@ -2742,10 +2864,80 @@ impl PersonalAgentEngine {
         }
     }
 
+    /// The open segment, with a live connection ([`Self::open_session`]) that
+    /// runs on the brain's options as they are now: what changed while a turn
+    /// ran, or while it was being connected, is set on it here.
+    async fn ensure_session(&self, row: &agent_entity::Model) -> Result<Session, String> {
+        let mut session = self.open_session(row).await?;
+        let config = self.agent_row().await.as_ref().and_then(brain_of);
+        if let Some(config) = config.filter(|c| runs_as(&session.segment, c)) {
+            session.options_wait = self
+                .set_options(&session.conn_id, &config.agent_options, None)
+                .await;
+        }
+        Ok(session)
+    }
+
+    /// Set on `conn_id` what `options` differ in from those it runs on —
+    /// `was`, when that is not known. Whether some have to wait: the agent
+    /// takes them between turns only, and one runs. The next delivery asks
+    /// again; one the agent refused is told (`options_refused`) and not asked
+    /// for again.
+    async fn set_options(
+        &self,
+        conn_id: &str,
+        options: &AgentDelegationDefaults,
+        was: Option<&AgentDelegationDefaults>,
+    ) -> bool {
+        let _one = self.options_lock.lock().await;
+        let known = match &self.state.lock().await.connection_options {
+            Some((conn, on)) if conn == conn_id => Some(on.clone()),
+            _ => None,
+        };
+        let Some(mut on) = known.or_else(|| was.cloned()) else {
+            return false;
+        };
+        let mut wait = false;
+        if let Some(mode) = options.mode_id.as_ref() {
+            if on.mode_id.as_ref() != Some(mode) {
+                let asked = self.manager.set_mode_taken(conn_id, mode.clone());
+                match tokio::time::timeout(OPTION_ANSWER_LIMIT, asked).await {
+                    Ok(Ok(true)) => on.mode_id = Some(mode.clone()),
+                    Ok(Ok(false)) => wait = true,
+                    // Gone, or silent: it may be set yet or not, so whatever
+                    // is wanted by the next delivery is asked for then.
+                    Ok(Err(_)) | Err(_) => on.mode_id = None,
+                }
+            }
+        }
+        for (id, value) in &options.config_values {
+            if on.config_values.get(id) == Some(value) {
+                continue;
+            }
+            let asked =
+                self.manager
+                    .set_config_option_once(None, conn_id, id.clone(), value.clone());
+            match tokio::time::timeout(OPTION_ANSWER_LIMIT, asked).await {
+                Ok(Ok(true)) => {
+                    on.config_values.insert(id.clone(), value.clone());
+                }
+                Ok(Ok(false)) => wait = true,
+                Ok(Err(_)) | Err(_) => {
+                    on.config_values.remove(id);
+                }
+            }
+        }
+        let mut st = self.state.lock().await;
+        if st.connection_id.as_deref() == Some(conn_id) {
+            st.connection_options = Some((conn_id.to_string(), on));
+        }
+        wait
+    }
+
     /// The open segment, with a live connection — starting a new segment when
     /// one is due, and resuming the old session after an idle sweep or a
     /// restart.
-    async fn ensure_session(&self, row: &agent_entity::Model) -> Result<Session, String> {
+    async fn open_session(&self, row: &agent_entity::Model) -> Result<Session, String> {
         let config = brain_of(row).ok_or("the personal agent's agent is not readable")?;
         // Its directory made (when it is not there) in a hold of the claim,
         // its row read again in it: an assistant deleted meanwhile — its
@@ -2805,6 +2997,7 @@ impl PersonalAgentEngine {
                     conn_id,
                     folder_id,
                     fresh: false,
+                    options_wait: false,
                 });
             }
             self.drop_connection(&conn_id).await;
@@ -2828,6 +3021,7 @@ impl PersonalAgentEngine {
                             conn_id,
                             folder_id,
                             fresh: false,
+                            options_wait: false,
                         })
                     }
                     Err(e) => {
@@ -3046,6 +3240,7 @@ impl PersonalAgentEngine {
             let mut st = self.state.lock().await;
             st.connection_id = Some(conn_id.clone());
             st.connection_segment = Some(seg.id);
+            st.connection_options = Some((conn_id.clone(), config.agent_options.clone()));
         }
         let seg = svc::get_segment(&self.db.conn, seg.id)
             .await
@@ -3057,6 +3252,7 @@ impl PersonalAgentEngine {
             conn_id,
             folder_id,
             fresh: true,
+            options_wait: false,
         })
     }
 
@@ -3091,6 +3287,10 @@ impl PersonalAgentEngine {
                 snap.as_ref().and_then(|s| s.agent_options.mode_id.clone()),
                 snap.map(|s| s.agent_options.config_values).unwrap_or_default(),
             )
+        };
+        let opened_with = AgentDelegationDefaults {
+            mode_id: mode_id.clone(),
+            config_values: values.clone(),
         };
         let instance = segment_source(seg, agent_type);
         let launch = crate::commands::acp::resolve_for_spawn(
@@ -3133,6 +3333,7 @@ impl PersonalAgentEngine {
         let mut st = self.state.lock().await;
         st.connection_id = Some(conn_id.clone());
         st.connection_segment = Some(seg.id);
+        st.connection_options = Some((conn_id.clone(), opened_with));
         Ok(conn_id)
     }
 
@@ -3220,6 +3421,7 @@ impl PersonalAgentEngine {
                 covers_from: Covers::default(),
                 waited: Vec::new(),
                 owner_writes: 0,
+                steers: Steers::default(),
                 ledger_scope: vec![batch.id],
                 preempted: false,
                 moved: false,
@@ -3423,6 +3625,7 @@ impl PersonalAgentEngine {
                 covers_from: Covers::default(),
                 waited: Vec::new(),
                 owner_writes: 0,
+                steers: Steers::default(),
                 ledger_scope: Vec::new(),
                 preempted: false,
                 moved: false,
@@ -4260,6 +4463,7 @@ impl PersonalAgentEngine {
                 covers_from,
                 waited: Vec::new(),
                 owner_writes: 0,
+                steers: Steers::default(),
                 ledger_scope,
                 preempted: false,
                 moved: false,
@@ -4589,7 +4793,10 @@ impl PersonalAgentEngine {
         self.nudge();
     }
 
-    async fn finish_delivery(&self, turn: ActiveTurn, end: TurnEnd, capture: ReplyCapture) {
+    async fn finish_delivery(&self, mut turn: ActiveTurn, end: TurnEnd, capture: ReplyCapture) {
+        // A message the agent refused is not this turn's to answer.
+        let refused = self.take_back_refused(&turn.conn_id, turn.batch_id, &turn.steers.sent).await;
+        turn.owner_row_ids.retain(|id| !refused.contains(id));
         // The executors' questions it carried, read before its events are
         // settled or put back (7.3.1).
         let asks = self.asks_of_batch(turn.batch_id).await;
@@ -5632,6 +5839,238 @@ impl PersonalAgentEngine {
         if waits_at_limit(&conn_id) {
             return row;
         }
+        {
+            let mut st = self.state.lock().await;
+            match st.turn.as_mut() {
+                // A `dispatch_wait` under way stops for it, folded in or not
+                // (then it waits for the turn to end).
+                Some(t) if t.batch_id == batch_id => t.owner_writes += 1,
+                _ => return row,
+            }
+        }
+        // They asked for another session from the next message on: this is
+        // it, and the turn in flight is the old session's.
+        if self.new_session_asked(segment_id).await {
+            return row;
+        }
+        let into = SteerInto { batch_id, segment_id, conn_id, turns_completed };
+        if self.steers_unreceipted(&into.conn_id).await {
+            // What was refused before and still waits goes in ahead of it. A
+            // question raised while that took its time is not one the owner
+            // wrote past: it stays, and the message waits for it.
+            let asked = self.question_up(&into.conn_id).await;
+            let _one = self.steer_lock.lock().await;
+            if self.steer_waiting(&into, Some((row.id, asked.as_deref()))).await
+                && !self.asks_anew(&into.conn_id, asked.as_deref()).await
+            {
+                let _ = self.steer_row(&row, blocks, &into).await;
+            }
+        } else {
+            let _ = self.steer_row(&row, blocks, &into).await;
+        }
+        match svc::get_row(&self.db.conn, row.id).await.ok().flatten() {
+            Some(m) => svc::to_row(m),
+            None => row,
+        }
+    }
+
+    /// Whether the owner asked for another session (a new one, another agent
+    /// or directory) while `segment_id` was the one running.
+    async fn new_session_asked(&self, segment_id: i32) -> bool {
+        svc::open_segment(&self.db.conn, self.bot().await)
+            .await
+            .ok()
+            .flatten()
+            .filter(|seg| seg.id == segment_id)
+            .and_then(|seg| seg.pending_reason)
+            .is_some_and(|why| {
+                matches!(why, SegmentReason::Switch | SegmentReason::Manual | SegmentReason::Workdir)
+            })
+    }
+
+    /// The question the agent on `conn_id` is asking the owner now.
+    async fn question_up(&self, conn_id: &str) -> Option<String> {
+        let state = self.manager.get_state(conn_id).await?;
+        let s = state.read().await;
+        s.pending_question.as_ref().map(|q| q.question_id.clone())
+    }
+
+    /// Whether the agent on `conn_id` is asking the owner something other than
+    /// the question `asked`.
+    async fn asks_anew(&self, conn_id: &str, asked: Option<&str>) -> bool {
+        self.question_up(conn_id).await.is_some_and(|now| Some(now.as_str()) != asked)
+    }
+
+    /// Whether `conn_id`'s agent takes messages into its turn without saying
+    /// so (Antigravity).
+    async fn steers_unreceipted(&self, conn_id: &str) -> bool {
+        match self.manager.get_state(conn_id).await {
+            Some(s) => s.read().await.native_steering.is_some_and(|n| !n.confirms_on_send()),
+            None => false,
+        }
+    }
+
+    /// Hand the owner's messages still queued to the turn in flight, oldest
+    /// first: those before row `before`, which the owner just wrote (with the
+    /// question that was up then), or — on the engine's own account — all of
+    /// them, as long as nothing speaks against it
+    /// ([`Self::may_steer_waiting`]). Whether the next may follow:
+    /// not once one is refused, unless it is not tried again. With
+    /// `steer_lock` held.
+    async fn steer_waiting(&self, into: &SteerInto, before: Option<(i32, Option<&str>)>) -> bool {
+        let sent = {
+            let st = self.state.lock().await;
+            match st.turn.as_ref().filter(|t| t.batch_id == into.batch_id) {
+                Some(t) => t.steers.sent.clone(),
+                None => return false,
+            }
+        };
+        // Refused since they were taken for folded: queued again.
+        let refused = self.take_back_refused(&into.conn_id, into.batch_id, &sent).await;
+        // As in `fold_into_turn`: not counted while a permission is up.
+        let permission = match self.manager.get_state(&into.conn_id).await {
+            Some(s) => s.read().await.pending_permission.is_some(),
+            None => false,
+        };
+        let held = {
+            let mut st = self.state.lock().await;
+            let Some(t) = st.turn.as_mut().filter(|t| t.batch_id == into.batch_id) else {
+                return false;
+            };
+            t.owner_row_ids.retain(|id| !refused.contains(id));
+            for row in refused {
+                if permission {
+                    t.steers.sent.retain(|(_, id)| *id != row);
+                } else {
+                    t.steers.refuse(row);
+                }
+            }
+            t.steers.held.clone()
+        };
+        let Ok(queued) = svc::queued_owner_rows(&self.db.conn, self.bot().await).await else {
+            return false;
+        };
+        for m in queued {
+            if before.is_some_and(|(b, _)| m.id >= b) || held.contains(&m.id) {
+                continue;
+            }
+            // Before each: the one before it took a moment.
+            let may = match before {
+                Some((_, asked)) => !self.asks_anew(&into.conn_id, asked).await,
+                None => self.may_steer_waiting(into).await,
+            };
+            if !may {
+                return false;
+            }
+            let blocks = matter_svc::row_data(&m)
+                .get("blocks")
+                .and_then(|b| serde_json::from_value::<Vec<PromptInputBlock>>(b.clone()).ok())
+                .unwrap_or_default();
+            if let Err(AcpError::NoActiveTurn | AcpError::Protocol(_)) =
+                self.steer_row(&svc::to_row(m), &blocks, into).await
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether a message that waits may go into the turn with the owner doing
+    /// nothing: not while they are asked something (it would skip their
+    /// question), nor once they asked for another session.
+    async fn may_steer_waiting(&self, into: &SteerInto) -> bool {
+        let Some(state) = self.manager.get_state(&into.conn_id).await else {
+            return false;
+        };
+        let free = {
+            let s = state.read().await;
+            s.turn_in_flight
+                && s.pending_permission.is_none()
+                && s.pending_question.is_none()
+                && s.pending_plan_approval.is_none()
+        };
+        free && !waits_at_limit(&into.conn_id) && !self.new_session_asked(into.segment_id).await
+    }
+
+    /// A turn whose agent gives no receipt can stay open for hours, for its
+    /// background tasks: a message refused at first (a permission was up, a
+    /// stop unwinding) is handed to it again, and one refused late goes back
+    /// to the queue.
+    pub(super) async fn steer_tick(&self) {
+        // A hand-over under way does the same.
+        let Ok(_one) = self.steer_lock.try_lock() else {
+            return;
+        };
+        let (batch_id, segment_id, conn_id) = {
+            let st = self.state.lock().await;
+            match st.turn.as_ref() {
+                Some(t) if t.kind == BatchKind::Delivery && !t.owner_row_ids.is_empty() => {
+                    (t.batch_id, t.segment_id, t.conn_id.clone())
+                }
+                _ => return,
+            }
+        };
+        let turns_completed = match self.manager.get_state(&conn_id).await {
+            Some(s) => {
+                let s = s.read().await;
+                if s.native_steering.is_none_or(|n| n.confirms_on_send()) {
+                    return;
+                }
+                s.turns_completed
+            }
+            None => return,
+        };
+        let into = SteerInto { batch_id, segment_id, conn_id, turns_completed };
+        self.steer_waiting(&into, None).await;
+        // The turn may have ended meanwhile, with a message still claimed for
+        // it that is queued again now: nothing else would send it.
+        self.nudge();
+    }
+
+    /// The rows of `sent` the agent refused after all, put back in the queue:
+    /// nothing of them reached it.
+    async fn take_back_refused(
+        &self,
+        conn_id: &str,
+        batch_id: i32,
+        sent: &[(String, i32)],
+    ) -> Vec<i32> {
+        if sent.is_empty() {
+            return Vec::new();
+        }
+        let Some(state) = self.manager.get_state(conn_id).await else {
+            return Vec::new();
+        };
+        let refused: Vec<i32> = {
+            let s = state.read().await;
+            sent.iter()
+                .filter(|(note, _)| {
+                    s.feedback.iter().any(|f| {
+                        f.id == *note && f.status == crate::acp::feedback::FeedbackStatus::Failed
+                    })
+                })
+                .map(|(_, row)| *row)
+                .collect()
+        };
+        for row in &refused {
+            match matter_svc::settle_steer(&self.db.conn, *row, batch_id, false).await {
+                Ok(moved) => self.emit_moved(moved),
+                Err(e) => tracing::warn!(target: "codeg_lib::personal_agent::engine", "[personal_agent] refused message not put back: {e}"),
+            }
+        }
+        refused
+    }
+
+    /// Hand the owner's queued message `row` to the turn in flight. `Ok` once
+    /// it is that turn's, or another delivery's; refused, it is back in the
+    /// queue.
+    async fn steer_row(
+        &self,
+        row: &TimelineRow,
+        blocks: &[PromptInputBlock],
+        into: &SteerInto,
+    ) -> Result<(), AcpError> {
+        let batch_id = into.batch_id;
         // Claimed for the turn BEFORE it is handed over: should the turn end
         // while the hand-over is under way, its settlement finds the row
         // among its own (answered with it), and no pump finds it queued and
@@ -5643,15 +6082,12 @@ impl PersonalAgentEngine {
             let mut st = self.state.lock().await;
             match st.turn.as_mut() {
                 Some(t) if t.batch_id == batch_id => {
-                    // A `dispatch_wait` under way stops for it, folded in
-                    // or not (then it waits for the turn to end).
-                    t.owner_writes += 1;
                     if t.owner_row_ids.contains(&row.id) {
-                        return row;
+                        return Ok(());
                     }
                     t.owner_row_ids.push(row.id);
                 }
-                _ => return row,
+                _ => return Err(AcpError::NoActiveTurn),
             }
         }
         // Marked as claimed in the same write: until the fold is known to
@@ -5663,7 +6099,7 @@ impl PersonalAgentEngine {
             &self.db.conn,
             row.id,
             batch_id,
-            segment_id,
+            into.segment_id,
         )
         .await;
         if !matches!(claimed, Ok(true)) {
@@ -5676,9 +6112,10 @@ impl PersonalAgentEngine {
                     t.owner_row_ids.remove(at);
                 }
             }
-            return row;
+            return Ok(());
         }
-        match self.hand_to_turn(&row, blocks, &conn_id, turns_completed).await {
+        let handed = self.hand_to_turn(row, blocks, into).await;
+        match &handed {
             Ok(()) => {
                 // It is the running turn's now, marked as folded in for
                 // the page — and a question it answers settles as the turn
@@ -5694,6 +6131,12 @@ impl PersonalAgentEngine {
                     let mut st = self.state.lock().await;
                     if let Some(t) = st.turn.as_mut().filter(|t| t.batch_id == batch_id) {
                         t.owner_row_ids.retain(|id| *id != row.id);
+                        t.steers.sent.retain(|(_, id)| *id != row.id);
+                        match e {
+                            AcpError::NoActiveTurn => {}
+                            AcpError::Protocol(_) => t.steers.refuse(row.id),
+                            _ => t.steers.held.push(row.id),
+                        }
                     }
                 }
                 // Back in the queue, unread — from "answered" too, when the
@@ -5710,17 +6153,15 @@ impl PersonalAgentEngine {
                 }
             }
         }
-        let shown = match svc::get_row(&self.db.conn, row.id).await.ok().flatten() {
-            Some(m) => svc::to_row(m),
-            None => return row,
-        };
-        self.emit_rows(vec![shown.clone()]);
-        shown
+        if let Some(m) = svc::get_row(&self.db.conn, row.id).await.ok().flatten() {
+            self.emit_rows(vec![svc::to_row(m)]);
+        }
+        handed
     }
 
-    /// Hand `row` to the turn in flight on `conn_id`, folded in as steered
-    /// input — and, when the turn is parked on the brain's own question,
-    /// that question skipped: the turn reads nothing else until it is
+    /// Hand `row` to the turn in flight `into`, folded in as steered input —
+    /// and, when the turn is parked on the brain's own question, that
+    /// question skipped: the turn reads nothing else until it is
     /// settled, so the message would otherwise wait on it for ever. Folded
     /// in first, so the agent reads the message with the skip; not taken,
     /// it goes next, after the turn the skip lets end.
@@ -5728,15 +6169,12 @@ impl PersonalAgentEngine {
         &self,
         row: &TimelineRow,
         blocks: &[PromptInputBlock],
-        conn_id: &str,
-        turns_completed: u64,
-    ) -> Result<(), String> {
+        into: &SteerInto,
+    ) -> Result<(), AcpError> {
+        let conn_id = into.conn_id.as_str();
         // The question up when the message came: a later one is not skipped.
-        let pending = match self.manager.get_state(conn_id).await {
-            Some(state) => state.read().await.pending_question.as_ref().map(|q| q.question_id.clone()),
-            None => None,
-        };
-        let folded = self.fold_into_turn(row, blocks, conn_id, turns_completed).await;
+        let pending = self.question_up(conn_id).await;
+        let folded = self.fold_into_turn(row, blocks, into).await;
         if let Some(question_id) = pending {
             let outcome = self
                 .manager
@@ -5752,33 +6190,31 @@ impl PersonalAgentEngine {
         folded
     }
 
-    /// Hand `row` to the turn in flight on `conn_id` as steered input, when
-    /// the agent takes it: its connection reports native steering. Only into
-    /// the connection's turn `turns_completed` names (the one the claim is
-    /// for): once that is over, it is refused.
+    /// Hand `row` to the turn in flight `into` as steered input, when the agent
+    /// takes it: its connection reports native steering. Only into the
+    /// connection's turn `turns_completed` names (the one the claim is for):
+    /// once that is over, it is refused. An agent that gives no receipt
+    /// (Antigravity) is given a moment to refuse it: its turn stays open while
+    /// its background tasks run, so the message cannot wait for the turn's end.
     async fn fold_into_turn(
         &self,
         row: &TimelineRow,
         blocks: &[PromptInputBlock],
-        conn_id: &str,
-        turns_completed: u64,
-    ) -> Result<(), String> {
+        into: &SteerInto,
+    ) -> Result<(), AcpError> {
+        let conn_id = into.conn_id.as_str();
         let state = self
             .manager
             .get_state(conn_id)
             .await
-            .ok_or("the connection is gone")?;
+            .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.to_string()))?;
         let (native, in_flight) = {
             let s = state.read().await;
-            (
-                s.native_steering
-                    .is_some_and(crate::acp::feedback::NativeSteering::confirms_on_send),
-                s.turn_in_flight,
-            )
+            (s.native_steering, s.turn_in_flight)
         };
-        if !native || !in_flight {
-            return Err("the agent does not fold input into a running turn".into());
-        }
+        let Some(native) = native.filter(|_| in_flight) else {
+            return Err(AcpError::FeedbackDisabled);
+        };
         let quote = match row.reply_to {
             Some(id) => self.quote_excerpt(id).await.map(|text| (id, text)),
             None => None,
@@ -5812,18 +6248,37 @@ impl PersonalAgentEngine {
             all.extend(blocks.iter().cloned());
             all
         });
-        self.manager
+        let note = self
+            .manager
             .submit_feedback_for_turn(
                 conn_id,
                 text,
                 more,
-                Some(turns_completed),
+                Some(into.turns_completed),
                 crate::acp::prompt_admission::PromptSource::assistant(),
             )
             .await
-            .and_then(crate::acp::feedback::FeedbackSubmitOutcome::into_item)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .and_then(crate::acp::feedback::FeedbackSubmitOutcome::into_item)?;
+        if native.confirms_on_send() {
+            return Ok(());
+        }
+        // Kept until the turn ends: a refusal later than the wait below still
+        // puts the message back (`take_back_refused`).
+        {
+            let mut st = self.state.lock().await;
+            if let Some(t) = st.turn.as_mut().filter(|t| t.batch_id == into.batch_id) {
+                t.steers.sent.push((note.id.clone(), row.id));
+            }
+        }
+        let Some(why) = steer_refusal(&state, &note.id).await else {
+            return Ok(());
+        };
+        // It takes none while a permission is up: that says nothing of the
+        // message.
+        if state.read().await.pending_permission.is_some() {
+            return Err(AcpError::NoActiveTurn);
+        }
+        Err(AcpError::Protocol(why))
     }
 
     /// Stop the turn in flight, delivery or compaction.
@@ -6292,21 +6747,15 @@ impl PersonalAgentEngine {
                 _ => None,
             }
         };
-        if let Some(conn) = conn {
-            if new.agent_options.mode_id != old.agent_options.mode_id {
-                if let Some(mode) = new.agent_options.mode_id.clone() {
-                    let _ = self.manager.set_mode(&conn, mode).await;
-                }
+        // What the agent takes between turns only is set before the next
+        // delivery (`ensure_session`).
+        let after_turn = match conn {
+            Some(conn) => {
+                self.set_options(&conn, &new.agent_options, Some(&old.agent_options))
+                    .await
             }
-            for (id, value) in &new.agent_options.config_values {
-                if old.agent_options.config_values.get(id) != Some(value) {
-                    let _ = self
-                        .manager
-                        .set_config_option(&conn, id.clone(), value.clone())
-                        .await;
-                }
-            }
-        }
+            None => false,
+        };
         let changed: Vec<serde_json::Value> = new
             .label_snapshot
             .options
@@ -6324,9 +6773,14 @@ impl PersonalAgentEngine {
         self.marker(
             Some(seg.id),
             "options_changed",
-            "Options changed.",
+            if after_turn {
+                "Options changed, from the next turn on."
+            } else {
+                "Options changed."
+            },
             serde_json::json!({
                 "options": changed,
+                "after_turn": after_turn,
                 "mode": if mode_changed { new.label_snapshot.mode.clone() } else { None },
             }),
         )
@@ -6770,6 +7224,9 @@ struct Session {
     folder_id: i32,
     /// The connection is a brand-new session (nothing to compact).
     fresh: bool,
+    /// Options the owner chose wait for a turn of the agent's to end
+    /// (`set_options`).
+    options_wait: bool,
 }
 
 enum CompactionStart {

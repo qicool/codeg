@@ -156,9 +156,20 @@ describe("the version of an agent", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Turn on Gemini CLI" }))
     expect(calls.onEnable).toHaveBeenCalledWith(false)
 
-    // One that isn't there is installed first.
-    rerender(panel({ row: rowOf(GEMINI, state({ type: "not_installed" })) }))
-    expect(screen.queryByRole("switch")).toBeNull()
+    // One that isn't there too: it is offered for as long as it is on.
+    calls.onEnable.mockClear()
+    const missing = { ...state({ type: "not_installed" }), version: null }
+    rerender(panel({ row: rowOf(GEMINI, missing) }))
+    fireEvent.click(screen.getByRole("switch", { name: "Turn on Gemini CLI" }))
+    expect(calls.onEnable).toHaveBeenCalledWith(false)
+
+    // Its install turns it on in the end.
+    const installing: ProgramState = {
+      type: "installing",
+      install: { type: "installing" },
+    }
+    rerender(panel({ row: rowOf(GEMINI, { ...missing, program: installing }) }))
+    expect(screen.getByRole("switch")).toBeDisabled()
   })
 
   it("is raised with one button", () => {
@@ -177,6 +188,30 @@ describe("the version of an agent", () => {
     )
     press("Upgrade to 1.0.0")
     expect(calls.onAct).toHaveBeenCalledWith("update")
+  })
+
+  it("offers no upgrade that would change nothing, and says why", () => {
+    const path = "/Users/me/.gemini/bin/gemini"
+    show({
+      row: rowOf(
+        { ...GEMINI, installed_version: "0.9.0" },
+        {
+          version: "0.9.0",
+          readiness: {
+            ...ready("gemini"),
+            source: { origin: "mine", path },
+            advisories: [{ type: "unused_install", version: "0.9.5", path }],
+          },
+        }
+      ),
+      latest: { version: "1.1.0" },
+    })
+    expect(screen.getByText("Version 0.9.0")).toBeInTheDocument()
+    expect(screen.getByText("Recommended: 1.0.0")).toBeInTheDocument()
+    expect(
+      screen.getByText(/Version 0\.9\.5 is installed too/)
+    ).toHaveTextContent(path)
+    expect(buttons()).toEqual(["Re-detect", "Diagnose", "Uninstall"])
   })
 
   it("changes nothing but its button while it becomes another one", () => {

@@ -22,7 +22,7 @@ use crate::acp::connection::{
 use crate::acp::account_moves::{AccountMoves, MODE_OPTION};
 use crate::acp::agent_mentions::strip_route_separator_from_prompt;
 use crate::acp::delegation::spawner::{BorrowedTurn, LiveContinuation};
-use crate::acp::connect_requests::ConnectRequests;
+use crate::acp::connect_requests::{pick_taken, ConnectRequests, PickAnswer};
 use crate::acp::error::AcpError;
 use crate::acp::feedback::{
     bounded_feedback_batch, FeedbackItem, FeedbackStatus, PendingFeedback,
@@ -1152,6 +1152,19 @@ pub struct SpawnOutcome {
     /// `None` too when it gave no reason, and for a new session, whose start
     /// isn't waited for.
     pub failure: Option<crate::acp::session_state::SessionLastError>,
+}
+
+impl SpawnOutcome {
+    /// The connection, or why it ended before its session opened.
+    pub fn opened(self) -> Result<String, AcpError> {
+        match self.failure {
+            Some(failure) => Err(AcpError::SessionNotOpened {
+                message: crate::acp::stderr_tail::sanitize_diagnostic(&failure.message),
+                code: failure.code,
+            }),
+            None => Ok(self.connection_id),
+        }
+    }
 }
 
 impl Default for ConnectionManager {
@@ -4174,13 +4187,26 @@ impl ConnectionManager {
     }
 
     pub async fn set_mode(&self, conn_id: &str, mode_id: String) -> Result<(), AcpError> {
+        self.ask_mode(conn_id, mode_id).await.map(drop)
+    }
+
+    /// [`Self::set_mode`], and whether it was taken, as
+    /// [`Self::set_config_option_once`] tells it.
+    pub async fn set_mode_taken(&self, conn_id: &str, mode_id: String) -> Result<bool, AcpError> {
+        let answer = self.ask_mode(conn_id, mode_id).await?;
+        Ok(pick_taken(answer).await)
+    }
+
+    async fn ask_mode(&self, conn_id: &str, mode_id: String) -> Result<PickAnswer, AcpError> {
         self.note_picked_mode(conn_id, &mode_id).await;
-        let reply = self.setter_reply(conn_id, None).await;
+        let (tell, answer) = tokio::sync::watch::channel(None);
+        let reply = self.setter_reply(conn_id, None, Some(tell)).await;
         self.cmd_sender(conn_id)
             .await?
             .send(ConnectionCommand::SetMode { mode_id, reply })
             .await
-            .map_err(|_| AcpError::ProcessExited)
+            .map_err(|_| AcpError::ProcessExited)?;
+        Ok(answer)
     }
 
     /// [`Self::set_mode`], then wait for the agent's answer to this request —
@@ -4215,23 +4241,43 @@ impl ConnectionManager {
         config_id: String,
         value_id: String,
     ) -> Result<(), AcpError> {
-        self.set_config_option_once(None, conn_id, config_id, value_id)
+        self.ask_config_option(None, conn_id, config_id, value_id)
             .await
+            .map(drop)
     }
 
     /// [`Self::set_config_option`], once for each `request_id` however often
-    /// it is asked for.
+    /// it is asked for, and whether it was taken: `false` when the agent takes
+    /// it between turns only and one runs, or when the connection ended first.
+    /// Nothing changed then, and the client asks again later. What the agent
+    /// itself refuses is told as an error of the connection.
     pub async fn set_config_option_once(
         &self,
         request_id: Option<String>,
         conn_id: &str,
         config_id: String,
         value_id: String,
-    ) -> Result<(), AcpError> {
+    ) -> Result<bool, AcpError> {
+        let answer = self
+            .ask_config_option(request_id, conn_id, config_id, value_id)
+            .await?;
+        Ok(pick_taken(answer).await)
+    }
+
+    async fn ask_config_option(
+        &self,
+        request_id: Option<String>,
+        conn_id: &str,
+        config_id: String,
+        value_id: String,
+    ) -> Result<PickAnswer, AcpError> {
         if config_id == MODE_OPTION {
             self.note_picked_mode(conn_id, &value_id).await;
         }
-        let reply = self.setter_reply(conn_id, Some(config_id.clone())).await;
+        let (tell, answer) = tokio::sync::watch::channel(None);
+        let reply = self
+            .setter_reply(conn_id, Some(config_id.clone()), Some(tell))
+            .await;
         let commands = self.cmd_sender(conn_id).await?;
         let room = commands
             .reserve()
@@ -4239,29 +4285,38 @@ impl ConnectionManager {
             .map_err(|_| AcpError::ProcessExited)?;
         // Only once there is room: nothing is waited for between this and the
         // pick being sent, so no other ask for it can come in between.
-        if request_id.is_some_and(|id| !self.connect_requests.note_pick(id)) {
-            return Ok(());
+        let first = request_id.and_then(|id| self.connect_requests.note_pick(id, &answer));
+        if let Some(first) = first {
+            return Ok(first);
         }
         room.send(ConnectionCommand::SetConfigOption {
             config_id,
             value_id,
             reply,
         });
-        Ok(())
+        Ok(answer)
     }
 
     /// The reply of a setter nobody waits for. An ACP connection needs none:
     /// its loop tells the clients of a refusal, and the change it broadcasts
     /// is what saves the conversation's selection. A hosted one answers only
-    /// here, so both follow the answer.
-    async fn setter_reply(&self, conn_id: &str, option: Option<String>) -> Option<SetterReply> {
+    /// here, so both follow the answer. `tell` hears then whether it was taken.
+    async fn setter_reply(
+        &self,
+        conn_id: &str,
+        option: Option<String>,
+        tell: Option<tokio::sync::watch::Sender<Option<bool>>>,
+    ) -> Option<SetterReply> {
         hosted::of(conn_id)?;
         let (state, emitter) = self.get_state_and_emitter(conn_id).await?;
         let selection = self.selection.clone();
         let conn_id = conn_id.to_owned();
         let (reply, answered) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            match answered.await {
+            let answered = answered.await;
+            let taken = !matches!(answered, Ok(Ok(SetterOutcome::TurnRuns)) | Err(_));
+            match answered {
+                Ok(Ok(SetterOutcome::TurnRuns)) => {}
                 Ok(Ok(SetterOutcome::Refused { message }) | Err(message)) => {
                     let agent_type = state.read().await.agent_type;
                     let refused = hosted::setter_failed(agent_type, option.as_deref(), &message);
@@ -4270,6 +4325,9 @@ impl ConnectionManager {
                 Ok(Ok(_)) => selection.persist(&conn_id, &state, Some(&emitter)).await,
                 // The connection ended first.
                 Err(_) => {}
+            }
+            if let Some(tell) = tell {
+                let _ = tell.send(Some(taken));
             }
         });
         Some(reply)
@@ -7847,6 +7905,10 @@ impl ConnectionManager {
     /// `declined` (the listener's None path) so its agent proceeds with its own
     /// judgment instead of hanging. The check + insert are atomic under the
     /// registry lock.
+    ///
+    /// All of that is an ACP connection's. A hosted one shows the question as
+    /// a card of its transcript ([`hosted::Hosted::ask`]) and has no entry
+    /// here: dropping the receiver takes the card back.
     pub async fn register_question(
         &self,
         conn_id: &str,
@@ -7857,6 +7919,11 @@ impl ConnectionManager {
         // (None → the listener declines the ask, as for any other None path).
         if crate::acp::question::validate_specs(&questions).is_err() {
             return None;
+        }
+        // A hosted connection keeps what waits for the user in its shell,
+        // which tells the clients and everyone inside Codeg.
+        if let Some(hosted) = hosted::of(conn_id) {
+            return hosted.ask(questions);
         }
         let (state, emitter) = self.get_state_and_emitter(conn_id).await?;
         let question_id = uuid::Uuid::new_v4().to_string();
@@ -8030,8 +8097,8 @@ impl ConnectionManager {
     /// whose took effect (`AlreadyAnswered`) instead of a bare success; one
     /// to a request no longer there is `Withdrawn`. Routing uses the entry's
     /// stored parent connection, so a stale `conn_id` can't misroute; only a
-    /// question the agent of a hosted connection asks itself, which has no
-    /// entry, is answered on `conn_id`.
+    /// question of a hosted connection, which has no entry, is answered on
+    /// `conn_id`.
     pub async fn answer_question_from(
         &self,
         conn_id: &str,
@@ -8091,7 +8158,8 @@ impl ConnectionManager {
     /// canceled (peer-close) or the connection is tearing down. Removes the
     /// one-shot (dropping the sender unblocks the listener with a declined
     /// outcome) and broadcasts `QuestionResolved` so the card clears. No-op if
-    /// the question was already answered / gone.
+    /// the question was already answered / gone, and for a hosted connection's,
+    /// whose card goes with its receiver.
     pub async fn cancel_question(&self, conn_id: &str, question_id: &str) {
         let _ = conn_id;
         let (entry, resolution) = {
@@ -10189,6 +10257,27 @@ mod tests {
         );
     }
 
+    /// A connect that waited for its session to open hears why it did not,
+    /// a credential in it masked.
+    #[test]
+    fn a_spawn_whose_session_did_not_open_says_why() {
+        let spawned = |failure| SpawnOutcome {
+            connection_id: "c1".to_string(),
+            reused: false,
+            failure,
+        };
+        assert_eq!(spawned(None).opened().expect("opened"), "c1");
+        let error = spawned(Some(crate::acp::session_state::SessionLastError {
+            message: "listed no models".to_string(),
+            code: Some("no_model_listed".to_string()),
+            details: None,
+        }))
+        .opened()
+        .expect_err("it ended first");
+        assert_eq!(error.told_code(), Some("no_model_listed"));
+        assert_eq!(error.to_string(), "listed no models");
+    }
+
     /// The Antigravity sign-out ends that agent's connections and nobody
     /// else's. Precision is the point: their processes would write the cleared
     /// credential back on their next refresh, while an unrelated agent's
@@ -10693,6 +10782,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         };
         assert!(hydrate(std::slice::from_ref(&def)).is_empty());
         let agent_type = AgentType::custom("never-answers").unwrap();

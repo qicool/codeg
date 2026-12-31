@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "Ao salvar, o arquivo inteiro é substituído por este texto, inclusive o que as outras configurações gravaram.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "Sugerir a próxima mensagem",
+    "promptSuggestionsHint": "Após cada turno, mostra na caixa de entrada vazia o que você pode dizer em seguida. Consome uma requisição a mais ao modelo a cada vez.",
     "claude": {
       "mainModel": "Modelo principal",
       "reasoningModel": "Modelo de raciocínio (thinking)",
@@ -1424,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "Os arquivos de {name} estão em uso por uma sessão ativa, então o Windows não consegue substituí-los. Feche todas as sessões de {name} e tente novamente.",
+      "otherCopyStarted": "A nova versão está instalada, mas o Codeg encontra primeiro um {name} mais antigo neste computador e continua iniciando esse. As configurações do agente mostram onde ele está.",
       "nativeJsonMustBeObject": "A configuração JSON nativa deve ser um objeto",
       "nativeJsonInvalid": "Erro de formato na configuração JSON nativa: {message}",
       "openCodeConfigUnreadable": "O arquivo de configuração do OpenCode tem um erro de sintaxe. Corrija-o primeiro no editor de JSON nativo.",
@@ -1588,6 +1591,25 @@
     "customAgentSkillsDirHint": "Caminho absoluto do diretório de skills próprio deste agente, além do compartilhado ou no lugar dele. ~ = diretório pessoal; skills vinculadas vão aqui primeiro.",
     "customAgentMcpLabel": "Suporte a MCP",
     "customAgentMcpHint": "Envia o companheiro MCP do codeg ao iniciar a sessão (delegação, feedback ao vivo, ferramentas de tarefas). Desative se o agente rejeitar servidores MCP e não conectar.",
+    "clientCapabilitiesTitle": "Capacidades do cliente ACP",
+    "clientCapabilitiesHint": "O que o codeg informa a este agente que sabe fazer. O agente pode não usar o que não for informado. Automático se baseia nos agentes que o codeg conhece. As alterações valem a partir da próxima conexão.",
+    "clientCapabilityFormLabel": "Perguntas por formulário",
+    "clientCapabilityFormHint": "As perguntas do agente aparecem como um formulário que você responde no chat. Ative se as perguntas forem canceladas antes de você vê-las.",
+    "clientCapabilityNoticesLabel": "Avisos",
+    "clientCapabilityNoticesHint": "Alertas e novas tentativas chegam como notificações, não como texto da resposta.",
+    "clientCapabilityCompactionLabel": "Progresso da compactação",
+    "clientCapabilityCompactionHint": "Mostra quando o agente compacta o contexto e o resumo que ele manteve.",
+    "clientCapabilityBooleanLabel": "Opções de ligar/desligar",
+    "clientCapabilityBooleanHint": "As opções de sessão do agente podem incluir interruptores, não só listas.",
+    "clientCapabilityTokensLabel": "Uso de tokens",
+    "clientCapabilityTokensHint": "Os tokens são informados a cada chamada ao modelo enquanto o agente trabalha.",
+    "clientCapabilitySuggestionsLabel": "Sugestão da próxima mensagem",
+    "clientCapabilitySuggestionsHint": "O agente sugere sua próxima mensagem após cada turno. Isso pode custar uma solicitação extra ao modelo por turno.",
+    "clientCapabilityAuto": "Automático",
+    "clientCapabilityAutoOn": "Automático (ativado)",
+    "clientCapabilityAutoOff": "Automático (desativado)",
+    "clientCapabilityOn": "Ativado",
+    "clientCapabilityOff": "Desativado",
     "customAgentIconNotAnImage": "Selecione um arquivo de imagem.",
     "customAgentIconTooLarge": "O ícone deve ter menos de {limit} KB.",
     "customAgentIconReadFailed": "Não foi possível ler essa imagem.",
@@ -2367,16 +2389,15 @@
       "cancel": "Cancelar",
       "converted": "Convertida em conversa normal",
       "convertFailed": "Não foi possível converter a conversa",
-      "drawerTitle": "Conversa de pergunta",
-      "drawerDescription": "Uma conversa paralela com uma pergunta sobre esta conversa",
+      "collapse": "Recolher painel",
+      "resize": "Arraste para redimensionar o painel de conversa",
       "pendingFirstMessage": "Sua pergunta está aguardando o agente ficar pronto. Faça isso de novo para descartá-la.",
       "askThis": "Perguntar sobre esta sessão…",
       "askThisPlaceholder": "Pergunte sobre esta sessão…"
     },
     "checkConversations": {
       "title": "Conversas de verificação",
-      "untitled": "Verificação",
-      "drawerDescription": "As verificações do agente pessoal sobre mensagens desta conversa"
+      "untitled": "Verificação"
     },
     "conversationCard": {
       "untitledConversation": "Conversa sem título",
@@ -3461,6 +3482,7 @@
           "sessionLoadBusy": "Esta sessão está aberta em outro lugar. Se outro cliente do {agent} (o app, a CLI ou uma extensão de IDE) estiver com ela aberta, feche-a lá ou encerre esse cliente e recarregue. Se você acabou de bifurcá-la, recarregue em cerca de um minuto.",
           "sessionLoadProviderMismatch": "O {agent} não consegue reabrir esta conversa com a conexão atual, porque ela usava outro provedor de modelos. Escolha a conexão que ela usava no menu abaixo do campo de texto e recarregue, ou inicie uma nova conversa. ({detail})",
           "sessionLoadPermissionsMismatch": "O {agent} não consegue reabrir esta conversa: as permissões com que ela foi salva não correspondem a nenhum dos modos que o {agent} oferece agora, por exemplo porque uma política gerenciada removeu esse modo. Defina um modo de sandbox nas configurações do {agent} e recarregue, ou inicie uma nova conversa.",
+          "sessionLoadOtherFolder": "O {agent} vincula esta conversa à pasta em que ela começou e não a abre a partir de outra. Abra-a nessa pasta ou inicie uma nova conversa aqui. ({detail})",
           "sessionArchived": "A sessão anterior foi arquivada pelo {agent}. Execute {command} num terminal para restaurá-la e recarregá-la, ou inicie uma nova conversa.",
           "turnFailedRefusal": "{agent} recusou continuar este turno. Costuma indicar um erro de backend ou gateway. Confira os logs do agente.",
           "turnFailedMaxTokens": "{agent} atingiu o limite de tokens de saída do modelo e a resposta foi cortada. Envie uma mensagem para continuar ou, se isso se repetir, aumente o máximo de tokens de saída do modelo.",
@@ -3468,7 +3490,9 @@
           "turnFailedMaxTurnRequests": "{agent} atingiu o número máximo de solicitações permitidas para este turno.",
           "turnFailedUnknown": "{agent} encerrou o turno com um motivo de parada desconhecido.",
           "turnFailedAuthRequired": "O {agent} precisa que você entre novamente antes de executar este turno. Faça login nas Configurações e envie a mensagem de novo.",
+          "turnFailedAuthRequiredCustom": "O {agent} precisa que você entre novamente antes de executar este turno. O Codeg não pode fazer isso por você. No computador que executa o Codeg, entre com o comando do próprio {agent} ou, se ele aceitar uma chave de API, adicione-a em Definições → Agentes → {agent} → Avançado → Variáveis de ambiente. Depois, envie a mensagem de novo.",
           "agentAuthRequired": "O {agent} não conseguiu iniciar uma sessão: não tem credenciais utilizáveis. Inicia sessão de novo em Definições → Agentes → {agent} e reabre esta conversa.",
+          "agentAuthRequiredCustom": "O {agent} não conseguiu iniciar uma sessão: não tem credenciais utilizáveis. O Codeg não pode entrar por você. No computador que executa o Codeg, entre com o comando do próprio {agent} ou, se ele aceitar uma chave de API, adicione-a em Definições → Agentes → {agent} → Avançado → Variáveis de ambiente. Depois, reabra esta conversa.",
           "agentRuntimeOutdated": "O {agent} é antigo demais para esta versão do Codeg. Atualiza-o e reabre esta conversa.",
           "workspaceTrustDeclined": "{agent} não foi iniciado: você escolheu não confiar nesta pasta ({path}).",
           "cursorWorkspaceTrustRequired": "O {agent} não abre esta pasta enquanto não confiares nela: {path}",
@@ -3482,7 +3506,8 @@
           "turnFailedEmpty": "{agent} encerrou o turno sem produzir nenhuma resposta.",
           "turnFailedEmptyProtocol": "{agent} produziu uma saída que o codeg não conseguiu analisar — a versão do agente pode não corresponder ao protocolo.",
           "turnFailedEmptyMetadata": "{agent} enviou apenas atualizações de status neste turno (plano / modo / uso) e nenhuma resposta.",
-          "sourceNotInEffect": "O {agent} não está usando a conexão desta conversa, então nada foi enviado."
+          "sourceNotInEffect": "O {agent} não está usando a conexão desta conversa, então nada foi enviado.",
+          "noModelListed": "O {agent} não conseguiu carregar a lista de modelos, por isso nada foi enviado. Verifica a tua rede e tenta de novo daqui a pouco."
         },
         "cursorTrust": {
           "trusted": "O {agent} já confia em {path}",
@@ -3627,8 +3652,8 @@
         "setUp": "Configurar",
         "trustAskAgain": "Perguntar de novo",
         "signInForModels": "Entre para ver os modelos",
+        "changesAfterTurn": "Aplica-se após este turno",
         "lock": {
-          "afterTurn": "Poderá ser alterado quando este turno terminar",
           "modelsLoading": "Carregando modelos…",
           "sessionStart": "Definido no início da conversa",
           "other": "Não pode ser alterado agora"
@@ -11885,7 +11910,10 @@
       "notes": "Notas",
       "handoffPending": "Requisito atualizado · a caminho",
       "staleResult": "Concluído com uma versão anterior do requisito",
-      "followupText": "Acompanhamento"
+      "followupText": "Acompanhamento",
+      "handoff": "Cartão de passagem",
+      "handoffFull": "Texto completo",
+      "handoffBrief": "Resumo"
     },
     "event": {
       "acceptanceEvidence": "Evidências da aceitação",
@@ -11931,6 +11959,8 @@
       "pendingSwitch": "Uma nova sessão começa com a próxima mensagem ({reason})",
       "reconnected": "Reconectado à mesma sessão",
       "optionsChanged": "As opções mudaram",
+      "optionsChangedAfterTurn": "As opções mudaram, a partir do próximo turno",
+      "optionsRefused": "Não foi possível mudar uma opção: {error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": " automaticamente",
@@ -12304,6 +12334,7 @@
       "execute": "Executando alguns comandos",
       "test": "Executando os testes",
       "wait": "Aguardando o resultado",
+      "background": "Aguardando tarefas em segundo plano",
       "commit": "Fazendo commit",
       "plan": "Esboçando um plano",
       "compact": "Organizando o contexto",
@@ -15213,6 +15244,7 @@
       "updateAvailable": "Atualização disponível: {version}",
       "heldBack": "Atualização para {version} retida",
       "rolledBack": "Revertido de {from} para {to}",
+      "unusedInstall": "A versão {version} também está instalada, mas o Codeg inicia {path}, que encontra primeiro. Atualizar aqui não terá efeito até você remover ou renomear esse programa.",
       "credentialExpiring": "O login expira em {at}"
     },
     "retry": "Tentar novamente",
@@ -15279,6 +15311,10 @@
       "cantTell": "O Codeg não consegue verificar o login deste agente. Se você concluiu os passos, pode fechar esta janela.",
       "checkFailed": "Não foi possível verificar o login: {error}"
     },
+    "ownCommand": {
+      "title": "Entre com o comando do próprio {agent}",
+      "body": "O Codeg não pode entrar no {agent} por você. Faça isso em um terminal no computador que executa o Codeg. Se o {agent} aceitar uma chave de API, você também pode adicioná-la em Definições → Agentes → {agent} → Avançado → Variáveis de ambiente."
+    },
     "unknown": {
       "title": "Este login não pode ser exibido aqui",
       "body": "Esta versão do Codeg não conhece este método de login. Você pode fechar esta janela e entrar com as ferramentas do próprio agente."
@@ -15294,7 +15330,8 @@
       "still_signed_out": "{agent} ainda aparece sem login. Tente novamente.",
       "command_failed": "O comando de login terminou com um erro. Tente novamente.",
       "no_sign_in": "O Codeg não consegue fazer login no {agent}. Use as ferramentas do próprio agente.",
-      "needs_local_browser": "Este login precisa de um navegador no computador em que o Codeg está em execução. Faça login no {agent} por lá."
+      "needs_local_browser": "Este login precisa de um navegador no computador em que o Codeg está em execução. Faça login no {agent} por lá.",
+      "not_installed": "O Codeg não encontrou uma versão do {agent} que possa executar. Instale-o ou atualize-o nas configurações de agentes e tente novamente."
     },
     "cancelled": {
       "title": "Login cancelado",

@@ -1339,6 +1339,27 @@ describe("user messages — reference resources", () => {
     ])
   })
 
+  // Its card is drawn from the start of its text.
+  it("puts no badge in front of a handoff", () => {
+    const handoff =
+      '<codeg-handoff dispatch="d1" version="1">\nHow to read it.\n</codeg-handoff>'
+    const adapted = adaptLegacyTurn(
+      {
+        id: "u5",
+        role: "user",
+        timestamp: "2026-06-11T00:00:00.000Z",
+        blocks: [
+          { type: "text", text: handoff },
+          { type: "text", text: "https://linux.do/" },
+          { type: "text", text: PAGE_BLOCK },
+        ],
+      },
+      msgText
+    )
+    expect(adapted.content).toHaveLength(2)
+    expect(adapted.content[1]).toEqual({ type: "text", text: handoff })
+  })
+
   // The report this came from: a marked-up screenshot sent on its own read as
   // "Marked-up screenshot" while it was being sent and as the page's address
   // once the conversation was opened again. The bubble says what was sent and
@@ -2908,5 +2929,31 @@ describe("what stays in sight is what the search keeps", () => {
     expect(inSight).toEqual(
       kept.map(({ from_user, body }) => ({ from_user, body }))
     )
+  })
+})
+
+describe("adaptTimelineTurn: a message sent into the running turn", () => {
+  it("streams the last reply only", () => {
+    const thought = (id: string): Item => ({
+      id,
+      turn_id: TURN,
+      status: "completed",
+      type: "reasoning",
+      text: `thought ${id}`,
+    })
+    const streams = (items: Item[]) =>
+      adaptTimelineTurn(view(items, true), CTX)
+        .filter((message) => message.role === "assistant")
+        .map(({ content }) => {
+          const last = content[content.length - 1]
+          return last?.type === "reasoning" && last.isStreaming
+        })
+    // Until something is said to it, the reply above is the one that goes on.
+    expect(streams([thought("r1"), user("u1", "Also the docs")])).toEqual([
+      true,
+    ])
+    expect(
+      streams([thought("r1"), user("u1", "Also the docs"), thought("r2")])
+    ).toEqual([false, true])
   })
 })

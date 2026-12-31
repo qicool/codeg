@@ -339,7 +339,7 @@ describe("AgentSignInDialog", () => {
     render(<Harness instance="pi@work" />)
 
     const view = await screen.findByTestId("terminal-view")
-    expect(view).toHaveAttribute("data-terminal-id", "agent-sign-in-pi@work")
+    expect(view).toHaveAttribute("data-terminal-id", "agent-sign-in-pi:work")
     expect(view).toHaveAttribute("data-attach", "true")
     expect(view).toHaveAttribute("data-spawn", "false")
     expect(view).toHaveAttribute("data-keybar", "false")
@@ -477,6 +477,78 @@ describe("AgentSignInDialog", () => {
     push({ ...flow, failure: "still_signed_out" })
     expect(screen.getByText(/^failed\.still_signed_out /)).toBeInTheDocument()
     expect(screen.queryByText(error)).toBeNull()
+  })
+
+  it("error: names the agent that isn't installed, not the source", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue({
+      instance: "antigravity",
+      phase: "failed",
+      error: "Codeg found no antigravity it can run",
+      failure: "not_installed",
+    })
+    render(<Harness instance="antigravity" name="Follow the terminal" />)
+    const said = await screen.findByText(/^failed\.not_installed /)
+    expect(said).toHaveTextContent("Antigravity")
+    expect(said).not.toHaveTextContent("Follow the terminal")
+    expect(screen.getByRole("button", { name: "tryAgain" })).toBeInTheDocument()
+  })
+
+  // #1610: Codeg knows no command to sign a custom agent in with.
+  describe("a custom agent", () => {
+    const DROID = "custom:factory-droid"
+
+    it("says how to sign in instead of starting one", async () => {
+      const onSucceeded = vi.fn()
+      const onOpenChange = vi.fn()
+      vi.mocked(refreshAgentReadiness).mockResolvedValue([
+        snapshot(DROID, "unknown"),
+      ])
+      const user = userEvent.setup()
+      render(
+        <Harness
+          instance={DROID}
+          onSucceeded={onSucceeded}
+          onOpenChange={onOpenChange}
+        />
+      )
+      expect(screen.getByText(/^ownCommand\.body /)).toBeInTheDocument()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(startAgentSignIn).not.toHaveBeenCalled()
+      expect(screen.queryByRole("button", { name: "tryAgain" })).toBeNull()
+
+      // Whether it is signed in can't be told: the user's word counts.
+      await user.click(screen.getByRole("button", { name: "terminal.done" }))
+      await waitFor(() => expect(onSucceeded).toHaveBeenCalledTimes(1))
+      expect(refreshAgentReadiness).toHaveBeenCalledWith(DROID)
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+      expect(cancelAgentSignIn).not.toHaveBeenCalled()
+    })
+
+    it("stays open when it couldn't be looked at again", async () => {
+      const onSucceeded = vi.fn()
+      vi.mocked(refreshAgentReadiness).mockRejectedValue(new Error("offline"))
+      const user = userEvent.setup()
+      render(<Harness instance={DROID} onSucceeded={onSucceeded} />)
+      await user.click(screen.getByRole("button", { name: "terminal.done" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("offline")
+      expect(onSucceeded).not.toHaveBeenCalled()
+    })
+
+    it("closed before the answer is not signed in", async () => {
+      const onSucceeded = vi.fn()
+      let answer: (snapshots: ReadinessSnapshot[]) => void = () => {}
+      vi.mocked(refreshAgentReadiness).mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve
+        })
+      )
+      const user = userEvent.setup()
+      render(<Harness instance={DROID} onSucceeded={onSucceeded} />)
+      await user.click(screen.getByRole("button", { name: "terminal.done" }))
+      await user.click(screen.getByRole("button", { name: "close" }))
+      await act(async () => answer([snapshot(DROID, "unknown")]))
+      expect(onSucceeded).not.toHaveBeenCalled()
+    })
   })
 
   it("error: a start request that fails shows its message", async () => {

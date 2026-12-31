@@ -67,6 +67,9 @@ const ROUTES: Readonly<Record<string, AcpErrorRoute>> = {
     rawAsDetail: true,
     opensAgentSettings: true,
   },
+  // The agent could not list its models, so the session was closed before a
+  // message was sent. The localized line says it all.
+  no_model_listed: { kind: "session", level: "error", rawAsDetail: false },
   // The answer to the folder's trust question the user was just asked: the
   // composer says what to do next, and nobody needs calling back for it.
   workspace_trust_declined: {
@@ -122,6 +125,7 @@ const SESSION_LOAD_FAILURES: ReadonlySet<string> = new Set([
   "session_busy",
   "provider_mismatch",
   "permissions_mismatch",
+  "session_other_folder",
 ])
 
 export function isSessionLoadFailure(code: string | null): code is string {

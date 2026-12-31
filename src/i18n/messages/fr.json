@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "L’enregistrement remplace tout le fichier par ce texte, y compris ce que les autres réglages y ont écrit.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "Suggérer le prochain message",
+    "promptSuggestionsHint": "Après chaque tour, affiche dans le champ de saisie vide ce que vous pourriez dire ensuite. Consomme à chaque fois une requête de plus au modèle.",
     "claude": {
       "mainModel": "Modèle principal",
       "reasoningModel": "Modèle de raisonnement (thinking)",
@@ -1424,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "Les fichiers de {name} sont utilisés par une session en cours, Windows ne peut donc pas les remplacer. Fermez toutes les sessions {name}, puis réessayez.",
+      "otherCopyStarted": "La nouvelle version est installée, mais Codeg trouve d’abord une version plus ancienne de {name} sur cet ordinateur et continue de la lancer. Les paramètres de l’agent indiquent où elle se trouve.",
       "nativeJsonMustBeObject": "La configuration JSON native doit être un objet",
       "nativeJsonInvalid": "Erreur de format de configuration JSON native : {message}",
       "openCodeConfigUnreadable": "Le fichier de configuration d’OpenCode contient une erreur de syntaxe. Corrigez-la d’abord dans l’éditeur JSON natif.",
@@ -1588,6 +1591,25 @@
     "customAgentSkillsDirHint": "Chemin absolu du répertoire de skills propre à cet agent, en plus du magasin partagé ou à sa place. ~ = répertoire personnel ; les skills liées y vont en premier.",
     "customAgentMcpLabel": "Prise en charge de MCP",
     "customAgentMcpHint": "Transmet le compagnon MCP de codeg au démarrage de la session (délégation, retour en direct, outils de tâches). Désactivez-le si l’agent refuse les serveurs MCP et ne se connecte pas.",
+    "clientCapabilitiesTitle": "Capacités du client ACP",
+    "clientCapabilitiesHint": "Ce que codeg indique à cet agent savoir faire. L’agent peut ne pas utiliser ce qui ne lui est pas indiqué. « Automatique » se base sur les agents que codeg connaît. Les changements s’appliquent à la prochaine connexion.",
+    "clientCapabilityFormLabel": "Questions par formulaire",
+    "clientCapabilityFormHint": "Les questions de l’agent s’affichent sous forme de formulaire auquel vous répondez dans la conversation. Activez-le si les questions sont annulées avant que vous les voyiez.",
+    "clientCapabilityNoticesLabel": "Avis",
+    "clientCapabilityNoticesHint": "Les avertissements et les nouvelles tentatives arrivent sous forme de notifications, et non dans le texte de la réponse.",
+    "clientCapabilityCompactionLabel": "Progression du compactage",
+    "clientCapabilityCompactionHint": "Indique quand l’agent compacte son contexte, et le résumé conservé.",
+    "clientCapabilityBooleanLabel": "Options activé/désactivé",
+    "clientCapabilityBooleanHint": "Les options de session de l’agent peuvent comporter des interrupteurs, et pas seulement des listes.",
+    "clientCapabilityTokensLabel": "Utilisation des tokens",
+    "clientCapabilityTokensHint": "Les tokens sont indiqués pour chaque appel au modèle pendant que l’agent travaille.",
+    "clientCapabilitySuggestionsLabel": "Suggestion du prochain message",
+    "clientCapabilitySuggestionsHint": "L’agent suggère votre prochain message après chaque tour. Cela peut coûter une requête supplémentaire au modèle par tour.",
+    "clientCapabilityAuto": "Automatique",
+    "clientCapabilityAutoOn": "Automatique (activé)",
+    "clientCapabilityAutoOff": "Automatique (désactivé)",
+    "clientCapabilityOn": "Activé",
+    "clientCapabilityOff": "Désactivé",
     "customAgentIconNotAnImage": "Choisissez un fichier image.",
     "customAgentIconTooLarge": "L'icône doit faire moins de {limit} Ko.",
     "customAgentIconReadFailed": "Impossible de lire cette image.",
@@ -2367,16 +2389,15 @@
       "cancel": "Annuler",
       "converted": "Convertie en conversation normale",
       "convertFailed": "Impossible de convertir la conversation",
-      "drawerTitle": "Conversation de question",
-      "drawerDescription": "Une conversation annexe posant une question sur cette conversation",
+      "collapse": "Replier le panneau",
+      "resize": "Faire glisser pour redimensionner le panneau de conversation",
       "pendingFirstMessage": "Votre question attend que l’agent soit prêt. Recommencez pour l’abandonner.",
       "askThis": "Poser une question sur cette session…",
       "askThisPlaceholder": "Poser une question sur cette session…"
     },
     "checkConversations": {
       "title": "Conversations de vérification",
-      "untitled": "Vérification",
-      "drawerDescription": "Les vérifications de l’agent personnel sur des messages de cette conversation"
+      "untitled": "Vérification"
     },
     "conversationCard": {
       "untitledConversation": "Conversation sans titre",
@@ -3461,6 +3482,7 @@
           "sessionLoadBusy": "Cette session est ouverte ailleurs. Si un autre client {agent} (l'application, la CLI ou une extension d'IDE) l'a ouverte, fermez-la là-bas ou quittez ce client, puis rechargez. Si vous venez de la bifurquer, rechargez dans une minute environ.",
           "sessionLoadProviderMismatch": "{agent} ne peut pas rouvrir cette conversation avec la connexion actuelle, car elle utilisait un autre fournisseur de modèles. Choisissez la connexion d’origine dans le menu sous la zone de saisie puis rechargez, ou commencez une nouvelle conversation. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} ne peut pas rouvrir cette conversation : les autorisations avec lesquelles elle a été enregistrée ne correspondent à aucun des modes que {agent} propose maintenant, par exemple parce qu'une stratégie gérée a depuis retiré ce mode. Choisissez un mode de bac à sable dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation.",
+          "sessionLoadOtherFolder": "{agent} lie cette conversation au dossier où elle a commencé et ne l’ouvre pas depuis un autre. Ouvrez-la dans ce dossier ou commencez une nouvelle conversation ici. ({detail})",
           "sessionArchived": "La session précédente a été archivée côté {agent}. Exécutez {command} dans un terminal pour la restaurer et la recharger, ou démarrez une nouvelle conversation.",
           "turnFailedRefusal": "{agent} a refusé de poursuivre ce tour. Cela indique souvent une erreur de backend ou de passerelle. Vérifiez les journaux de l'agent.",
           "turnFailedMaxTokens": "{agent} a atteint la limite de jetons de sortie du modèle et sa réponse a été coupée. Envoyez un message pour continuer ou, si cela se reproduit, augmentez le nombre maximal de jetons de sortie du modèle.",
@@ -3468,7 +3490,9 @@
           "turnFailedMaxTurnRequests": "{agent} a atteint le nombre maximal de requêtes autorisées pour ce tour.",
           "turnFailedUnknown": "{agent} a terminé le tour avec une raison d'arrêt inconnue.",
           "turnFailedAuthRequired": "{agent} a besoin que vous vous reconnectiez avant de pouvoir exécuter ce tour. Connectez-vous depuis les Paramètres, puis renvoyez le message.",
+          "turnFailedAuthRequiredCustom": "{agent} a besoin que vous vous reconnectiez avant de pouvoir exécuter ce tour. Codeg ne peut pas le faire à votre place. Sur l’ordinateur où Codeg s’exécute, connectez-vous avec la commande propre à {agent} ou, s’il accepte une clé API, ajoutez-la dans Paramètres → Agents → {agent} → Avancé → Variables d’environnement. Renvoyez ensuite le message.",
           "agentAuthRequired": "{agent} n'a pas pu démarrer de session : aucun identifiant utilisable. Reconnecte-toi depuis Paramètres → Agents → {agent}, puis rouvre cette conversation.",
+          "agentAuthRequiredCustom": "{agent} n’a pas pu démarrer de session : aucun identifiant utilisable. Codeg ne peut pas se connecter à votre place. Sur l’ordinateur où Codeg s’exécute, connectez-vous avec la commande propre à {agent} ou, s’il accepte une clé API, ajoutez-la dans Paramètres → Agents → {agent} → Avancé → Variables d’environnement. Rouvrez ensuite cette conversation.",
           "agentRuntimeOutdated": "{agent} est trop ancien pour cette version de Codeg. Mets-le à jour, puis rouvre cette conversation.",
           "workspaceTrustDeclined": "{agent} n’a pas démarré : vous avez choisi de ne pas faire confiance à ce dossier ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} n’ouvrira pas ce dossier tant que tu ne lui fais pas confiance : {path}",
@@ -3482,7 +3506,8 @@
           "turnFailedEmpty": "{agent} a terminé le tour sans produire de réponse.",
           "turnFailedEmptyProtocol": "{agent} a produit une sortie que codeg n'a pas pu analyser — la version de l'agent ne correspond peut-être pas au protocole.",
           "turnFailedEmptyMetadata": "{agent} n'a envoyé que des mises à jour d'état ce tour-ci (plan / mode / utilisation) et aucune réponse.",
-          "sourceNotInEffect": "{agent} n'utilise pas la connexion de cette conversation, rien n'a donc été envoyé."
+          "sourceNotInEffect": "{agent} n'utilise pas la connexion de cette conversation, rien n'a donc été envoyé.",
+          "noModelListed": "{agent} n’a pas pu charger sa liste de modèles, rien n’a donc été envoyé. Vérifie ton réseau et réessaie dans un instant."
         },
         "cursorTrust": {
           "trusted": "{agent} fait maintenant confiance à {path}",
@@ -3627,8 +3652,8 @@
         "setUp": "Configurer",
         "trustAskAgain": "Redemander",
         "signInForModels": "Connectez-vous pour voir les modèles",
+        "changesAfterTurn": "Appliqué après ce tour",
         "lock": {
-          "afterTurn": "Modifiable une fois ce tour terminé",
           "modelsLoading": "Chargement des modèles…",
           "sessionStart": "Défini au début de la conversation",
           "other": "Non modifiable pour le moment"
@@ -11885,7 +11910,10 @@
       "notes": "Notes",
       "handoffPending": "Exigence mise à jour · en cours d'envoi",
       "staleResult": "Terminé sur une version antérieure de l'exigence",
-      "followupText": "Relance"
+      "followupText": "Relance",
+      "handoff": "Fiche de passation",
+      "handoffFull": "Texte intégral",
+      "handoffBrief": "Résumé"
     },
     "event": {
       "acceptanceEvidence": "Éléments de la recette",
@@ -11931,6 +11959,8 @@
       "pendingSwitch": "Une nouvelle session commence avec le prochain message ({reason})",
       "reconnected": "Reconnecté à la même session",
       "optionsChanged": "Ses options ont changé",
+      "optionsChangedAfterTurn": "Ses options ont changé, à partir de son prochain tour",
+      "optionsRefused": "Une option n'a pas pu être modifiée : {error}",
       "range": " · {before} % → {after} %",
       "by": {
         "auto": " automatiquement",
@@ -12304,6 +12334,7 @@
       "execute": "Exécute quelques commandes",
       "test": "Lance les tests",
       "wait": "Attend le résultat",
+      "background": "Attend des tâches en arrière-plan",
       "commit": "Fait un commit",
       "plan": "Prépare un plan",
       "compact": "Range son contexte",
@@ -15213,6 +15244,7 @@
       "updateAvailable": "Mise à jour disponible : {version}",
       "heldBack": "Mise à jour vers {version} suspendue",
       "rolledBack": "Retour de {from} à {to}",
+      "unusedInstall": "La version {version} est aussi installée, mais Codeg lance {path}, qu’il trouve en premier. Une mise à niveau ici reste sans effet tant que ce programme n’est pas supprimé ou renommé.",
       "credentialExpiring": "La connexion expire le {at}"
     },
     "retry": "Réessayer",
@@ -15279,6 +15311,10 @@
       "cantTell": "Codeg ne peut pas vérifier la connexion de cet agent. Si vous avez terminé les étapes, vous pouvez fermer cette fenêtre.",
       "checkFailed": "Impossible de vérifier la connexion : {error}"
     },
+    "ownCommand": {
+      "title": "Connectez-vous avec la commande propre à {agent}",
+      "body": "Codeg ne peut pas connecter {agent} à votre place. Faites-le dans un terminal sur l’ordinateur où Codeg s’exécute. Si {agent} accepte une clé API, vous pouvez aussi l’ajouter dans Paramètres → Agents → {agent} → Avancé → Variables d’environnement."
+    },
     "unknown": {
       "title": "Cette connexion ne peut pas être affichée ici",
       "body": "Cette version de Codeg ne connaît pas cette méthode de connexion. Vous pouvez fermer cette fenêtre et vous connecter avec les outils de l’agent."
@@ -15294,7 +15330,8 @@
       "still_signed_out": "{agent} indique toujours ne pas être connecté. Réessayez.",
       "command_failed": "La commande de connexion s’est terminée par une erreur. Réessayez.",
       "no_sign_in": "Codeg ne peut pas connecter {agent}. Connectez-vous avec ses propres outils.",
-      "needs_local_browser": "Cette connexion nécessite un navigateur sur l’ordinateur où Codeg s’exécute. Connectez-vous à {agent} depuis celui-ci."
+      "needs_local_browser": "Cette connexion nécessite un navigateur sur l’ordinateur où Codeg s’exécute. Connectez-vous à {agent} depuis celui-ci.",
+      "not_installed": "Codeg n’a trouvé aucune version de {agent} qu’il puisse exécuter. Installez-le ou mettez-le à jour dans les paramètres des agents, puis réessayez."
     },
     "cancelled": {
       "title": "Connexion annulée",

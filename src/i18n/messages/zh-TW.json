@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "儲存後，整個檔案會換成這裡的內容，其他設定寫進去的也一樣。",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "建議下一則訊息",
+    "promptSuggestionsHint": "每輪結束後，在空的輸入框裡顯示你可能要說的下一句話。每次多用一次模型請求。",
     "claude": {
       "mainModel": "主模型",
       "reasoningModel": "推理模型（thinking）",
@@ -1424,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "{name} 的程式檔案正被執行中的工作階段佔用，Windows 下無法替換。請先關閉所有 {name} 工作階段後重試。",
+      "otherCopyStarted": "新版本已經裝好，但 Codeg 先找到了這台電腦上另一個較舊的 {name}，啟動的仍是它。它的位置見智能體設定。",
       "nativeJsonMustBeObject": "原生 JSON 配置必須是物件",
       "nativeJsonInvalid": "原生 JSON 配置格式錯誤：{message}",
       "openCodeConfigUnreadable": "OpenCode 設定檔有語法錯誤，請先在原生 JSON 編輯器中修正。",
@@ -1588,6 +1591,25 @@
     "customAgentSkillsDirHint": "該智慧體自有技能目錄的絕對路徑，可與共享目錄並存或取代它。~ 即主目錄；連結技能優先放這裡。",
     "customAgentMcpLabel": "MCP 支援",
     "customAgentMcpHint": "工作階段建立時注入 codeg-mcp 伴生行程（委派、即時回饋、任務工具依賴它）。若該智慧體不支援 MCP 導致連線失敗，請關閉。",
+    "clientCapabilitiesTitle": "ACP 用戶端能力",
+    "clientCapabilitiesHint": "codeg 告訴該智慧體自己支援哪些功能，沒告知的功能智慧體可能不會使用。「自動」依 codeg 已了解的智慧體決定。變更在下次連線時生效。",
+    "clientCapabilityFormLabel": "表單提問",
+    "clientCapabilityFormHint": "智慧體的提問以表單形式出現在對話裡，由你作答。如果提問還沒顯示就被取消，請開啟。",
+    "clientCapabilityNoticesLabel": "通知",
+    "clientCapabilityNoticesHint": "警告和重試資訊以通知顯示，而不是混在回覆內文裡。",
+    "clientCapabilityCompactionLabel": "上下文壓縮進度",
+    "clientCapabilityCompactionHint": "顯示智慧體何時壓縮上下文，以及保留下來的摘要。",
+    "clientCapabilityBooleanLabel": "開關型選項",
+    "clientCapabilityBooleanHint": "智慧體的工作階段選項可以包含開關，而不只是清單。",
+    "clientCapabilityTokensLabel": "Token 用量",
+    "clientCapabilityTokensHint": "智慧體工作時，依每次模型呼叫回報 Token 用量。",
+    "clientCapabilitySuggestionsLabel": "建議下一則訊息",
+    "clientCapabilitySuggestionsHint": "每輪結束後，智慧體會建議你的下一則訊息。每輪可能多一次模型請求。",
+    "clientCapabilityAuto": "自動",
+    "clientCapabilityAutoOn": "自動（開啟）",
+    "clientCapabilityAutoOff": "自動（關閉）",
+    "clientCapabilityOn": "開啟",
+    "clientCapabilityOff": "關閉",
     "customAgentIconNotAnImage": "請選擇圖片檔案。",
     "customAgentIconTooLarge": "圖示需小於 {limit} KB。",
     "customAgentIconReadFailed": "無法讀取該圖片。",
@@ -2367,16 +2389,15 @@
       "cancel": "取消",
       "converted": "已轉為一般會話",
       "convertFailed": "轉為一般會話失敗",
-      "drawerTitle": "提問會話",
-      "drawerDescription": "就此會話發起的提問會話",
+      "collapse": "收合面板",
+      "resize": "拖曳以調整對話面板大小",
       "pendingFirstMessage": "問題正等待智慧體就緒後傳送，再操作一次將放棄它。",
       "askThis": "向此會話提問…",
       "askThisPlaceholder": "向此會話提問…"
     },
     "checkConversations": {
       "title": "核查會話",
-      "untitled": "核查",
-      "drawerDescription": "個人助手核查此會話中訊息的過程"
+      "untitled": "核查"
     },
     "conversationCard": {
       "untitledConversation": "未命名會話",
@@ -3461,6 +3482,7 @@
           "sessionLoadBusy": "這個工作階段正在別處開啟。如果是另一個 {agent} 用戶端（桌面應用程式、CLI 或 IDE 擴充功能）開著它，先在那邊關閉它或結束那個用戶端，再重新載入；如果剛從它分叉過，約一分鐘後重新載入即可。",
           "sessionLoadProviderMismatch": "這個工作階段原本用的是另一個模型供應商，{agent} 用現在的接入方式無法重新開啟它。請在輸入框下方的選單裡換回它原本用的接入方式，再重新載入，或者開始新的工作階段。（{detail}）",
           "sessionLoadPermissionsMismatch": "{agent} 無法重新開啟這個工作階段：它儲存時的權限與 {agent} 現在提供的任何模式都對不上（例如管理原則後來移除了該模式）。請在 {agent} 設定裡選定一個沙箱模式後重新載入，或者開始新的工作階段。",
+          "sessionLoadOtherFolder": "{agent} 把這個工作階段綁定在它開始時所在的資料夾，不能在別的資料夾裡開啟。請到原本的資料夾裡開啟它，或者在這裡開始新的工作階段。（{detail}）",
           "sessionArchived": "原會話已在 {agent} 側歸檔，可在終端機執行 {command} 找回歷史後重新載入，或直接開始新會話。",
           "turnFailedRefusal": "{agent} 拒絕繼續此輪回覆，通常代表後端或網關出錯，請檢查代理日誌。",
           "turnFailedMaxTokens": "{agent} 的回覆達到了模型的輸出 Token 上限，因此被截斷。傳送訊息即可繼續；如果反覆發生，請調高該模型的最大輸出 Token 數。",
@@ -3468,7 +3490,9 @@
           "turnFailedMaxTurnRequests": "{agent} 已達到此輪回覆允許的最大請求次數。",
           "turnFailedUnknown": "{agent} 以未知的停止原因結束了此輪回覆。",
           "turnFailedAuthRequired": "{agent} 需要你重新登入後才能執行本輪回覆。請在設定中登入，然後重新傳送這則訊息。",
+          "turnFailedAuthRequiredCustom": "{agent} 需要你重新登入後才能執行本輪回覆。Codeg 不能替它登入，請在執行 Codeg 的電腦上用 {agent} 自己的命令登入；如果它支援 API 金鑰，也可以填到 設定 → 智能體 → {agent} → 進階 → 環境變數。完成後重新傳送這則訊息。",
           "agentAuthRequired": "{agent} 無法建立工作階段：沒有可用的登入憑證。請在 設定 → 智能體 → {agent} 中重新登入，然後重新開啟此對話。",
+          "agentAuthRequiredCustom": "{agent} 無法建立工作階段：沒有可用的登入憑證。Codeg 不能替它登入，請在執行 Codeg 的電腦上用 {agent} 自己的命令登入；如果它支援 API 金鑰，也可以填到 設定 → 智能體 → {agent} → 進階 → 環境變數。完成後重新開啟此對話。",
           "agentRuntimeOutdated": "{agent} 版本過舊，無法搭配目前版本的 Codeg 使用。請更新後重新開啟此對話。",
           "workspaceTrustDeclined": "{agent} 未啟動：你選擇了不信任此資料夾（{path}）。",
           "cursorWorkspaceTrustRequired": "{agent} 不會開啟未受信任的資料夾，請先信任：{path}",
@@ -3482,7 +3506,8 @@
           "turnFailedEmpty": "{agent} 此輪沒有產生任何回覆就結束了。",
           "turnFailedEmptyProtocol": "{agent} 此輪的輸出 codeg 無法解析，可能是代理版本與協定不相符。",
           "turnFailedEmptyMetadata": "{agent} 此輪只收到狀態更新（計畫 / 模式 / 用量），沒有收到任何回覆。",
-          "sourceNotInEffect": "{agent} 實際使用的不是這個對話的接入方式，因此沒有傳送任何訊息。"
+          "sourceNotInEffect": "{agent} 實際使用的不是這個對話的接入方式，因此沒有傳送任何訊息。",
+          "noModelListed": "{agent} 沒能取得模型清單，因此沒有傳送任何訊息。請檢查網路，稍後再試。"
         },
         "cursorTrust": {
           "trusted": "{agent} 已信任 {path}",
@@ -3627,8 +3652,8 @@
         "setUp": "設定精靈",
         "trustAskAgain": "重新詢問",
         "signInForModels": "登入後即可查看模型",
+        "changesAfterTurn": "變更會在這一回合結束後生效",
         "lock": {
-          "afterTurn": "這一回合結束後即可變更",
           "modelsLoading": "正在載入模型…",
           "sessionStart": "在會話開始時決定",
           "other": "目前無法變更"
@@ -11885,7 +11910,10 @@
       "notes": "補充說明",
       "handoffPending": "需求已更新 · 待送達",
       "staleResult": "按舊需求完成",
-      "followupText": "跟進內容"
+      "followupText": "跟進內容",
+      "handoff": "交接卡",
+      "handoffFull": "檢視全文",
+      "handoffBrief": "收合全文"
     },
     "event": {
       "acceptanceEvidence": "驗收依據",
@@ -11931,6 +11959,8 @@
       "pendingSwitch": "下一則訊息起換新工作階段（{reason}）",
       "reconnected": "重新連上了原工作階段",
       "optionsChanged": "選項變了",
+      "optionsChangedAfterTurn": "選項變了，下一回合起生效",
+      "optionsRefused": "有選項沒改成：{error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": "（自動）",
@@ -12304,6 +12334,7 @@
       "execute": "正在跑幾個命令",
       "test": "正在跑測試",
       "wait": "正在等結果",
+      "background": "正在等背景任務",
       "commit": "正在提交",
       "plan": "正在擬計畫",
       "compact": "正在整理上下文",
@@ -15213,6 +15244,7 @@
       "updateAvailable": "有可用的更新：{version}",
       "heldBack": "暫緩更新到 {version}",
       "rolledBack": "已從 {from} 復原到 {to}",
+      "unusedInstall": "還裝有版本 {version}，但 Codeg 先找到並啟動的是 {path}。刪除或重新命名它之後，在這裡升級才會生效。",
       "credentialExpiring": "登入將於 {at} 到期"
     },
     "retry": "重試",
@@ -15279,6 +15311,10 @@
       "cantTell": "Codeg 無法檢查這個智能體的登入狀態。如果你已完成步驟，可以關閉這個視窗。",
       "checkFailed": "無法檢查登入狀態：{error}"
     },
+    "ownCommand": {
+      "title": "用 {agent} 自己的命令登入",
+      "body": "Codeg 不能替 {agent} 登入，請在執行 Codeg 的電腦上開啟終端機完成登入。如果 {agent} 支援 API 金鑰，也可以填到 設定 → 智能體 → {agent} → 進階 → 環境變數。"
+    },
     "unknown": {
       "title": "無法在這裡顯示這種登入方式",
       "body": "這個版本的 Codeg 不認得這種登入方式。你可以關閉這個視窗，改用智能體自己的工具登入。"
@@ -15294,7 +15330,8 @@
       "still_signed_out": "{agent} 仍顯示未登入，請再試一次。",
       "command_failed": "登入命令發生錯誤而結束，請再試一次。",
       "no_sign_in": "Codeg 無法替 {agent} 登入，請用它自己的工具登入。",
-      "needs_local_browser": "此登入需要使用執行 Codeg 的那台電腦上的瀏覽器，請在那台電腦上登入 {agent}。"
+      "needs_local_browser": "此登入需要使用執行 Codeg 的那台電腦上的瀏覽器，請在那台電腦上登入 {agent}。",
+      "not_installed": "Codeg 找不到可用的 {agent}。請先在智能體設定中安裝或更新，然後再試一次。"
     },
     "cancelled": {
       "title": "已取消登入",

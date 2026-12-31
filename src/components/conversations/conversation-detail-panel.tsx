@@ -31,7 +31,10 @@ import {
   type SelectionAskLiveSelectors,
 } from "@/components/message/selection-ask-composer"
 import { formatConversationTitle } from "@/lib/conversation-title"
-import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import {
+  mountedAskRuntimeId,
+  useAskConversationStore,
+} from "@/stores/ask-conversation-store"
 import { switchOfNextMessage } from "@/stores/conversation-source-store"
 import { useConversationStop } from "@/stores/conversation-stops-store"
 import { settleSourceRefusal } from "@/stores/source-refusals-store"
@@ -223,10 +226,7 @@ import {
   type PromptReroute,
   type UserMessageBlock,
 } from "@/lib/types"
-import {
-  lastUserPrompt,
-  type SessionFailureAction,
-} from "@/lib/session-failures"
+import type { SessionFailureAction } from "@/lib/session-failures"
 import { userPromptHistory } from "@/lib/composer-history"
 import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -261,7 +261,6 @@ import {
   projectRuntimeSessionDetails,
   resolveActiveSessionDetailsFromSnapshot,
 } from "./active-session-details"
-import { AskConversationDrawer } from "./ask-conversation-drawer"
 import { ConversationDetailHeader } from "./conversation-detail-header"
 import { SessionDetailsDialog } from "./session-details-dialog"
 import {
@@ -269,7 +268,7 @@ import {
   selectTranscriptItem,
 } from "@/stores/conversation-runtime/selectors"
 import {
-  lastPromptIdOf,
+  retryPromptOf,
   userTurnsOfTimeline,
 } from "@/lib/adapters/timeline-turns"
 
@@ -567,6 +566,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   const [effectiveConversationId] = useState(
     () =>
       remountedViewRuntimeConversationId(tabId) ??
+      mountedAskRuntimeId(conversationId) ??
       conversationId ??
       buildVirtualConversationId(`draft-${tabId}`)
   )
@@ -1198,6 +1198,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     workingDir: workingDirForConnection,
     runtimeConversationId: effectiveConversationId,
     conn,
+    turnRuns,
     connIsForOtherAgent: connIsForOtherAgent || nextAgent !== null,
     usable:
       agentBlockedMessage === null &&
@@ -1583,6 +1584,10 @@ export const ConversationTabView = memo(function ConversationTabView({
         // transcript went blank.
         return
       }
+      // The question can stay mounted in its source conversation's panel
+      // while its workspace tab closes. The panel still needs these turns.
+      if (mountedAskRuntimeId(dbConvIdRef.current) === effectiveConversationId)
+        return
       if (connStatusRef.current === "prompting" && !isViewerRef.current) {
         // Owner, agent still responding — keep the session for deferred cleanup
         // (the background turn_complete handler removes it once done).
@@ -2814,7 +2819,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   /**
    * "Ask about this selection": the selection bubble opens this conversation's
    * own composer kind, holding the selection as a quote and a mention of this
-   * conversation, and sending it opens an ASK CONVERSATION in the side drawer —
+   * conversation, and sending it opens an ASK CONVERSATION in the side panel —
    * a separate conversation rather than another turn here, so a side question
    * neither derails nor pollutes the thread the user is reading. It is linked
    * to this one, listed under its Session Details rather than in the sidebar.
@@ -2838,7 +2843,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     [composerCommands, promptCapabilities]
   )
   const askSource = composerSource.source
-  const openAskDrawer = useAskConversationDrawerStore((s) => s.openNew)
+  const openAskPanel = useAskConversationStore((s) => s.openNew)
   const canAskSelection =
     askFolderId != null &&
     workingDirForConnection != null &&
@@ -2863,7 +2868,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           defaultPath={workingDirForConnection}
           onClose={close}
           onSubmit={(draft, pick) => {
-            const opened = openAskDrawer({
+            const opened = openAskPanel({
               parentConversationId: dbConversationId,
               agentType: pick.agentType,
               agentInstance: pick.agentInstance,
@@ -2872,7 +2877,7 @@ export const ConversationTabView = memo(function ConversationTabView({
               initialSend: { draft, modeId: pick.modeId },
               configValues: pick.configValues,
             })
-            // The drawer still holds another ask's unsent first message:
+            // The panel still holds another ask's unsent first message:
             // keep this one in the bubble rather than dropping either.
             if (opened) close()
             else toast.warning(tAskConversations("pendingFirstMessage"))
@@ -2888,7 +2893,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       askSource,
       composerAgent,
       dbConversationId,
-      openAskDrawer,
+      openAskPanel,
       tAskConversations,
       workingDirForConnection,
     ]
@@ -3092,18 +3097,15 @@ export const ConversationTabView = memo(function ConversationTabView({
           // the detail had no user turn yet, so retry read null and silently
           // did nothing). Persisted detail is the fallback for a conversation
           // whose runtime session was evicted.
-          const sent = lastSentRef.current
-          const lastId = lastPromptIdOf(
+          const prompt = retryPromptOf(
+            selectedAgent,
             selectTimelineView(
               useConversationRuntimeStore.getState(),
               effectiveConversationId
-            )
+            ),
+            lastSentRef.current,
+            detailTurns
           )
-          const prompt =
-            sent && sent.id === lastId
-              ? sent.draft
-              : (lastUserPrompt(loadedUserTurns(effectiveConversationId)) ??
-                lastUserPrompt(detailTurns))
           if (!prompt) {
             // Nothing resendable is a dead end for this action — say so
             // instead of swallowing the click.
@@ -3324,9 +3326,8 @@ export const ConversationTabView = memo(function ConversationTabView({
             // composer is blocked (session/load failure) can still spawn the
             // question elsewhere.
             renderAskComposer={canAskSelection ? renderAskComposer : undefined}
-            // The ask drawer is mounted beside this transcript (below): a
-            // check's conversation opens in it.
-            checksOpenInDrawer
+            // A check opens beside the conversation, like an ask.
+            checksOpenInPanel
             // Fork carries no draft, so — unlike a send — a non-empty queue is
             // not at risk of being jumped and needs no guard here. A turn in
             // flight is still rejected, by the backend, which is the only place
@@ -4392,7 +4393,6 @@ export function ConversationDetailPanel() {
         </ContextMenu>
       </div>
       <TabDragGhost />
-      <AskConversationDrawer />
       {activeSessionSummary && (
         <SessionDetailsDialog
           open={detailsOpen}

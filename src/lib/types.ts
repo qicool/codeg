@@ -3571,8 +3571,9 @@ export interface ActivityRow {
   task?: RowTask
   /** What it asks the owner, answered on the row (7.5). */
   ask?: RowAsk
-  /** A row waiting on the owner: what [Ignore] sends back — the row as it
-   *  stands. Ignored, it is out of every list until it moves on. */
+  /** A row waiting on the owner, or failed work they handed to its
+   *  assistant: what [Ignore] sends back — the row as it stands. Ignored, it
+   *  is out of every list until it moves on. */
   dismiss?: string
 }
 
@@ -6267,7 +6268,12 @@ export type AcpEvent =
       /**
        * Stable backend identifier: `"resource_not_found"`,
        * `"session_unavailable"`, `"session_archived"`, `"session_busy"`,
-       * `"provider_mismatch"`, or `"permissions_mismatch"`.
+       * `"provider_mismatch"`, `"permissions_mismatch"`, or
+       * `"session_other_folder"`.
+       *
+       * `"session_other_folder"` keeps the session: Kimi Code (2.12+) opens it
+       * only in the folder it was made in, which `message`, Kimi's own
+       * sentence, names.
        *
        * `"permissions_mismatch"` keeps the session too: codex-acp (2.16+)
        * reopens a thread with the permissions codex stored for it and refuses

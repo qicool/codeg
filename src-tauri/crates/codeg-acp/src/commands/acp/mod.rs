@@ -168,8 +168,8 @@ pub use self::env::{
     route_of_launch,
 };
 pub(crate) use self::env::{
-    agent_env_keys, as_in_terminal, claude_key_vars, rebind_credentials, resolve_history_store,
-    usage_account_of,
+    agent_env_keys, as_in_terminal, claude_key_vars, make_home, rebind_credentials,
+    resolve_history_store, usage_account_of,
 };
 #[cfg(test)]
 pub(crate) use self::env::{count_resolutions, with_shell};
@@ -194,7 +194,7 @@ pub use self::install_detect::{
     resolve_system_agent_program, resolve_uvx_command, slow_to_answer, system_dir_agent_version,
     system_probed_version, uvx_python_args, verify_agent_installed, QODER_CLI_CMD,
 };
-pub(crate) use self::install_detect::uvx_own_program;
+pub(crate) use self::install_detect::{unused_npm_install, uvx_own_program};
 #[cfg(feature = "tauri-runtime")]
 pub use self::install_detect::{
     __cmd__acp_detect_agent_local_version, __tauri_command_name_acp_detect_agent_local_version,

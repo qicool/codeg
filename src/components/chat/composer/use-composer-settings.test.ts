@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { __resetAgentOptionsCacheForTests } from "@/components/automations/use-agent-options"
 import { useConversationAgents } from "@/components/chat/source-menu/use-conversation-agents"
+import type { PickTaken } from "@/contexts/acp/actions-context"
 import type { UseConnectionReturn } from "@/hooks/use-connection"
 import { getLastAdvertisedCommands } from "@/lib/advertised-commands-store"
 import type {
@@ -148,6 +149,7 @@ const DRAFT: UseComposerSettingsOptions = {
   workingDir: "/repo",
   runtimeConversationId: 5,
   conn: conn(),
+  turnRuns: false,
   connIsForOtherAgent: false,
   usable: true,
   starting: true,
@@ -210,11 +212,11 @@ const report = (instance: string, options?: ConfigOption[]) =>
 
 /** The next option set answers when told to. */
 function slowSet() {
-  let answer: (taken: boolean) => void = () => {}
+  let answer: (taken: PickTaken) => void = () => {}
   setConfigOption.mockImplementationOnce(
-    () => new Promise<boolean>((resolve) => (answer = resolve))
+    () => new Promise<PickTaken>((resolve) => (answer = resolve))
   )
-  return (taken: boolean) => act(async () => answer(taken))
+  return (taken: PickTaken) => act(async () => answer(taken))
 }
 
 beforeEach(() => {
@@ -548,6 +550,15 @@ describe("a pick no session can take yet", () => {
     expect(result.current.holding).toBe(false)
   })
 
+  it("goes along when the draft becomes a conversation", () => {
+    seen()
+    const { result, rerender } = show(DRAFT)
+    act(() => result.current.changeOption("effort", "low"))
+    rerender(CONVERSATION)
+    expect(shown(result)).toMatchObject({ effort: "low" })
+    expect(Object.keys(useHeldPicksStore.getState().picks)).toHaveLength(1)
+  })
+
   it("is kept when the connection went away under it", async () => {
     const { result, rerender } = show({
       ...DRAFT,
@@ -573,6 +584,230 @@ describe("a pick no session can take yet", () => {
     expect(setConfigOption).toHaveBeenCalledTimes(2)
     expect(setConfigOption).toHaveBeenLastCalledWith("effort", "low")
     expect(result.current.holding).toBe(false)
+  })
+})
+
+describe("a pick made during a turn that has to end first", () => {
+  const idleOnly = (id: string): ConfigOption => ({
+    id,
+    name: id,
+    category: "other",
+    apply: "idle_only",
+    value_source: "reported",
+    type: "select",
+    value: "",
+    choices: [],
+  })
+  const at = (status: "prompting" | "connected", model = "gpt-6") => ({
+    ...CONVERSATION,
+    conn: ready(model, "high", { status }),
+    turnRuns: status === "prompting",
+  })
+  const waiting = ({ current }: Shown) =>
+    current.configOptions.filter((o) => o.waiting).map((o) => o.id)
+
+  it("shows at once, and is set at its end, before anything is sent", async () => {
+    report("codex", [idleOnly("model"), idleOnly("effort")])
+    const { result, rerender } = show(at("prompting"))
+    expect(result.current.configOptions.some((o) => o.lock)).toBe(false)
+    act(() => result.current.changeOption("model", "mini"))
+    act(() => result.current.changeOption("effort", "low"))
+    expect(shown(result)).toMatchObject({ model: "mini", effort: "low" })
+    expect(waiting(result)).toEqual(["model", "effort"])
+    expect(setConfigOption).not.toHaveBeenCalled()
+    // The turn goes on: what is written meanwhile isn't kept from it.
+    expect(result.current.holding).toBe(false)
+
+    const answer = slowSet()
+    rerender(at("connected"))
+    expect(setConfigOption).toHaveBeenCalledExactlyOnceWith("model", "mini")
+    expect(result.current.holding).toBe(true)
+    rerender(at("connected", "mini"))
+    await answer(true)
+    expect(setConfigOption).toHaveBeenCalledTimes(2)
+    expect(setConfigOption.mock.lastCall?.slice(0, 2)).toEqual([
+      "effort",
+      "low",
+    ])
+    expect(result.current.holding).toBe(false)
+    expect(waiting(result)).toEqual([])
+  })
+
+  it("is set at once in one that stopped on what it ran on, before a message", async () => {
+    report("codex", [idleOnly("model"), idleOnly("effort")])
+    const { result, rerender } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    expect(setConfigOption).not.toHaveBeenCalled()
+
+    // Still open, but nothing runs in it: a message would go out now.
+    const answer = slowSet()
+    rerender({ ...at("prompting"), turnRuns: false })
+    expect(setConfigOption).toHaveBeenCalledExactlyOnceWith("effort", "low")
+    expect(result.current.holding).toBe(true)
+    expect(waiting(result)).toEqual([])
+    await answer(true)
+    expect(result.current.holding).toBe(false)
+
+    act(() => result.current.changeOption("model", "mini"))
+    expect(setConfigOption).toHaveBeenCalledTimes(2)
+  })
+
+  it("is the conversation's wherever that is open, and set from one place", async () => {
+    report("codex", [idleOnly("model"), idleOnly("effort")])
+    const card = { ...at("prompting"), contextKey: "card-1" }
+    const onCard = show(card)
+    act(() => onCard.result.current.changeOption("model", "mini"))
+    act(() => onCard.result.current.changeOption("effort", "low"))
+    const inTab = show(at("prompting"))
+    expect(shown(inTab.result)).toMatchObject({ model: "mini", effort: "low" })
+    expect(waiting(inTab.result)).toEqual(["model", "effort"])
+
+    // The turn ends for both: one sets them, and no message passes the other.
+    const answer = slowSet()
+    act(() => {
+      onCard.rerender({ ...at("connected"), contextKey: "card-1" })
+      inTab.rerender(at("connected"))
+    })
+    expect(setConfigOption.mock.calls).toEqual([["model", "mini"]])
+    expect(inTab.result.current.holding).toBe(true)
+    await answer(true)
+    expect(setConfigOption.mock.calls).toHaveLength(2)
+    expect(inTab.result.current.holding).toBe(false)
+  })
+
+  it("is set from the next place once the one it was picked in is closed", async () => {
+    report("codex", [idleOnly("effort")])
+    const onCard = show({ ...at("prompting"), contextKey: "card-1" })
+    act(() => onCard.result.current.changeOption("effort", "low"))
+    const inTab = show(at("prompting"))
+    onCard.unmount()
+    await act(async () => inTab.rerender(at("connected")))
+    expect(setConfigOption).toHaveBeenCalledOnce()
+    expect(useHeldPicksStore.getState().picks).toEqual({})
+  })
+
+  it("waits where the session hasn't said yet when it takes changes", async () => {
+    const { result, rerender } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    expect(waiting(result)).toEqual(["effort"])
+    report("codex", [idleOnly("effort")])
+    expect(setConfigOption).not.toHaveBeenCalled()
+    await act(async () => rerender(at("connected")))
+    expect(setConfigOption).toHaveBeenCalledExactlyOnceWith("effort", "low")
+  })
+
+  it("goes out as soon as the session says that it takes it during one", async () => {
+    const { result } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    await act(async () =>
+      report("codex", [{ ...idleOnly("effort"), apply: "live" }])
+    )
+    expect(setConfigOption).toHaveBeenCalledExactlyOnceWith("effort", "low")
+    expect(useHeldPicksStore.getState().picks).toEqual({})
+  })
+
+  it("is kept, and keeps messages back, when another turn began first", async () => {
+    report("codex", [idleOnly("effort")])
+    const { result, rerender } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    const first = slowSet()
+    rerender(at("connected"))
+    await first("later")
+    expect(shown(result)).toMatchObject({ effort: "low" })
+    expect(result.current.holding).toBe(true)
+
+    // That turn shows here now, and ends.
+    rerender(at("prompting"))
+    expect(waiting(result)).toEqual(["effort"])
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(setConfigOption).toHaveBeenCalledOnce()
+    await act(async () => rerender(at("connected")))
+    expect(setConfigOption).toHaveBeenCalledTimes(2)
+    expect(setConfigOption).toHaveBeenLastCalledWith("effort", "low")
+    expect(result.current.holding).toBe(false)
+  })
+
+  it("isn't taken for set by a view opened while it is asked for", async () => {
+    report("codex", [idleOnly("effort")])
+    const before = show(at("prompting"))
+    act(() => before.result.current.changeOption("effort", "low"))
+    const first = slowSet()
+    before.rerender(at("connected"))
+    before.unmount()
+    // Moved to another group: the connection shows the value asked for.
+    const again = slowSet()
+    const asking = {
+      ...CONVERSATION,
+      conn: ready("gpt-6", "low", { optionsUnanswered: true }),
+    }
+    const after = show(asking)
+    expect(setConfigOption).toHaveBeenCalledTimes(2)
+    await first("replaced")
+    expect(after.result.current.holding).toBe(true)
+    await again(true)
+    expect(after.result.current.holding).toBe(false)
+  })
+
+  it("is asked for again when that turn never shows here", async () => {
+    report("codex", [idleOnly("effort")])
+    const { result } = show(at("connected"))
+    const first = slowSet()
+    act(() => result.current.changeOption("effort", "low"))
+    const second = slowSet()
+    await first("later")
+    expect(result.current.holding).toBe(true)
+    await second("later")
+    expect(setConfigOption).toHaveBeenCalledTimes(2)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(setConfigOption).toHaveBeenCalledTimes(3)
+    expect(result.current.holding).toBe(false)
+  })
+
+  it("stays when the conversation goes on with another source meanwhile", async () => {
+    report("codex", [idleOnly("effort")])
+    const { result, rerender } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    const elsewhere = { source: "codex@work" as const, preview: null }
+    rerender({ ...at("prompting"), composerSource: elsewhere })
+    expect(waiting(result)).toEqual(["effort"])
+    await act(async () =>
+      rerender({ ...at("connected"), composerSource: elsewhere })
+    )
+    expect(setConfigOption).toHaveBeenCalledExactlyOnceWith("effort", "low")
+  })
+
+  it("has one place record it while two differ on what the session is set to", async () => {
+    lastRanWith()
+    report("codex", [idleOnly("model")])
+    const inTab = show(at("connected", "mini"))
+    const onCard = show({ ...at("connected"), contextKey: "card-1" })
+    await act(async () => {})
+    const recorded = () =>
+      useConversationSourceStore.getState().sources[5]?.settings?.options?.model
+    expect(recorded()).toBe("mini")
+    // The one left records it from then on.
+    inTab.unmount()
+    await act(async () => {})
+    expect(recorded()).toBe("gpt-6")
+    onCard.unmount()
+  })
+
+  it("leaves nothing to wait for once it is picked back", () => {
+    report("codex", [idleOnly("model"), idleOnly("effort")])
+    const { result } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    act(() => result.current.changeOption("effort", "high"))
+    expect(shown(result)).toMatchObject({ effort: "high" })
+    expect(waiting(result)).toEqual([])
+    expect(useHeldPicksStore.getState().picks).toEqual({})
+  })
+
+  it("is set at once where the agent takes it during one", () => {
+    report("codex", [{ ...idleOnly("effort"), apply: "live" }])
+    const { result } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    expect(setConfigOption).toHaveBeenCalledOnce()
+    expect(useHeldPicksStore.getState().picks).toEqual({})
   })
 })
 

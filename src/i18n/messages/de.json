@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "Beim Speichern ersetzt dieser Text die ganze Datei, auch was die anderen Einstellungen hineingeschrieben haben.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "Nächste Nachricht vorschlagen",
+    "promptSuggestionsHint": "Zeigt nach jeder Runde im leeren Eingabefeld, was du als Nächstes sagen könntest. Kostet jedes Mal eine zusätzliche Modellanfrage.",
     "claude": {
       "mainModel": "Hauptmodell",
       "reasoningModel": "Reasoning-Modell (thinking)",
@@ -1424,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "Die Dateien von {name} werden von einer laufenden Sitzung verwendet, daher kann Windows sie nicht ersetzen. Schließe alle {name}-Sitzungen und versuche es erneut.",
+      "otherCopyStarted": "Die neue Version ist installiert, aber Codeg findet auf diesem Computer zuerst eine ältere Version von {name} und startet weiterhin diese. Wo sie liegt, steht in den Einstellungen des Agenten.",
       "nativeJsonMustBeObject": "Native JSON-Konfiguration muss ein Objekt sein",
       "nativeJsonInvalid": "Formatfehler in nativer JSON-Konfiguration: {message}",
       "openCodeConfigUnreadable": "Die OpenCode-Konfigurationsdatei enthält einen Syntaxfehler. Behebe ihn zuerst im nativen JSON-Editor.",
@@ -1588,6 +1591,25 @@
     "customAgentSkillsDirHint": "Absoluter Pfad des eigenen Skill-Verzeichnisses dieses Agenten, zusätzlich zum geteilten oder statt seiner. ~ = Home; verknüpfte Skills landen zuerst hier.",
     "customAgentMcpLabel": "MCP-Unterstützung",
     "customAgentMcpHint": "Übergibt beim Sitzungsstart den MCP-Begleitprozess von codeg (Delegation, Live-Feedback, Aufgaben-Tools). Ausschalten, wenn der Agent MCP-Server ablehnt und keine Verbindung aufbaut.",
+    "clientCapabilitiesTitle": "ACP-Client-Funktionen",
+    "clientCapabilitiesHint": "Was codeg diesem Agenten als unterstützt meldet. Was nicht gemeldet wird, nutzt der Agent möglicherweise nicht. „Automatisch“ richtet sich nach den Agenten, die codeg kennt. Änderungen gelten ab der nächsten Verbindung.",
+    "clientCapabilityFormLabel": "Formularfragen",
+    "clientCapabilityFormHint": "Fragen des Agenten erscheinen als Formular, das du im Chat beantwortest. Einschalten, wenn Fragen abgebrochen werden, bevor du sie siehst.",
+    "clientCapabilityNoticesLabel": "Hinweise",
+    "clientCapabilityNoticesHint": "Warnungen und Wiederholungsversuche kommen als Benachrichtigung statt als Text in der Antwort.",
+    "clientCapabilityCompactionLabel": "Fortschritt der Komprimierung",
+    "clientCapabilityCompactionHint": "Zeigt, wann der Agent seinen Kontext komprimiert, und die behaltene Zusammenfassung.",
+    "clientCapabilityBooleanLabel": "Ein/Aus-Optionen",
+    "clientCapabilityBooleanHint": "Die Sitzungsoptionen des Agenten dürfen Schalter enthalten, nicht nur Listen.",
+    "clientCapabilityTokensLabel": "Token-Verbrauch",
+    "clientCapabilityTokensHint": "Token werden während der Arbeit für jeden Modellaufruf gemeldet.",
+    "clientCapabilitySuggestionsLabel": "Vorschlag für die nächste Nachricht",
+    "clientCapabilitySuggestionsHint": "Der Agent schlägt nach jeder Runde deine nächste Nachricht vor. Das kann pro Runde eine zusätzliche Modellanfrage kosten.",
+    "clientCapabilityAuto": "Automatisch",
+    "clientCapabilityAutoOn": "Automatisch (ein)",
+    "clientCapabilityAutoOff": "Automatisch (aus)",
+    "clientCapabilityOn": "Ein",
+    "clientCapabilityOff": "Aus",
     "customAgentIconNotAnImage": "Bitte eine Bilddatei auswählen.",
     "customAgentIconTooLarge": "Das Symbol muss kleiner als {limit} KB sein.",
     "customAgentIconReadFailed": "Dieses Bild konnte nicht gelesen werden.",
@@ -2367,16 +2389,15 @@
       "cancel": "Abbrechen",
       "converted": "In eine normale Unterhaltung umgewandelt",
       "convertFailed": "Unterhaltung konnte nicht umgewandelt werden",
-      "drawerTitle": "Fragen-Unterhaltung",
-      "drawerDescription": "Eine Nebenunterhaltung mit einer Frage zu dieser Unterhaltung",
+      "collapse": "Panel einklappen",
+      "resize": "Ziehen, um die Größe des Gesprächsbereichs zu ändern",
       "pendingFirstMessage": "Deine Frage wartet darauf, dass der Agent bereit ist. Wiederhole die Aktion, um sie zu verwerfen.",
       "askThis": "Frage zu dieser Sitzung…",
       "askThisPlaceholder": "Frage zu dieser Sitzung…"
     },
     "checkConversations": {
       "title": "Prüfungsunterhaltungen",
-      "untitled": "Prüfung",
-      "drawerDescription": "Die Prüfungen des persönlichen Agenten zu Nachrichten dieser Unterhaltung"
+      "untitled": "Prüfung"
     },
     "conversationCard": {
       "untitledConversation": "Unbenannte Konversation",
@@ -3461,6 +3482,7 @@
           "sessionLoadBusy": "Diese Sitzung ist an anderer Stelle geöffnet. Hat ein anderer {agent}-Client (App, CLI oder IDE-Erweiterung) sie offen, schließe sie dort oder beende diesen Client und lade dann neu. Hast du sie gerade verzweigt, lade in etwa einer Minute neu.",
           "sessionLoadProviderMismatch": "{agent} kann diese Unterhaltung mit der jetzigen Verbindung nicht wieder öffnen, weil sie über einen anderen Modellanbieter lief. Wähle im Menü unter dem Textfeld die Verbindung, über die sie lief, und lade neu, oder beginne eine neue Unterhaltung. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} kann diese Unterhaltung nicht wieder öffnen: Die Berechtigungen, mit denen sie gespeichert wurde, passen zu keinem Modus, den {agent} jetzt anbietet, etwa weil eine verwaltete Richtlinie diesen Modus inzwischen entfernt hat. Lege in den Einstellungen von {agent} einen Sandbox-Modus fest und lade neu, oder beginne eine neue Unterhaltung.",
+          "sessionLoadOtherFolder": "{agent} bindet diese Unterhaltung an den Ordner, in dem sie begonnen wurde, und öffnet sie nicht aus einem anderen. Öffne sie in diesem Ordner oder beginne hier eine neue Unterhaltung. ({detail})",
           "sessionArchived": "Die vorherige Sitzung wurde auf {agent}-Seite archiviert. Führe {command} im Terminal aus, um sie wiederherzustellen und neu zu laden, oder starte eine neue Unterhaltung.",
           "turnFailedRefusal": "{agent} hat die Fortsetzung dieser Runde abgelehnt. Häufig deutet das auf einen Backend- oder Gateway-Fehler hin. Bitte prüfen Sie die Agent-Logs.",
           "turnFailedMaxTokens": "{agent} hat das Ausgabe-Token-Limit des Modells erreicht, daher wurde die Antwort abgeschnitten. Sende eine Nachricht, um fortzufahren, oder erhöhe die maximalen Ausgabe-Token des Modells, falls das wiederholt passiert.",
@@ -3468,7 +3490,9 @@
           "turnFailedMaxTurnRequests": "{agent} hat die maximale Anzahl zulässiger Anfragen für diese Runde erreicht.",
           "turnFailedUnknown": "{agent} hat die Runde mit einem unbekannten Stoppgrund beendet.",
           "turnFailedAuthRequired": "{agent} benötigt eine erneute Anmeldung, bevor diese Runde ausgeführt werden kann. Melde dich in den Einstellungen an und sende die Nachricht erneut.",
+          "turnFailedAuthRequiredCustom": "{agent} benötigt eine erneute Anmeldung, bevor diese Runde ausgeführt werden kann. Codeg kann das nicht für dich übernehmen. Melde dich auf dem Computer, auf dem Codeg läuft, mit dem eigenen Befehl von {agent} an oder trage, falls unterstützt, einen API-Schlüssel unter Einstellungen → Agenten → {agent} → Erweitert → Umgebungsvariablen ein. Sende danach die Nachricht erneut.",
           "agentAuthRequired": "{agent} konnte keine Sitzung starten: Es sind keine verwendbaren Anmeldedaten vorhanden. Melde dich unter Einstellungen → Agenten → {agent} erneut an und öffne diese Unterhaltung neu.",
+          "agentAuthRequiredCustom": "{agent} konnte keine Sitzung starten: Es sind keine verwendbaren Anmeldedaten vorhanden. Codeg kann die Anmeldung nicht für dich übernehmen. Melde dich auf dem Computer, auf dem Codeg läuft, mit dem eigenen Befehl von {agent} an oder trage, falls unterstützt, einen API-Schlüssel unter Einstellungen → Agenten → {agent} → Erweitert → Umgebungsvariablen ein. Öffne danach diese Unterhaltung neu.",
           "agentRuntimeOutdated": "{agent} ist für diese Version von Codeg zu alt. Aktualisiere es und öffne diese Unterhaltung dann erneut.",
           "workspaceTrustDeclined": "{agent} wurde nicht gestartet: Du hast diesem Ordner nicht vertraut ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} öffnet diesen Ordner erst, wenn du ihm vertraust: {path}",
@@ -3482,7 +3506,8 @@
           "turnFailedEmpty": "{agent} hat die Runde ohne jegliche Antwort beendet.",
           "turnFailedEmptyProtocol": "{agent} hat eine Ausgabe erzeugt, die codeg nicht auswerten konnte — die Agent-Version passt möglicherweise nicht zum Protokoll.",
           "turnFailedEmptyMetadata": "{agent} hat in dieser Runde nur Statusaktualisierungen gesendet (Plan / Modus / Verbrauch) und keine Antwort.",
-          "sourceNotInEffect": "{agent} läuft nicht über die Verbindung dieser Unterhaltung, daher wurde nichts gesendet."
+          "sourceNotInEffect": "{agent} läuft nicht über die Verbindung dieser Unterhaltung, daher wurde nichts gesendet.",
+          "noModelListed": "{agent} konnte seine Modellliste nicht laden, daher wurde nichts gesendet. Prüfe dein Netzwerk und versuche es gleich noch einmal."
         },
         "cursorTrust": {
           "trusted": "{agent} vertraut jetzt {path}",
@@ -3627,8 +3652,8 @@
         "setUp": "Einrichten",
         "trustAskAgain": "Erneut fragen",
         "signInForModels": "Melde dich an, um die Modelle zu sehen",
+        "changesAfterTurn": "Gilt nach dieser Runde",
         "lock": {
-          "afterTurn": "Änderbar, sobald diese Runde beendet ist",
           "modelsLoading": "Modelle werden geladen…",
           "sessionStart": "Wird beim Start der Unterhaltung festgelegt",
           "other": "Kann gerade nicht geändert werden"
@@ -11885,7 +11910,10 @@
       "notes": "Notizen",
       "handoffPending": "Anforderung aktualisiert · unterwegs",
       "staleResult": "Mit einer früheren Version der Anforderung abgeschlossen",
-      "followupText": "Nachtrag"
+      "followupText": "Nachtrag",
+      "handoff": "Übergabekarte",
+      "handoffFull": "Vollständiger Text",
+      "handoffBrief": "Zusammenfassung"
     },
     "event": {
       "acceptanceEvidence": "Belege der Abnahme",
@@ -11931,6 +11959,8 @@
       "pendingSwitch": "Mit der nächsten Nachricht beginnt eine neue Sitzung ({reason})",
       "reconnected": "Wieder mit derselben Sitzung verbunden",
       "optionsChanged": "Seine Optionen haben sich geändert",
+      "optionsChangedAfterTurn": "Seine Optionen haben sich geändert, ab der nächsten Runde",
+      "optionsRefused": "Eine Option ließ sich nicht ändern: {error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": " automatisch",
@@ -12304,6 +12334,7 @@
       "execute": "Führt ein paar Befehle aus",
       "test": "Führt die Tests aus",
       "wait": "Wartet auf das Ergebnis",
+      "background": "Wartet auf Hintergrundaufgaben",
       "commit": "Erstellt einen Commit",
       "plan": "Entwirft einen Plan",
       "compact": "Räumt seinen Kontext auf",
@@ -15213,6 +15244,7 @@
       "updateAvailable": "Update verfügbar: {version}",
       "heldBack": "Update auf {version} zurückgehalten",
       "rolledBack": "Von {from} auf {to} zurückgesetzt",
+      "unusedInstall": "Version {version} ist auch installiert, aber Codeg startet {path}, weil es dieses Programm zuerst findet. Ein Upgrade hier wirkt erst, wenn du es entfernst oder umbenennst.",
       "credentialExpiring": "Anmeldung läuft ab: {at}"
     },
     "retry": "Erneut versuchen",
@@ -15279,6 +15311,10 @@
       "cantTell": "Codeg kann die Anmeldung dieses Agenten nicht prüfen. Wenn du die Schritte abgeschlossen hast, kannst du dieses Fenster schließen.",
       "checkFailed": "Die Anmeldung konnte nicht geprüft werden: {error}"
     },
+    "ownCommand": {
+      "title": "Mit dem eigenen Befehl von {agent} anmelden",
+      "body": "Codeg kann die Anmeldung bei {agent} nicht für dich übernehmen. Melde dich in einem Terminal auf dem Computer an, auf dem Codeg läuft. Falls {agent} einen API-Schlüssel unterstützt, kannst du ihn auch unter Einstellungen → Agenten → {agent} → Erweitert → Umgebungsvariablen eintragen."
+    },
     "unknown": {
       "title": "Diese Anmeldung kann hier nicht angezeigt werden",
       "body": "Diese Version von Codeg kennt diese Anmeldemethode nicht. Du kannst dieses Fenster schließen und dich mit den eigenen Werkzeugen des Agenten anmelden."
@@ -15294,7 +15330,8 @@
       "still_signed_out": "{agent} meldet weiterhin, nicht angemeldet zu sein. Versuche es erneut.",
       "command_failed": "Der Anmeldebefehl wurde mit einem Fehler beendet. Versuche es erneut.",
       "no_sign_in": "Codeg kann {agent} nicht anmelden. Melde dich mit dessen eigenen Werkzeugen an.",
-      "needs_local_browser": "Diese Anmeldung braucht einen Browser auf dem Computer, auf dem Codeg läuft. Melde dich dort bei {agent} an."
+      "needs_local_browser": "Diese Anmeldung braucht einen Browser auf dem Computer, auf dem Codeg läuft. Melde dich dort bei {agent} an.",
+      "not_installed": "Codeg hat kein {agent} gefunden, das es ausführen kann. Installiere oder aktualisiere es in den Agenten-Einstellungen und versuche es erneut."
     },
     "cancelled": {
       "title": "Anmeldung abgebrochen",

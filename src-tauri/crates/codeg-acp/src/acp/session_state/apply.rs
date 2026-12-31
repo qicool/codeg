@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::acp::dialect::dialect_for;
 use crate::acp::feedback::FeedbackStatus;
 use crate::acp::pending_permission::PendingPermissionState;
 use crate::acp::plan_approval::PendingPlanApprovalState;
@@ -210,10 +211,14 @@ impl SessionState {
                 // until the `SelectorsReady` that follows it.
                 self.selectors_settling = true;
                 // One that may use a single provider only is still checked
-                // against it (`AcpDialect::source_refusal`): whoever waits
-                // hears of a refusal instead of being handed a connection
-                // that is about to end.
-                if self.opencode_limit.is_none() && self.launch_provider.is_none() {
+                // against it (`AcpDialect::source_refusal`), and one of an
+                // agent that needs a model for having one
+                // (`AcpDialect::needs_a_model`): whoever waits hears of a
+                // refusal instead of being handed a connection that is about
+                // to end.
+                let needs_a_model = dialect_for(self.agent_type).needs_a_model(self.agent_type);
+                if self.opencode_limit.is_none() && self.launch_provider.is_none() && !needs_a_model
+                {
                     self.tell_session_started();
                 }
             }
@@ -419,6 +424,18 @@ impl SessionState {
                 images,
                 ..
             } => {
+                // The end of a call this turn doesn't have, and nothing that
+                // names it: the late word on an earlier turn's (a command Kimi
+                // Code left in the background), which the item mapper brings to
+                // that turn's card. Anchored here it would be a nameless call
+                // of this turn's, or of none, and cut the reply where
+                // `last_assistant_text` starts reading it.
+                let ends = matches!(status.as_deref(), Some("completed" | "failed"));
+                let says_what = title.is_some() || raw_input.is_some() || meta.is_some();
+                if ends && !says_what && !self.active_tool_calls.contains_key(tool_call_id) {
+                    self.last_activity_at = Utc::now();
+                    return;
+                }
                 self.upsert_tool_call(
                     tool_call_id,
                     None,

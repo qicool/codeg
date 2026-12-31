@@ -818,12 +818,16 @@ pub enum ElicitationFieldKind {
 pub struct ElicitationField {
     /// Separate companion property carrying custom "Other" text when the peer
     /// reads free-text answers outside the main field (MiniMax `<id>__other`,
-    /// Antigravity `q<n>_other`).
+    /// Antigravity and Kimi Code `q<n>_other`, and any form that pairs an
+    /// `other` option with an `<id>_other` text, see [`other_option_fields`]).
     pub other_field_id: Option<String>,
+    /// The main field also says that the answer is in the companion: this value
+    /// is sent there whenever the companion carries text.
+    pub other_option: Option<&'static str>,
     /// Omit a `MultiSelect` main key when only "Other" text was supplied
-    /// (empty option array). Enabled only for Antigravity `q<n>` fields paired
-    /// with a `q<n>_other` companion so MiniMax and all other peers keep
-    /// emitting `[]`.
+    /// (empty option array). Enabled only for Antigravity and Kimi Code
+    /// `q<n>` fields paired with a `q<n>_other` companion so MiniMax and all
+    /// other peers keep emitting `[]`.
     pub omit_empty_multi_select: bool,
     /// Schema property name — the key the accepted content is sent under.
     pub id: String,
@@ -893,8 +897,9 @@ fn is_other_companion(id: &str) -> bool {
 /// agents also forward arbitrary MCP-server forms through this request.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ElicitationPeer {
-    /// Anything without a reading of its own (DeepSeek and Qoder today; any
-    /// future `elicitation.form` speaker). The form is parsed generically.
+    /// Anything without a reading of its own (DeepSeek, Qoder, Factory Droid,
+    /// and every custom agent the user turned form questions on for). The form
+    /// is parsed generically.
     Other,
     /// OpenCode 2, whose question forms pair every select field `<id>` with a
     /// free-text `<id>_custom` companion (see [`is_opencode_custom_companion`]).
@@ -908,9 +913,16 @@ pub enum ElicitationPeer {
     MiniMax,
     /// Antigravity CLI (`agy acp`), whose `ask_question` arrives as flattened
     /// `q<n>` choice fields paired with plain-string `q<n>_other` free-text
-    /// companions (see [`antigravity_other_fields`]). `title` is the question
+    /// companions (see [`numbered_other_fields`]). `title` is the question
     /// and no header is sent; each choice's `const` is its 1-based option id.
     Antigravity,
+    /// Kimi Code (`kimi acp`), whose `AskUserQuestion` arrives as `q<n>` choice
+    /// fields counted from 0, paired from 2.12.0 with plain-string `q<n>_other`
+    /// free-text companions (before, a question took no typed answer). `title`
+    /// is the question's header, or the question when it has none; the
+    /// questions themselves are in the request's `message` alone (see
+    /// [`kimi_questions`]). Each choice's `const` is its label.
+    KimiCode,
 }
 
 /// True when `id` is the free-text companion OpenCode 2 puts beside a select
@@ -990,16 +1002,69 @@ fn antigravity_question_index(id: &str) -> Option<usize> {
     digits.parse::<usize>().ok()
 }
 
-/// `agy acp` pairs each choice question `q<n>` with a plain-string `q<n>_other`
-/// free-text companion. Matched strictly by key shape and schema shape (no
-/// English title/description heuristics) so unrelated `foo_other`, standalone
-/// `q1_other`, plain-text `q1`, and choice-typed `q1_other` stay untouched.
-fn antigravity_other_fields(
+/// A Kimi Code question key (`q0`, `q1`, ...) as its index.
+fn kimi_question_index(id: &str) -> Option<usize> {
+    match id {
+        "q0" => Some(0),
+        id => antigravity_question_index(id),
+    }
+}
+
+/// The questions of a Kimi Code form by field: Kimi joins them with line breaks
+/// into the request's `message`, in the order of the fields
+/// (`questionRequestToElicitationParams` in its `question.ts`, 2.12.0). When
+/// one of several has a line break of its own they can't be told apart, and
+/// each field gets the whole message, numbered as Kimi numbers the questions it
+/// asks one by one. No two fields share a text, by which an answer finds its
+/// field again.
+fn kimi_questions(
+    raw: &Value,
     properties: &BTreeMap<String, ElicitationPropertySchema>,
+) -> BTreeMap<String, String> {
+    let mut ids: Vec<(usize, &String)> = properties
+        .keys()
+        .filter_map(|id| Some((kimi_question_index(id)?, id)))
+        .collect();
+    ids.sort_unstable();
+    let message = raw.get("message").and_then(Value::as_str).unwrap_or_default();
+    if message.trim().is_empty() {
+        return BTreeMap::new();
+    }
+    let lines: Vec<&str> = message.split('\n').collect();
+    let told_apart: std::collections::HashSet<&str> = lines
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let one_each = lines.len() == ids.len() && told_apart.len() == ids.len();
+    let count = ids.len();
+    ids.into_iter()
+        .enumerate()
+        .map(|(at, (_, id))| {
+            let text = if count == 1 {
+                message.to_string()
+            } else if one_each {
+                lines[at].to_string()
+            } else {
+                format!("({}/{count}) {message}", at + 1)
+            };
+            (id.clone(), text)
+        })
+        .collect()
+}
+
+/// `agy acp` and Kimi Code pair each choice question `q<n>` (a key `index_of`
+/// reads) with a plain-string `q<n>_other` free-text companion. Matched
+/// strictly by key shape and schema shape (no English title/description
+/// heuristics) so unrelated `foo_other`, standalone `q1_other`, plain-text `q1`,
+/// and choice-typed `q1_other` stay untouched.
+fn numbered_other_fields(
+    properties: &BTreeMap<String, ElicitationPropertySchema>,
+    index_of: fn(&str) -> Option<usize>,
 ) -> BTreeMap<String, String> {
     let mut result = BTreeMap::new();
     for (id, property) in properties {
-        if antigravity_question_index(id).is_none() {
+        if index_of(id).is_none() {
             continue;
         }
         let is_choice = match property {
@@ -1020,6 +1085,44 @@ fn antigravity_other_fields(
                 && other.one_of.is_none()
                 && other.enum_values.is_none()
             {
+                result.insert(id.clone(), candidate);
+            }
+        }
+    }
+    result
+}
+
+/// The value of a form's own "my answer is not listed" option.
+const OTHER_OPTION_VALUE: &str = "other";
+
+/// Choice fields that offer their own `other` option and put the text typed for
+/// it in a plain-string `<id>_other` beside them, as field → companion.
+///
+/// Factory Droid's `AskUser` form (`droid` 1.17.0):
+/// `question_<n>` with `{"const": "other", "title": "Other answer"}` last, and
+/// `question_<n>_other`. It reads a typed answer only from the pair (`"other"`
+/// in the main field, the text in the companion) and takes any other value as
+/// the question being cancelled. The form says all of that by itself, so this
+/// is read off its shape and not off who sent it.
+///
+/// The card has an "Other" of its own on every question: the option and the
+/// companion are left out of it, and written by [`build_elicitation_response`].
+fn other_option_fields(
+    properties: &BTreeMap<String, ElicitationPropertySchema>,
+) -> BTreeMap<String, String> {
+    let mut result = BTreeMap::new();
+    for (id, property) in properties {
+        let choices = match property {
+            ElicitationPropertySchema::String(s) => string_prop_choices(s),
+            ElicitationPropertySchema::Array(a) => multi_select_choices(&a.items),
+            _ => continue,
+        };
+        if !choices.iter().any(|c| c.value == OTHER_OPTION_VALUE) {
+            continue;
+        }
+        let candidate = format!("{id}_other");
+        if let Some(ElicitationPropertySchema::String(other)) = properties.get(&candidate) {
+            if string_prop_choices(other).is_empty() {
                 result.insert(id.clone(), candidate);
             }
         }
@@ -1175,7 +1278,7 @@ fn decline_approval_option() -> ElicitationApprovalOption {
 ///
 /// For a sole rendered generic question without property prose, the trimmed,
 /// bounded request `message` supplies the question before the title/id fallback.
-/// MiniMax and Antigravity retain their own orientation rules.
+/// MiniMax, Antigravity and Kimi Code retain their own orientation rules.
 fn parse_form_questions(
     form: &agent_client_protocol::schema::v1::ElicitationFormMode,
     raw: &Value,
@@ -1187,8 +1290,22 @@ fn parse_form_questions(
     } else {
         BTreeMap::new()
     };
-    let antigravity_companions = if peer == ElicitationPeer::Antigravity {
-        antigravity_other_fields(&form.requested_schema.properties)
+    let numbered_companions = match peer {
+        ElicitationPeer::Antigravity => {
+            numbered_other_fields(&form.requested_schema.properties, antigravity_question_index)
+        }
+        ElicitationPeer::KimiCode => {
+            numbered_other_fields(&form.requested_schema.properties, kimi_question_index)
+        }
+        _ => BTreeMap::new(),
+    };
+    let kimi_questions = if peer == ElicitationPeer::KimiCode {
+        kimi_questions(raw, &form.requested_schema.properties)
+    } else {
+        BTreeMap::new()
+    };
+    let other_option_companions = if peer == ElicitationPeer::Other {
+        other_option_fields(&form.requested_schema.properties)
     } else {
         BTreeMap::new()
     };
@@ -1225,7 +1342,10 @@ fn parse_form_questions(
         // does not trigger a false truncation warning.
         if (peer != ElicitationPeer::MiniMax && is_other_companion(id))
             || minimax_companions.values().any(|companion| companion == id)
-            || antigravity_companions
+            || numbered_companions
+                .values()
+                .any(|companion| companion == id)
+            || other_option_companions
                 .values()
                 .any(|companion| companion == id)
             || is_custom_answer_property(raw, id)
@@ -1304,12 +1424,18 @@ fn parse_form_questions(
         let title_is_question_without_header =
             matches!(peer, ElicitationPeer::MiniMax | ElicitationPeer::Antigravity);
         let no_header = None;
+        let kimi_question = kimi_questions.get(id).cloned();
         let (question_text, header_text) = if title_is_question_without_header {
             (&title, &no_header)
+        } else if kimi_question.is_some() {
+            // A title that only repeats the question is no header.
+            let header = if kimi_question == title { &no_header } else { &title };
+            (&kimi_question, header)
         } else {
             (&description, &title)
         };
         if !title_is_question_without_header
+            && kimi_question.is_none()
             && description.as_deref().is_none_or(|d| d.trim().is_empty())
         {
             // Defer until companion/unsupported fields have been skipped and
@@ -1328,12 +1454,17 @@ fn parse_form_questions(
                     .filter(|s| !s.is_empty())
             })
             .unwrap_or(id.as_str());
+        let other_option_companion = other_option_companions.get(id);
         // Dedup + clamp option labels exactly like the grok bridge, keeping
         // the label→value map for the response rebuild.
         let mut options = Vec::with_capacity(choices.len().min(max_options));
         let mut value_by_label = std::collections::HashMap::new();
         let mut seen = std::collections::HashSet::new();
         for c in &choices {
+            // The card's own "Other" stands in for it.
+            if other_option_companion.is_some() && c.value == OTHER_OPTION_VALUE {
+                continue;
+            }
             let label = c.label.trim();
             if label.is_empty() || seen.contains(label) {
                 continue;
@@ -1369,15 +1500,21 @@ fn parse_form_questions(
             multi_select,
             options,
             is_secret: false,
-            allow_other: true,
+            // Kimi before 2.12.0 takes a listed answer alone, and reads a
+            // typed one as no answer.
+            allow_other: peer != ElicitationPeer::KimiCode
+                || kimi_question_index(id).is_none()
+                || numbered_companions.contains_key(id),
         });
-        let antigravity_other = antigravity_companions.get(id);
+        let numbered_other = numbered_companions.get(id);
         fields.push(ElicitationField {
             other_field_id: minimax_companions
                 .get(id)
-                .or(antigravity_other)
+                .or(numbered_other)
+                .or(other_option_companion)
                 .cloned(),
-            omit_empty_multi_select: antigravity_other.is_some(),
+            other_option: other_option_companion.map(|_| OTHER_OPTION_VALUE),
+            omit_empty_multi_select: numbered_other.is_some(),
             id: id.clone(),
             kind,
             value_by_label,
@@ -1431,8 +1568,10 @@ fn parse_bool_answer(v: &str) -> Option<bool> {
 /// [`ElicitationField::other_field_id`] sends its chosen options under the main
 /// id and the user's own text under the companion. For multi-select fields,
 /// empty option arrays are still written as `[]` unless
-/// [`ElicitationField::omit_empty_multi_select`] is set (Antigravity `q<n>`
-/// fields paired with `q<n>_other`).
+/// [`ElicitationField::omit_empty_multi_select`] is set (Antigravity and Kimi
+/// Code `q<n>` fields paired with `q<n>_other`). A field with
+/// [`ElicitationField::other_option`] names that option beside the chosen ones
+/// as well, whenever the companion has text.
 pub fn build_elicitation_response(
     questions: &ElicitationQuestions,
     outcome: &QuestionOutcome,
@@ -1450,6 +1589,7 @@ pub fn build_elicitation_response(
             continue;
         };
         let field = &questions.fields[idx];
+        let mut typed_other = false;
         if let Some(other_id) = &field.other_field_id {
             let other: Vec<_> = item
                 .selected
@@ -1458,13 +1598,14 @@ pub fn build_elicitation_response(
                 .cloned()
                 .collect();
             if !other.is_empty() {
+                typed_other = true;
                 content.insert(
                     other_id.clone(),
                     ElicitationContentValue::String(other.join("\n")),
                 );
             }
         }
-        let mapped: Vec<String> = item
+        let mut mapped: Vec<String> = item
             .selected
             .iter()
             .filter(|label| {
@@ -1478,6 +1619,9 @@ pub fn build_elicitation_response(
                     .unwrap_or_else(|| l.clone())
             })
             .collect();
+        if let Some(option) = field.other_option.filter(|_| typed_other) {
+            mapped.push(option.to_string());
+        }
         let value = match field.kind {
             ElicitationFieldKind::Text => match mapped.into_iter().next() {
                 Some(v) => ElicitationContentValue::String(v),
@@ -2188,6 +2332,150 @@ mod tests {
         );
     }
 
+    /// Kimi Code's `AskUserQuestion`, verbatim off the wire of 2.12.0.
+    fn kimi_form(message: &str, with_other: bool) -> Value {
+        let mut raw = json!({
+            "sessionId": "session_20805539-1551-4ebd-94bb-f92246e2d39e",
+            "toolCallId": "0:toolu_1",
+            "mode": "form",
+            "message": message,
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q0": {
+                        "type": "string",
+                        "title": "Color",
+                        "oneOf": [
+                            {"const": "Red", "title": "Red", "description": "warm"},
+                            {"const": "Blue", "title": "Blue", "description": "cold"}
+                        ]
+                    },
+                    "q0_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Type your own answer instead of choosing an option."
+                    },
+                    "q1": {
+                        "type": "array",
+                        "title": "Size",
+                        "items": {
+                            "anyOf": [
+                                {"const": "S", "title": "S", "description": "small"},
+                                {"const": "L", "title": "L", "description": "large"}
+                            ]
+                        }
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Type your own answer to add to the options you chose."
+                    }
+                }
+            }
+        });
+        if !with_other {
+            let properties = raw["requestedSchema"]["properties"].as_object_mut().unwrap();
+            properties.retain(|id, _| !id.ends_with("_other"));
+        }
+        raw
+    }
+
+    #[test]
+    fn kimi_questions_come_from_the_message_and_typed_answers_go_to_their_companions() {
+        let raw = kimi_form("Which color do you want?\nWhich sizes?", true);
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::KimiCode).unwrap());
+        assert_eq!(q.tool_call_id.as_deref(), Some("0:toolu_1"));
+        let shown: Vec<_> = q
+            .specs
+            .iter()
+            .map(|s| (s.question.as_str(), s.header.as_str(), s.multi_select, s.allow_other))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Which color do you want?", "Color", false, true),
+                ("Which sizes?", "Size", true, true),
+            ]
+        );
+        assert_eq!(q.specs[0].options[1].description, "cold");
+        assert!(validate_specs(&q.specs).is_ok());
+
+        let answer = |id: usize, selected: &[&str]| QuestionAnsweredItem {
+            question: q.specs[id].question.clone(),
+            header: q.specs[id].header.clone(),
+            multi_select: q.specs[id].multi_select,
+            selected: selected.iter().map(|s| s.to_string()).collect(),
+        };
+        let sent = |answers: Vec<QuestionAnsweredItem>| {
+            let outcome = QuestionOutcome {
+                declined: false,
+                answers,
+            };
+            serde_json::to_value(build_elicitation_response(&q, &outcome)).unwrap()
+        };
+        assert_eq!(
+            sent(vec![answer(0, &["Red"]), answer(1, &["S", "XXL"])]),
+            json!({"action": "accept", "content": {"q0": "Red", "q1": ["S"], "q1_other": "XXL"}})
+        );
+        assert_eq!(
+            sent(vec![answer(0, &["Green"]), answer(1, &["Any"])]),
+            json!({"action": "accept", "content": {"q0_other": "Green", "q1_other": "Any"}})
+        );
+    }
+
+    #[test]
+    fn a_kimi_form_is_readable_whatever_its_message_and_version() {
+        let specs = |raw: &Value| {
+            expect_questions(classify_elicitation(raw, ElicitationPeer::KimiCode).unwrap()).specs
+        };
+        // One of the questions has a line break: which lines are whose isn't
+        // told, so each shows them all, under its own header.
+        let message = "Which color?\nWhich sizes?\nPick any.";
+        let mut form = kimi_form(message, true);
+        let unclear = specs(&form);
+        assert_eq!(unclear[0].question, format!("(1/2) {message}"));
+        assert_eq!(unclear[0].header, "Color");
+        assert_eq!(unclear[1].question, format!("(2/2) {message}"));
+        assert_eq!(unclear[1].header, "Size");
+        // Nor do two that only a space tells apart share a text.
+        let alike = specs(&kimi_form("Which one?\n Which one?", true));
+        assert_eq!(alike[0].question, "(1/2) Which one?\n Which one?");
+        assert_eq!(alike[1].question, "(2/2) Which one?\n Which one?");
+        // Under one header the two are still apart, and so are their answers.
+        form["requestedSchema"]["properties"]["q0"]["title"] = json!("Size");
+        let q = expect_questions(classify_elicitation(&form, ElicitationPeer::KimiCode).unwrap());
+        let outcome = QuestionOutcome {
+            declined: false,
+            answers: vec![QuestionAnsweredItem {
+                question: q.specs[1].question.clone(),
+                header: q.specs[1].header.clone(),
+                multi_select: true,
+                selected: vec!["L".to_string()],
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(build_elicitation_response(&q, &outcome)).unwrap(),
+            json!({"action": "accept", "content": {"q1": ["L"]}})
+        );
+
+        // A question alone keeps its line breaks, and one without a header
+        // comes with itself as the title.
+        let mut alone = kimi_form("Which color?\nPick one.", true);
+        let properties = alone["requestedSchema"]["properties"].as_object_mut().unwrap();
+        properties.remove("q1");
+        properties.remove("q1_other");
+        properties["q0"]["title"] = json!("Which color?\nPick one.");
+        let alone = specs(&alone);
+        assert_eq!(alone.len(), 1);
+        assert_eq!(alone[0].question, "Which color?\nPick one.");
+        assert_eq!(alone[0].header, synthesize_header("Which color?\nPick one."));
+
+        // Before 2.12.0 there is nowhere to send a typed answer.
+        let older = specs(&kimi_form("Which color?\nWhich sizes?", false));
+        assert_eq!(older.len(), 2);
+        assert!(older.iter().all(|spec| !spec.allow_other));
+    }
+
     #[test]
     fn antigravity_single_question_does_not_overwrite_title_with_boilerplate_message() {
         let raw = json!({
@@ -2816,6 +3104,135 @@ mod tests {
         let v = serde_json::to_value(build_elicitation_response(&q, &outcome)).unwrap();
         assert_eq!(v["action"], "accept");
         assert_eq!(v["content"]["q1"], "Ada Lovelace");
+    }
+
+    /// The form Factory Droid 1.17.0 builds for its `AskUser` tool: four
+    /// questions, the most it asks, the third multi-select.
+    fn droid_ask_user_raw() -> Value {
+        let mut properties = serde_json::Map::new();
+        for n in 1..=4 {
+            let choices = json!([
+                {"const": "option_0", "title": format!("First {n}"), "description": "Why first."},
+                {"const": "option_1", "title": format!("Second {n}")},
+                {"const": "option_2", "title": format!("Third {n}")},
+                {"const": "option_3", "title": format!("Fourth {n}")},
+                {"const": "other", "title": "Other answer"},
+            ]);
+            let mut field = json!({
+                "type": "string",
+                "title": format!("Topic {n}"),
+                "description": format!("Question {n}?"),
+            });
+            if n == 3 {
+                field["type"] = json!("array");
+                field["items"] = json!({"anyOf": choices});
+                field["minItems"] = json!(1);
+                field["uniqueItems"] = json!(true);
+            } else {
+                field["oneOf"] = choices;
+            }
+            properties.insert(format!("question_{n}"), field);
+            properties.insert(
+                format!("question_{n}_other"),
+                json!({
+                    "type": "string",
+                    "title": format!("Topic {n}: Other answer"),
+                    "description": "Enter your answer here if you select Other answer.",
+                }),
+            );
+        }
+        elicitation_raw(
+            Value::Object(properties),
+            json!(["question_1", "question_2", "question_3", "question_4"]),
+        )
+    }
+
+    fn answer_all(q: &ElicitationQuestions, selected: [&[&str]; 4]) -> Value {
+        let outcome = QuestionOutcome {
+            answers: q
+                .specs
+                .iter()
+                .zip(selected)
+                .map(|(spec, picks)| QuestionAnsweredItem {
+                    question: spec.question.clone(),
+                    header: spec.header.clone(),
+                    multi_select: spec.multi_select,
+                    selected: picks.iter().map(|pick| pick.to_string()).collect(),
+                })
+                .collect(),
+            declined: false,
+        };
+        serde_json::to_value(build_elicitation_response(q, &outcome)).unwrap()
+    }
+
+    #[test]
+    fn classify_elicitation_reads_droid_ask_user_form() {
+        let q = expect_questions(
+            classify_elicitation(&droid_ask_user_raw(), ElicitationPeer::Other).unwrap(),
+        );
+        // No companion is asked as a question of its own, so none of the four
+        // is cut off, and "Other answer" is left to the card's own input.
+        let ids: Vec<&str> = q.specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["question_1", "question_2", "question_3", "question_4"]);
+        for (n, spec) in (1..).zip(&q.specs) {
+            assert_eq!(spec.question, format!("Question {n}?"));
+            assert_eq!(spec.header, format!("Topic {n}"));
+            assert_eq!(spec.multi_select, n == 3);
+            assert!(spec.allow_other);
+            let labels: Vec<&str> = spec.options.iter().map(|o| o.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                [
+                    format!("First {n}"),
+                    format!("Second {n}"),
+                    format!("Third {n}"),
+                    format!("Fourth {n}"),
+                ]
+            );
+        }
+        assert_eq!(q.specs[0].options[0].description, "Why first.");
+        validate_specs(&q.specs).unwrap();
+
+        // Picked options go back by value, a typed answer as `other` plus its
+        // text, beside the options picked with it in a multi-select.
+        assert_eq!(
+            answer_all(
+                &q,
+                [&["Second 1"], &["my own"], &["First 3", "extra"], &["Fourth 4"]],
+            ),
+            json!({"action": "accept", "content": {
+                "question_1": "option_1",
+                "question_2": "other",
+                "question_2_other": "my own",
+                "question_3": ["option_0", "other"],
+                "question_3_other": "extra",
+                "question_4": "option_3",
+            }})
+        );
+        // A multi-select answered in the user's own words alone.
+        let own_words = answer_all(&q, [&["First 1"], &["First 2"], &["typed"], &["First 4"]]);
+        assert_eq!(own_words["content"]["question_3"], json!(["other"]));
+        assert_eq!(own_words["content"]["question_3_other"], "typed");
+    }
+
+    #[test]
+    fn an_other_field_is_a_companion_only_beside_an_other_option() {
+        // `size_other` belongs to no `other` option, and `color_other` is a
+        // choice of its own: both stay questions, and `other` stays an option.
+        let raw = elicitation_raw(
+            json!({
+                "color": {"type": "string", "enum": ["red", "other"]},
+                "color_other": {"type": "string", "enum": ["a", "b"]},
+                "size": {"type": "string", "enum": ["s", "m"]},
+                "size_other": {"type": "string"},
+            }),
+            json!([]),
+        );
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
+        let ids: Vec<&str> = q.specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["color", "color_other", "size", "size_other"]);
+        assert_eq!(q.specs[0].options[1].label, "other");
+        assert!(q.fields.iter().all(|f| f.other_field_id.is_none() && f.other_option.is_none()));
     }
 
     #[test]

@@ -35,6 +35,7 @@ import {
   type PromptRewindTarget,
   type PromptSendWatch,
 } from "@/lib/api"
+import { TurnBusyError } from "@/lib/turn-busy"
 import { denormalizeSnapshot } from "@/lib/snapshot-denormalize"
 import { buildDelegationSeedEnvelopes } from "@/lib/delegation-seed"
 import { asConnectionReplacedError } from "@/lib/connection-replaced"
@@ -100,7 +101,7 @@ import {
   type PromptSendRequest,
 } from "@/lib/extensions/acp-compat"
 import type { SnapshotPatch } from "@/lib/snapshot-denormalize"
-import { getAgentLabel } from "@/lib/custom-agents"
+import { getAgentLabel, isCustomAgentType } from "@/lib/custom-agents"
 import {
   localizeConfigOptionLabel,
   localizeConfigValueLabel,
@@ -179,6 +180,7 @@ import {
 import {
   AcpActionsContext,
   type AcpActionsValue,
+  type PickTaken,
 } from "@/contexts/acp/actions-context"
 import {
   AcpEventSubscriberContext,
@@ -1386,6 +1388,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     return null
   }, [])
 
+  /** The button to the agent's settings, on a failure that asks for a sign-in:
+   *  a custom agent has none there, only its variables. */
+  const signInLabel = useCallback(
+    (agentType: AgentType) =>
+      isCustomAgentType(agentType)
+        ? t("actions.openAgentsSettings")
+        : tFailure("action.login"),
+    [t, tFailure]
+  )
+
   /**
    * A failure record's recovery buttons, for its notification. "Sign in" opens
    * the agent's settings page and works from anywhere, the alert list
@@ -1404,7 +1416,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       for (const action of knownSessionFailureActions(record)) {
         if (action === "login") {
           actions.push({
-            label: tFailure("action.login"),
+            label: signInLabel(agentType),
             onClick: () => {
               openSettingsWindow("agents", { agentType }).catch((err) => {
                 console.error("[AcpConnections] open agent settings:", err)
@@ -1423,7 +1435,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
       return actions
     },
-    [sessionFailureHandlerFor, tFailure]
+    [sessionFailureHandlerFor, signInLabel, tFailure]
   )
 
   /**
@@ -1716,8 +1728,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     (
       code: string | null | undefined,
       message: string,
-      agentLabel: string
+      agentLabel: string,
+      agentType: AgentType | null
     ): string => {
+      // Codeg has no sign-in to run for one: its texts send nobody to the
+      // settings for it.
+      const custom = agentType !== null && isCustomAgentType(agentType)
       switch (code) {
         case "initialize_timeout":
           return t("backendErrors.initializeTimeout", {
@@ -1738,9 +1754,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // it is still `message` — so an agent whose text turns out to
         // be worth showing can be surfaced here without a backend change.
         case "agent_auth_required":
-          return t("backendErrors.agentAuthRequired", {
-            agent: agentLabel,
-          })
+          return t(
+            custom
+              ? "backendErrors.agentAuthRequiredCustom"
+              : "backendErrors.agentAuthRequired",
+            { agent: agentLabel }
+          )
         case "agent_runtime_outdated":
           return t("backendErrors.agentRuntimeOutdated", {
             agent: agentLabel,
@@ -1751,6 +1770,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           return t("backendErrors.sourceNotInEffect", {
             agent: agentLabel,
           })
+        // The agent could not list its models, so no message could run.
+        case "no_model_listed":
+          return t("backendErrors.noModelListed", { agent: agentLabel })
         // Cursor refused to open a session in a folder it does not trust.
         // The folder rides in the backend's message, after a fixed prefix.
         case "cursor_workspace_trust_required":
@@ -1808,9 +1830,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // (older claude/codex adapters also publish an `access` failure
         // record with the same button; the two are told as one).
         case "turn_failed_auth_required":
-          return t("backendErrors.turnFailedAuthRequired", {
-            agent: agentLabel,
-          })
+          return t(
+            custom
+              ? "backendErrors.turnFailedAuthRequiredCustom"
+              : "backendErrors.turnFailedAuthRequired",
+            { agent: agentLabel }
+          )
         case "turn_failed_empty":
           return t("backendErrors.turnFailedEmpty", {
             agent: agentLabel,
@@ -1874,10 +1899,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       code: string | null | undefined,
       message: string,
       details: string | null | undefined,
-      agentLabel: string
+      agentLabel: string,
+      agentType: AgentType | null
     ) => {
       const route = routeAcpError(code)
-      const text = localizeBackendError(code, message, agentLabel)
+      const text = localizeBackendError(code, message, agentLabel, agentType)
       const raw = message.trim()
       return {
         route,
@@ -1973,6 +1999,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // wins over the stored permissions, so the message points there.
           case "permissions_mismatch":
             return t("backendErrors.sessionLoadPermissionsMismatch", { agent })
+          // Kimi Code 2.12 opens a session only in the folder it was made
+          // in. Its sentence names that folder, and what to do when the
+          // folder was moved.
+          case "session_other_folder":
+            return t("backendErrors.sessionLoadOtherFolder", {
+              agent,
+              detail: message,
+            })
           case "session_archived":
             return command
               ? t("backendErrors.sessionArchived", { agent, command })
@@ -2548,7 +2582,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             e.code,
             e.message,
             e.details,
-            agentLabel
+            agentLabel,
+            nc?.agentType ?? null
           )
 
           // A verdict that the turn FAILED, or a prompt the agent rejected (no
@@ -2635,7 +2670,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                 e.code === "turn_failed_auth_required" && signInAgentType
                   ? [
                       {
-                        label: tFailure("action.login"),
+                        label: signInLabel(signInAgentType),
                         onClick: () => {
                           openSettingsWindow("agents", {
                             agentType: signInAgentType,
@@ -2792,6 +2827,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       rememberDelegationChild,
       retireTurnFailures,
       sessionFailureNotifyActions,
+      signInLabel,
       sessionNotification,
       t,
       tChat,
@@ -2964,7 +3000,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         patch.lastErrorCode,
         patch.lastError,
         null,
-        conn ? getAgentLabel(conn.agentType) : ""
+        conn ? getAgentLabel(conn.agentType) : "",
+        conn?.agentType ?? null
       )
       return { ...patch, lastError: text, lastErrorLevel: route.level }
     },
@@ -4472,7 +4509,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               code,
               message,
               null,
-              agentLabel
+              agentLabel,
+              agent
             )
             told = loadFailure?.message ?? text
             publishConnectError({
@@ -5136,14 +5174,23 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       const settingOn =
         storeRef.current.connections.get(contextKey)?.connectionId ?? ""
       const setting = new Map(inflightSettersRef.current.get(settingOn))
+      let notTaken = false
       while (setting.size > 0) {
-        await Promise.allSettled(setting.values())
+        const asked = [...setting]
+        const answers = await Promise.allSettled(setting.values())
         const now = inflightSettersRef.current.get(settingOn)
-        for (const [selector, done] of setting) {
+        asked.forEach(([selector, done], index) => {
           const newer = now?.get(selector)
-          if (newer && newer !== done) setting.set(selector, newer)
-          else setting.delete(selector)
-        }
+          if (newer && newer !== done) {
+            setting.set(selector, newer)
+            return
+          }
+          setting.delete(selector)
+          const answer = answers[index]
+          if (answer.status === "fulfilled" && answer.value === false) {
+            notTaken = true
+          }
+        })
       }
       const conn = storeRef.current.connections.get(contextKey)
       const ended =
@@ -5164,6 +5211,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         if (opts?.rewind) throw new Error("The connection is gone; try again")
         return false
       }
+      // A turn ran that isn't known here yet, so a setting it was to go out
+      // with isn't set: it waits for that, as one the turn itself refuses.
+      if (notTaken && !ended && !opts?.goesTo) throw new TurnBusyError()
       lastActivityRef.current.set(contextKey, Date.now())
       // `acpPrompt`'s contract (rejections included), plus the held prompt
       // a rerouted send carries (`heldPromptOf`) and a handle to send.
@@ -5233,7 +5283,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       configId: string,
       valueId: string,
       opts?: { saveAsDefault?: boolean }
-    ): Promise<boolean> => {
+    ): Promise<PickTaken> => {
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) return false
       dispatch({
@@ -5256,8 +5306,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       askedPicksRef.current.get(pickKey)?.abort()
       const asking = new AbortController()
       askedPicksRef.current.set(pickKey, asking)
+      const restore = () => {
+        const cur = storeRef.current.connections.get(contextKey)
+        if (cur?.connectionId === conn.connectionId) {
+          dispatch({ type: "CONFIG_OPTIONS_RESTORED", contextKey })
+        }
+      }
       try {
-        await trackSetter(
+        const taken = await trackSetter(
           conn.connectionId,
           `config:${configId}`,
           acpSetConfigOption(conn.connectionId, configId, valueId, {
@@ -5266,12 +5322,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             signal: asking.signal,
           })
         )
-      } catch (e) {
-        if (asking.signal.aborted) return true
-        const cur = storeRef.current.connections.get(contextKey)
-        if (cur?.connectionId === conn.connectionId) {
-          dispatch({ type: "CONFIG_OPTIONS_RESTORED", contextKey })
+        if (asking.signal.aborted) return "replaced"
+        if (taken === false) {
+          restore()
+          return "later"
         }
+      } catch (e) {
+        if (asking.signal.aborted) return "replaced"
+        restore()
         if (asConnectionReplacedError(e)) {
           void follow(contextKey, conn.connectionId)
           return false

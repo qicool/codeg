@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 use super::*;
 use crate::acp::connection::ConnectionCommand;
 use crate::acp::types::ConnectionStatus;
+use crate::agent_auth::hooks::ExecutableLocator;
 use crate::agent_auth::ClientOrigin;
 use crate::agents::resolver::managed_home_dir;
 use crate::app_error::AppErrorCode;
@@ -56,6 +57,16 @@ fn fill_home(home: &Path) {
 
 fn has_login(home: &Path) -> bool {
     home.join("auth.json").exists()
+}
+
+/// Finds every CLI, none of which is run.
+struct AllInstalled;
+
+#[async_trait]
+impl ExecutableLocator for AllInstalled {
+    async fn locate(&self, instance: &AgentInstanceId) -> Option<PathBuf> {
+        Some(Path::new("/fixture/bin").join(&*instance.kind().as_wire()))
+    }
 }
 
 /// An in-app sign-in nobody finishes.
@@ -102,11 +113,12 @@ impl Fixture {
         let db = fresh_in_memory_db().await;
         let broadcaster = Arc::new(WebEventBroadcaster::new());
         let events = broadcaster.subscribe();
-        let sign_in = SignInService::new(
+        let sign_in = SignInService::with_locator(
             handle(&db),
             data_dir.clone(),
             TerminalManager::new(),
             EventEmitter::Noop,
+            Arc::new(AllInstalled),
         );
         let fixture = Self {
             db,
@@ -659,6 +671,30 @@ async fn a_login_given_up_leaves_nothing() {
     cancel(named).await.expect("given up");
     assert!(has_login(&mine));
     assert!(f.told().is_empty());
+}
+
+/// A sign-in starts in a folder that is there, and one given up before
+/// anything came of it leaves none, in the trash neither.
+#[tokio::test]
+async fn a_sign_in_has_its_folder_and_an_empty_one_just_goes() {
+    let f = Fixture::new(&[AgentType::Codex]).await;
+    let apart = json!({ "kind": "codex", "accountMode": "separate_folder" });
+    let added = f.add_login(apart).await.unwrap();
+    let home = f.made_home(&added.to_string());
+    assert!(!home.exists(), "nothing runs in it yet");
+
+    f.sign_in.register(AgentType::Codex, Arc::new(Unfinished));
+    f.sign_in
+        .start(added.clone(), None, ClientOrigin::Desktop)
+        .await
+        .expect("begun");
+    assert!(home.is_dir());
+
+    source_add_cancel_core(&f.db, &f.sign_in, &f.data_dir, added)
+        .await
+        .expect("given up");
+    assert!(!home.exists());
+    assert!(f.trashed().is_empty());
 }
 
 /// A login that is still being added, its window closed maybe, doesn't keep
